@@ -54,8 +54,8 @@ const rulesBody = z.object({
   riskDays: z.number().int().min(1).max(365),
   criticalDays: z.number().int().min(1).max(365),
   countCall: z.boolean(), countEmail: z.boolean(), countMeeting: z.boolean(), countTask: z.boolean(), countWhatsapp: z.boolean(),
-}).refine((b) => b.attentionDays < b.riskDays && b.riskDays < b.criticalDays, { message: 'Os prazos precisam crescer: Atenção < Em risco < Crítico', path: ['riskDays'] })
-  .refine((b) => b.countCall || b.countEmail || b.countMeeting || b.countTask || b.countWhatsapp, { message: 'Marque pelo menos um tipo de contato', path: ['countCall'] });
+}).refine((b) => b.attentionDays < b.riskDays && b.riskDays < b.criticalDays, { message: 'Os prazos precisam crescer: Atenção < Em risco < Crítico' })
+  .refine((b) => b.countCall || b.countEmail || b.countMeeting || b.countTask || b.countWhatsapp, { message: 'Marque pelo menos um tipo de contato' });
 
 export async function settingsRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;

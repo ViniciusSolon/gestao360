@@ -28,10 +28,10 @@ export function Dashboard() {
   if (error) return <div className="error">{error.message}</div>;
   if (!data) return <div className="muted">Carregando…</div>;
   const k = data.kpis;
-  const cards: [string, string, Kpi][] = [
+  const cards: [string, string, Kpi, string?][] = [
     ['Leads captados', String(k.leads.value), k.leads],
     ['MQLs', String(k.mqls.value), k.mqls],
-    ['Propostas abertas', `${k.openProposals.value} · ${brl(k.openProposals.valueCents)}`, k.openProposals],
+    ['Propostas abertas', String(k.openProposals.value), k.openProposals, brl(k.openProposals.valueCents)],
     ['Negócios ganhos', String(k.wonCount.value), k.wonCount],
     ['Valor vendido', brl(k.wonValueCents.value), k.wonValueCents],
     ['Ticket médio', brl(k.avgTicketCents.value), k.avgTicketCents],
@@ -60,10 +60,11 @@ export function Dashboard() {
       )}
       {/* Uma linha só: a "origem" de cada número aparece ao passar o mouse (e para leitores de tela) */}
       <div className="kpi-row">
-        {cards.map(([label, value, kpi]) => (
+        {cards.map(([label, value, kpi, sub]) => (
           <div className="card kpi" key={label} title={`Origem: ${kpi.origin}`}>
             <div className="label">{label}</div>
             <div className="value">{value}</div>
+            {sub && <div className="sub">{sub}</div>}
             <span className="sr-only">Origem: {kpi.origin}</span>
           </div>
         ))}

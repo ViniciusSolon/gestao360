@@ -493,8 +493,9 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: .5rem; margin-bottom: 1rem; }
 .kpi-row .kpi { padding: .6rem .7rem; min-width: 0; cursor: help; }
 .kpi-row .kpi .label { font-size: .7rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kpi-row .kpi .value { font-size: 1.05rem; margin-top: .2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@media (min-width: 1280px) { .kpi-row { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; } }
+.kpi-row .kpi .value { font-size: clamp(.85rem, .95vw, 1.1rem); margin-top: .2rem; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.kpi-row .kpi .sub { font-size: .72rem; color: var(--muted); white-space: nowrap; margin-top: .05rem; }
+@media (min-width: 1400px) { .kpi-row { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; } }
 /* Inatividade */
 :root { --att: #f2b33d; --att-bg: #3b3016; --rsk: #f07a45; --rsk-bg: #42261a; --crt: #ff6b6b; --crt-bg: #47202a; }
 :root[data-theme="light"] { --att: #d99a00; --att-bg: #fff6dc; --rsk: #e8612a; --rsk-bg: #ffe9dc; --crt: #dc2626; --crt-bg: #fde4e4; }

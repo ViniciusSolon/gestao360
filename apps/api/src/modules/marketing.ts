@@ -87,7 +87,7 @@ async function countsBySourceCampaign(c: Client, from: string, toExcl: string, o
             coalesce(sum(l.value_cents) FILTER (WHERE l.status = 'won' AND l.closed_at >= b.f AND l.closed_at < b.t), 0) AS revenue,
             count(*) FILTER (WHERE l.status = 'lost' AND l.closed_at >= b.f AND l.closed_at < b.t) AS lost
        FROM leads l CROSS JOIN b LEFT JOIN fp ON fp.lead_id = l.id
-      WHERE ($3::uuid IS NULL OR l.owner_id = $3 OR l.owner_id IS NULL)
+      WHERE ($3::uuid IS NULL OR l.owner_id = $3)
       GROUP BY 1, 2`,
     [from, toExcl, ownerId],
   );

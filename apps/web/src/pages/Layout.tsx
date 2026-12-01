@@ -88,14 +88,13 @@ export function AppLayout() {
         <NavGroup id="nav-cadastros" label="Cadastros" base="/app/cadastros" tabs={cadastroTabs} />
         <NavLink to="/app/agenda">Agenda</NavLink>
         <NavLink to="/app/propostas">Propostas</NavLink>
-        <NavLink to="/app/assinatura">Assinatura</NavLink>
         <div className="spacer" />
         <ThemeToggle />
         <button className="secondary" onClick={logout}>Sair</button>
       </nav>
       <main className="main">
-        {!me.tenant.usable && <div className="banner">{me.tenant.blockedReason} <NavLink to="/app/assinatura">Ver assinatura</NavLink></div>}
-        {me.tenant.status === 'past_due' && <div className="banner">Pagamento pendente. Regularize para evitar bloqueio.</div>}
+        {!me.tenant.usable && <div className="banner">{me.tenant.blockedReason} Fale com a nossa equipe para regularizar.</div>}
+        {me.tenant.status === 'past_due' && <div className="banner">Pagamento pendente. Fale com a nossa equipe para evitar bloqueio.</div>}
         <Outlet />
       </main>
     </div>

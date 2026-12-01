@@ -8,7 +8,7 @@ import { AcceptInvite } from './pages/AcceptInvite';
 import { AppLayout } from './pages/Layout';
 import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
-import { Activities } from './pages/Activities';
+import { Agenda } from './pages/Agenda';
 import { Products } from './pages/Products';
 import { LeadsRegistry } from './pages/LeadsRegistry';
 import { Proposals, ProposalNew, ProposalView } from './pages/Proposals';
@@ -17,7 +17,6 @@ import { IndicadoresIndex, Marketing } from './pages/Marketing';
 import { UserForm, Users } from './pages/Users';
 import { CampaignEditor, CampaignsHome, CampaignView, Unsubscribe } from './pages/Campaigns';
 import { Channels } from './pages/Channels';
-import { Billing, FakeCheckout } from './pages/Billing';
 import { AdminLayout, AdminLogin } from './admin/AdminLayout';
 import { AdminTenants } from './admin/AdminTenants';
 import { AdminTenant } from './admin/AdminTenant';
@@ -47,7 +46,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="funil" element={<KanbanIndex />} />
           <Route path="funil/:pipelineId" element={<Kanban />} />
           <Route path="leads/:id" element={<LeadDetail />} />
-          <Route path="agenda" element={<Activities />} />
+          <Route path="agenda" element={<Agenda />} />
           <Route path="produtos" element={<Navigate to="/app/cadastros/produtos" replace />} />
           <Route path="cadastros" element={<Navigate to="/app/cadastros/produtos" replace />} />
           <Route path="cadastros/produtos" element={<Products />} />
@@ -60,8 +59,8 @@ createRoot(document.getElementById('root')!).render(
           <Route path="organizacao/usuarios" element={<Users />} />
           <Route path="organizacao/usuarios/novo" element={<UserForm />} />
           <Route path="organizacao/usuarios/:id" element={<UserForm />} />
-          <Route path="assinatura" element={<Billing />} />
-          <Route path="assinatura/checkout-fake" element={<FakeCheckout />} />
+          {/* Assinatura saiu do app dos clientes: links antigos voltam para o início */}
+          <Route path="assinatura/*" element={<Navigate to="/app" replace />} />
         </Route>
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin" element={<AdminLayout />}>

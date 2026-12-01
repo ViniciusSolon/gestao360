@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import { addMember, call, cookieOf, createLead, createProduct, createTestApp, MFA_KEY, ORIGIN, resetDb, signup, stages, type TestCtx } from './helpers.js';
@@ -128,7 +129,7 @@ describe('SEC-01 — RLS impede vendedor de ver lead de outro dono (mesmo sem fi
     }
   }
 
-  it('quando consulta leads direto no banco como vendedor, então só vê os próprios e os sem dono', async () => {
+  it('quando consulta leads direto no banco como vendedor, então só vê os próprios (nem os sem dono — regra da 018)', async () => {
     const owner = await signup(t.app);
     const seller = await addMember(t.app, owner, 'seller');
     await createLead(t.app, owner, { name: 'Do owner', ownerId: owner.userId });
@@ -136,12 +137,12 @@ describe('SEC-01 — RLS impede vendedor de ver lead de outro dono (mesmo sem fi
     await createLead(t.app, seller, { name: 'Do vendedor' });
     const names = async (uid: string, role: string | null) =>
       (await asRole(owner.tenantId, uid, role, 'SELECT name FROM leads ORDER BY name')).rows.map((r) => r.name);
-    expect(await names(seller.userId, 'seller')).toEqual(['Do vendedor', 'Sem dono']);
+    expect(await names(seller.userId, 'seller')).toEqual(['Do vendedor']);
     expect(await names(owner.userId, 'owner')).toEqual(['Do owner', 'Do vendedor', 'Sem dono']);
     // Sem papel na transação: tratado como vendedor (o mais restrito)
-    expect(await names(seller.userId, null)).toEqual(['Do vendedor', 'Sem dono']);
-    expect(await names(owner.userId, null)).toEqual(['Do owner', 'Sem dono']); // owner sem papel NÃO vê tudo
-    expect(await names('', null)).toEqual(['Sem dono']); // sem usuário e sem papel
+    expect(await names(seller.userId, null)).toEqual(['Do vendedor']);
+    expect(await names(owner.userId, null)).toEqual(['Do owner']); // owner sem papel NÃO vê tudo
+    expect(await names('', null)).toEqual([]); // sem usuário e sem papel: nada
   });
 
   it('quando o vendedor tenta gravar ou reatribuir lead para outra pessoa direto no banco, então o RLS bloqueia', async () => {
@@ -154,6 +155,23 @@ describe('SEC-01 — RLS impede vendedor de ver lead de outro dono (mesmo sem fi
     const mine = await createLead(t.app, seller);
     await expect(
       asRole(owner.tenantId, seller.userId, 'seller', `UPDATE leads SET owner_id = $1 WHERE id = $2`, [owner.userId, mine.id]),
+    ).rejects.toThrow(/row-level security/);
+  });
+
+  it('quando consulta propostas direto no banco como vendedor, então só vê aquelas em que é o responsável', async () => {
+    const owner = await signup(t.app);
+    const seller = await addMember(t.app, owner, 'seller');
+    const prod = await createProduct(t.app, owner);
+    const lead = await createLead(t.app, owner, { name: 'L' });
+    const mk = async (ownerId: string) =>
+      (await call(t.app, owner, 'POST', '/api/proposals', { leadId: lead.id, items: [{ productId: prod.id, quantity: 1 }], ownerId }, { 'idempotency-key': randomUUID() })).json();
+    const pSeller = await mk(seller.userId);
+    await mk(owner.userId);
+    const ids = async (uid: string, role: string | null) => (await asRole(owner.tenantId, uid, role, 'SELECT id FROM proposals')).rows.map((r) => r.id);
+    expect(await ids(seller.userId, 'seller')).toEqual([pSeller.id]);
+    expect(await ids(owner.userId, 'owner')).toHaveLength(2);
+    await expect(
+      asRole(owner.tenantId, seller.userId, 'seller', 'UPDATE proposals SET owner_id = $1 WHERE id = $2', [owner.userId, pSeller.id]),
     ).rejects.toThrow(/row-level security/);
   });
 

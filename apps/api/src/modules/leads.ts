@@ -62,12 +62,12 @@ const listQuery = z.object({
 });
 
 /**
- * Regra de visibilidade dentro do tenant: vendedor só vê os próprios leads e
- * os sem responsável. Gerente+ vê todos. Aplicada em TODA leitura/escrita por id.
+ * Regra de visibilidade dentro do tenant: vendedor só vê os leads em que ELE é o
+ * responsável (migration 018 garante o mesmo no banco). Gerente+ vê todos. Aplicada em TODA leitura/escrita por id.
  */
 export function leadScope(a: TenantAuth, alias = 'l'): { sql: string; params: unknown[] } {
   if (atLeast(a.role, 'manager')) return { sql: 'true', params: [] };
-  return { sql: `(${alias}.owner_id = $X OR ${alias}.owner_id IS NULL)`, params: [a.userId] };
+  return { sql: `${alias}.owner_id = $X`, params: [a.userId] };
 }
 
 function withScope(base: string, scope: { sql: string; params: unknown[] }, existing: unknown[]) {

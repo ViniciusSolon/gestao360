@@ -65,10 +65,11 @@ async function resolveProposalOwner(c: Client, a: TenantAuth, requested: string 
   return requested;
 }
 
-/** Busca proposta visível ao usuário (vendedor: só de leads visíveis a ele). */
+/** Busca proposta visível ao usuário (vendedor: só as que ele é responsável, de leads dele). */
 async function loadVisibleProposal(c: Client, a: TenantAuth, id: string, forUpdate = false) {
   const p = (await c.query(`SELECT * FROM proposals WHERE id = $1${forUpdate ? ' FOR UPDATE' : ''}`, [id])).rows[0];
   if (!p) throw notFound('Proposta não encontrada');
+  if (!atLeast(a.role, 'manager') && p.owner_id !== a.userId) throw notFound('Proposta não encontrada');
   await loadVisibleLead(c, a, p.lead_id).catch(() => {
     throw notFound('Proposta não encontrada');
   });
@@ -135,7 +136,8 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
     return db.withAuth(a, async (c) => {
-      const scope = atLeast(a.role, 'manager') ? 'true' : '(l.owner_id = $11 OR l.owner_id IS NULL)';
+      // Vendedor: só propostas em que ele é o responsável (o banco garante o mesmo — migration 018)
+      const scope = atLeast(a.role, 'manager') ? 'true' : 'p.owner_id = $11';
       const qText = f.q ? `%${f.q.toLowerCase().replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
       const qCnpj = f.q ? f.q.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
       const params: unknown[] = [f.leadId ?? null, f.status ?? null, f.ownerId ?? null, f.temperature ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null,

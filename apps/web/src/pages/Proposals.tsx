@@ -71,7 +71,8 @@ interface Item { productId: string; quantity: string; discountPercent: string }
 export function ProposalNew() {
   const [params] = useSearchParams();
   const nav = useNavigate();
-  const leads = useApi<any[]>('/leads?status=open');
+  // Todos os leads (abertos primeiro); o lead vindo do card aparece sempre, mesmo ganho/perdido
+  const leads = useApi<any[]>('/leads');
   const products = useApi<any[]>('/products?active=true');
   const [leadId, setLeadId] = useState(params.get('leadId') ?? '');
   const [items, setItems] = useState<Item[]>([{ productId: '', quantity: '1', discountPercent: '0' }]);
@@ -121,12 +122,7 @@ export function ProposalNew() {
   return (
     <form className="stack" onSubmit={submit.run}>
       <h1>Nova proposta</h1>
-      <label>Lead / oportunidade
-        <select required value={leadId} onChange={(e) => setLeadId(e.target.value)}>
-          <option value="">Selecione…</option>
-          {(leads.data ?? []).map((l) => <option key={l.id} value={l.id}>{l.name}{l.company ? ` — ${l.company}` : ''}</option>)}
-        </select>
-      </label>
+      <LeadPicker leads={leads.data} loading={leads.loading} leadId={leadId} onChange={setLeadId} fromCard={!!params.get('leadId')} />
       <div className="card stack">
         {items.map((it, i) => (
           <div key={i} className="form-grid">
@@ -334,6 +330,72 @@ function ProposalMeta({ proposal: p, onSaved }: { proposal: any; onSaved: () => 
           onChange={(e) => save.run({ expectedCloseDate: e.target.value || null })} />
       </label>
       {save.error && <div className="error" style={{ gridColumn: '1 / -1' }}>{save.error}</div>}
+    </div>
+  );
+}
+
+const LEAD_STATUS: Record<string, string> = { open: 'Em aberto', won: 'Ganho', lost: 'Perdido' };
+
+/**
+ * Cliente da proposta = um lead do funil. Vindo do card ("Nova proposta" na página do
+ * lead), já chega escolhido; dá para trocar. Sem leads, aponta para o Funil.
+ */
+function LeadPicker({ leads, loading, leadId, onChange, fromCard }: {
+  leads: any[] | null; loading: boolean; leadId: string; onChange: (id: string) => void; fromCard: boolean;
+}) {
+  const [changing, setChanging] = useState(!fromCard);
+  const [q, setQ] = useState('');
+  const inList = leads?.find((l) => l.id === leadId);
+  // Lead do card fora da lista (ela traz os 1000 mais recentes): busca ele direto
+  const single = useApi<any>(leadId && leads && !inList ? `/leads/${leadId}` : null);
+  const current = inList ?? (single.data?.id === leadId ? single.data : undefined);
+  if (loading && !leads) return <p className="muted">Carregando leads…</p>;
+  if (leads && !leads.length) {
+    return (
+      <div className="banner" style={{ margin: 0 }}>
+        Nenhum lead cadastrado ainda. A proposta é feita para um lead do funil: cadastre em{' '}
+        <Link to="/app/funil">Funil (Kanban) → + Novo lead</Link> e volte aqui.
+      </div>
+    );
+  }
+  if (!changing && current) {
+    return (
+      <div className="card lead-chosen">
+        <div>
+          <div className="muted lbl-sm">Cliente (lead do funil)</div>
+          <b>{current.name}</b>{current.company ? ` — ${current.company}` : ''}
+          {current.cnpj && <span className="muted"> · CNPJ {formatCnpj(current.cnpj)}</span>}
+          {' '}<span className={`badge ${current.status}`}>{LEAD_STATUS[current.status] ?? current.status}</span>
+          {current.status !== 'open' && (
+            <div className="muted" style={{ fontSize: '.82rem', marginTop: '.25rem' }}>
+              Este lead já está {LEAD_STATUS[current.status]?.toLowerCase()}. Você pode fazer a proposta mesmo assim (ex.: venda nova para o mesmo cliente).
+            </div>
+          )}
+        </div>
+        <button type="button" className="secondary sm" onClick={() => setChanging(true)}>Trocar lead</button>
+      </div>
+    );
+  }
+  const needle = q.trim().toLowerCase();
+  const digits = q.replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const match = (l: any) => !needle || `${l.name} ${l.company ?? ''}`.toLowerCase().includes(needle) || (digits.length >= 3 && !!l.cnpj?.includes(digits));
+  const groups = (['open', 'won', 'lost'] as const)
+    .map((st) => ({ st, items: (leads ?? []).filter((l) => l.status === st && (match(l) || l.id === leadId)) }))
+    .filter((g) => g.items.length);
+  return (
+    <div className="lead-pick">
+      <label>Cliente (lead do funil)
+        <input type="search" placeholder="Buscar por nome, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} />
+      </label>
+      <select required aria-label="Lead" value={leadId} onChange={(e) => { onChange(e.target.value); if (e.target.value) setChanging(false); }}>
+        <option value="">Selecione o lead…</option>
+        {groups.map((g) => (
+          <optgroup key={g.st} label={LEAD_STATUS[g.st]}>
+            {g.items.map((l) => <option key={l.id} value={l.id}>{l.name}{l.company ? ` — ${l.company}` : ''}{l.cnpj ? ` · ${formatCnpj(l.cnpj)}` : ''}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <small className="muted">Não achou? Cadastre em <Link to="/app/funil">Funil (Kanban) → + Novo lead</Link>.</small>
     </div>
   );
 }

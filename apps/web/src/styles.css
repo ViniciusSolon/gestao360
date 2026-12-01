@@ -394,3 +394,9 @@ button.sm, a.btn { white-space: nowrap; }
 .goals-head { margin-bottom: .75rem; align-items: flex-start; }
 .good-text { color: var(--good); }
 .forecast-temp { margin: .75rem 0 0; font-size: .88rem; }
+
+/* Nova proposta: cliente (lead) */
+.lead-chosen { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.lbl-sm { font-size: .78rem; margin-bottom: .15rem; }
+.lead-pick { display: grid; gap: .4rem; }
+.lead-pick small { font-size: .8rem; }

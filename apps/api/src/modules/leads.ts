@@ -36,11 +36,13 @@ const leadFields = z.object({
   expectedCloseDate: z.string().date().optional().nullable(),
   stageId: z.string().uuid().optional(),
   ownerId: z.string().uuid().optional().nullable(),
+  isRecurring: z.boolean(),
 });
 /** Criação: aqui (e só aqui) entram os padrões. */
 const leadBody = leadFields.extend({
   channel: z.enum(CHANNELS).default('outro'),
   valueCents: z.number().int().min(0).max(1e13).default(0),
+  isRecurring: z.boolean().default(false),
 });
 /**
  * Edição parcial: parte dos campos SEM padrão. Com .partial() sobre campos que têm
@@ -53,6 +55,10 @@ const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
   status: z.enum(['open', 'won', 'lost']).optional(),
   ownerId: z.string().uuid().optional(),
+  pipelineId: z.string().uuid().optional(),
+  recurring: z.enum(['true', 'false']).optional(),
+  /** Cadastro de Leads: vendedor vê só os leads em que é o responsável (sem os "sem responsável") */
+  onlyMine: z.enum(['true', 'false']).optional(),
 });
 
 /**
@@ -94,6 +100,9 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const where: string[] = ['$SCOPE'];
       if (f.status) { p.push(f.status); where.push(`l.status = $${p.length}`); }
       if (f.ownerId) { p.push(f.ownerId); where.push(`l.owner_id = $${p.length}`); }
+      if (f.pipelineId) { p.push(f.pipelineId); where.push(`l.stage_id IN (SELECT id FROM pipeline_stages WHERE pipeline_id = $${p.length})`); }
+      if (f.recurring) { p.push(f.recurring === 'true'); where.push(`l.is_recurring = $${p.length}`); }
+      if (f.onlyMine === 'true' && !atLeast(a.role, 'manager')) { p.push(a.userId); where.push(`l.owner_id = $${p.length}`); }
       if (f.q) {
         const text = p.push(`%${f.q}%`);
         const conds = [`l.name ILIKE $${text}`, `l.company ILIKE $${text}`, `l.email ILIKE $${text}`];
@@ -104,7 +113,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       }
       const q = withScope(
         `SELECT l.id, l.name, l.company, l.cnpj, l.email, l.phone, l.channel, l.campaign, l.stage_id, l.status, l.is_mql, l.score,
-                l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at
+                l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}
           ORDER BY l.updated_at DESC LIMIT 1000`,
@@ -133,9 +142,9 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       if (stage.kind !== 'open') throw unprocessable('Novos leads entram em etapa aberta', 'invalid_stage');
       await consumeLeadQuota(c);
       const r = await c.query(
-        `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-        [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign],
+        `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+        [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring],
       );
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'created', '{}')`, [a.tenantId, r.rows[0].id, a.userId]);
       return r.rows[0];
@@ -174,13 +183,14 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
         channel: b.channel ?? lead.channel,
         valueCents: b.valueCents ?? Number(lead.value_cents),
         expectedCloseDate: b.expectedCloseDate !== undefined ? b.expectedCloseDate : lead.expected_close_date,
+        isRecurring: b.isRecurring ?? lead.is_recurring,
       };
       const score = scoreLead(merged);
       const r = await c.query(
         `UPDATE leads SET name=$2, company=$3, email=$4, phone=$5, channel=$6, value_cents=$7, expected_close_date=$8,
-                owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, updated_at = now()
+                owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, updated_at = now()
           WHERE id = $1 RETURNING *`,
-        [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign],
+        [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring],
       );
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'updated', $4)`, [a.tenantId, id, a.userId, JSON.stringify(Object.keys(b))]);
       return r.rows[0];

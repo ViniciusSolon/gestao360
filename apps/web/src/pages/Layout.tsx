@@ -19,6 +19,12 @@ export const marketingTabs = [
   { to: '/app/marketing/canais', label: 'Canais' },
 ];
 
+/** Cadastros: Produtos e Cadastro de Leads. */
+export const cadastroTabs = [
+  { to: '/app/cadastros/produtos', label: 'Produtos' },
+  { to: '/app/cadastros/leads', label: 'Cadastro de Leads' },
+];
+
 /** Abas de Organização (administrador para cima). */
 export const orgTabs = [{ to: '/app/organizacao/usuarios', label: 'Usuários' }];
 
@@ -79,9 +85,9 @@ export function AppLayout() {
             }}>+ Novo funil</button>
           )}
         />
+        <NavGroup id="nav-cadastros" label="Cadastros" base="/app/cadastros" tabs={cadastroTabs} />
         <NavLink to="/app/agenda">Agenda</NavLink>
         <NavLink to="/app/propostas">Propostas</NavLink>
-        <NavLink to="/app/produtos">Produtos</NavLink>
         <NavLink to="/app/assinatura">Assinatura</NavLink>
         <div className="spacer" />
         <ThemeToggle />

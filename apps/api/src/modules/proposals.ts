@@ -50,6 +50,10 @@ const listQuery = z.object({
   ownerId: z.string().uuid().optional(),
   temperature: z.enum(['hot', 'warm', 'cold']).optional(),
   q: z.string().trim().max(100).optional(),
+  createdFrom: z.string().date().optional(),
+  createdTo: z.string().date().optional(),
+  closeFrom: z.string().date().optional(),
+  closeTo: z.string().date().optional(),
 });
 
 /** Responsável da proposta: vendedor só pode ser ele mesmo; gerente+ escolhe um usuário ativo. */
@@ -131,10 +135,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
     return db.withAuth(a, async (c) => {
-      const scope = atLeast(a.role, 'manager') ? 'true' : '(l.owner_id = $7 OR l.owner_id IS NULL)';
+      const scope = atLeast(a.role, 'manager') ? 'true' : '(l.owner_id = $11 OR l.owner_id IS NULL)';
       const qText = f.q ? `%${f.q.toLowerCase().replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
       const qCnpj = f.q ? f.q.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
-      const params: unknown[] = [f.leadId ?? null, f.status ?? null, f.ownerId ?? null, f.temperature ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null];
+      const params: unknown[] = [f.leadId ?? null, f.status ?? null, f.ownerId ?? null, f.temperature ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null,
+        f.createdFrom ?? null, f.createdTo ?? null, f.closeFrom ?? null, f.closeTo ?? null];
       if (!atLeast(a.role, 'manager')) params.push(a.userId);
       const r = await c.query(
         `SELECT p.id, p.number, p.status, p.total_cents, p.created_at, p.sent_at, p.lead_id, l.name AS lead_name, l.company, l.cnpj,
@@ -143,6 +148,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
           WHERE ($1::uuid IS NULL OR p.lead_id = $1) AND ($2::text IS NULL OR p.status = $2)
             AND ($3::uuid IS NULL OR p.owner_id = $3) AND ($4::text IS NULL OR p.temperature = $4)
             AND ($5::text IS NULL OR lower(l.name) LIKE $5 OR lower(coalesce(l.company, '')) LIKE $5 OR ($6::text IS NOT NULL AND l.cnpj LIKE $6))
+            -- Datas no fuso de Brasília (o dia que o usuário vê na tela)
+            AND ($7::date IS NULL OR (p.created_at AT TIME ZONE 'America/Sao_Paulo')::date >= $7)
+            AND ($8::date IS NULL OR (p.created_at AT TIME ZONE 'America/Sao_Paulo')::date <= $8)
+            AND ($9::date IS NULL OR p.expected_close_date >= $9)
+            AND ($10::date IS NULL OR p.expected_close_date <= $10)
             AND ${scope}
           ORDER BY p.number DESC LIMIT 500`,
         params,

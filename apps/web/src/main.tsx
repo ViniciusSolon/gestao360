@@ -10,6 +10,7 @@ import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
 import { Activities } from './pages/Activities';
 import { Products } from './pages/Products';
+import { LeadsRegistry } from './pages/LeadsRegistry';
 import { Proposals, ProposalNew, ProposalView } from './pages/Proposals';
 import { Dashboard } from './pages/Dashboard';
 import { IndicadoresIndex, Marketing } from './pages/Marketing';
@@ -47,7 +48,10 @@ createRoot(document.getElementById('root')!).render(
           <Route path="funil/:pipelineId" element={<Kanban />} />
           <Route path="leads/:id" element={<LeadDetail />} />
           <Route path="agenda" element={<Activities />} />
-          <Route path="produtos" element={<Products />} />
+          <Route path="produtos" element={<Navigate to="/app/cadastros/produtos" replace />} />
+          <Route path="cadastros" element={<Navigate to="/app/cadastros/produtos" replace />} />
+          <Route path="cadastros/produtos" element={<Products />} />
+          <Route path="cadastros/leads" element={<LeadsRegistry />} />
           <Route path="propostas" element={<Proposals />} />
           <Route path="propostas/nova" element={<ProposalNew />} />
           <Route path="propostas/:id" element={<ProposalView />} />

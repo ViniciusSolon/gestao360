@@ -6,7 +6,7 @@ import { createPipelineInteractive, usePipelines, type Pipeline, type Stage } fr
 
 export interface Lead {
   id: string; name: string; company: string | null; cnpj: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
-  value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string;
+  value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string; is_recurring?: boolean;
 }
 
 const shortDate = (d: string) => new Date(d).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
@@ -144,7 +144,7 @@ export function Kanban() {
                   <div className="s">{l.company ?? '—'} · {brl(l.value_cents)}</div>
                   {l.cnpj && <div className="s cnpj">CNPJ {formatCnpj(l.cnpj)}</div>}
                   <div className="s row">
-                    <span>Score {l.score}</span>{l.is_mql && <span className="badge">MQL</span>}<span>{l.owner_name ?? 'sem responsável'}</span>
+                    <span>Score {l.score}</span>{l.is_mql && <span className="badge">MQL</span>}{l.is_recurring && <span className="badge recurring" title="Cliente recorrente">Recorrente</span>}<span>{l.owner_name ?? 'sem responsável'}</span>
                   </div>
                   <div className="s lead-dates">
                     <span title={`Criado em ${dateTimeBR(l.created_at)}`}>Criado {shortDate(l.created_at)}</span>
@@ -175,18 +175,18 @@ export function Kanban() {
   );
 }
 
-function NewLead({ pipelines, initial, onClose, onCreated }: { pipelines: Pipeline[]; initial: Pipeline; onClose: () => void; onCreated: () => void }) {
+export function NewLead({ pipelines, initial, onClose, onCreated }: { pipelines: Pipeline[]; initial: Pipeline; onClose: () => void; onCreated: () => void }) {
   const [pipelineId, setPipelineId] = useState(initial.id);
   const stageId = pipelines.find((p) => p.id === pipelineId)?.stages.find((s) => s.kind === 'open')?.id;
-  const [f, setF] = useState({ name: '', company: '', cnpj: '', email: '', phone: '', channel: 'google_ads', campaign: '', value: '' });
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const [f, setF] = useState({ name: '', company: '', cnpj: '', email: '', phone: '', channel: 'google_ads', campaign: '', value: '', recurring: false });
+  const set = (k: Exclude<keyof typeof f, 'recurring'>) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const submit = useSubmit(async (e: FormEvent) => {
     e.preventDefault();
     await api('/leads', {
       method: 'POST',
       body: {
         name: f.name, company: f.company || null, cnpj: f.cnpj || null, email: f.email || null, phone: f.phone || null, channel: f.channel, campaign: f.campaign || null,
-        valueCents: f.value ? toCents(f.value) : 0, stageId,
+        valueCents: f.value ? toCents(f.value) : 0, stageId, isRecurring: f.recurring,
       },
     });
     onCreated();
@@ -218,6 +218,10 @@ function NewLead({ pipelines, initial, onClose, onCreated }: { pipelines: Pipeli
           </label>
           <label>Campanha<input value={f.campaign} onChange={set('campaign')} placeholder="Ex.: Black Friday" /></label>
           <label>Valor estimado (R$)<input inputMode="decimal" value={f.value} onChange={set('value')} placeholder="0,00" /></label>
+          <label className="chk" style={{ alignSelf: 'end', paddingBottom: '.5rem' }}>
+            <input type="checkbox" checked={f.recurring} onChange={(e) => setF({ ...f, recurring: e.target.checked })} />
+            Cliente recorrente (já comprou antes)
+          </label>
         </div>
         {submit.error && <div className="error">{submit.error}</div>}
         <div className="row"><button disabled={submit.busy}>Salvar</button><button type="button" className="secondary" onClick={onClose}>Cancelar</button></div>

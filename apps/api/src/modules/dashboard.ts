@@ -85,6 +85,16 @@ export async function dashboardRoutes(app: FastifyInstance, deps: Deps) {
         [mine ? a.userId : null, q.pipelineId ?? null],
       );
       const forecast = Number(fc.rows[0].total);
+      // Propostas abertas agora (rascunho + enviada), independente do período
+      const openP = (
+        await c.query(
+          `SELECT count(*) AS n, coalesce(sum(p.total_cents), 0) AS total,
+                  count(*) FILTER (WHERE p.status = 'sent') AS sent
+             FROM proposals p JOIN leads l ON l.id = p.lead_id
+            WHERE p.status IN ('draft','sent') ${mine ? 'AND p.owner_id = $1' : 'AND $1::uuid IS NULL'} ${inPipe(2)}`,
+          [mine ? a.userId : null, q.pipelineId ?? null],
+        )
+      ).rows[0];
       const alerts = (
         await c.query(
           `SELECT
@@ -103,6 +113,7 @@ export async function dashboardRoutes(app: FastifyInstance, deps: Deps) {
         kpis: {
           leads: { value: Number(kpi.leads), origin: 'Leads criados no período' },
           mqls: { value: Number(kpi.mqls), origin: 'Leads do período com pontuação ≥ 50' },
+          openProposals: { value: Number(openP.n), valueCents: Number(openP.total), sent: Number(openP.sent), origin: 'Propostas em rascunho ou enviadas, aguardando resposta (agora)' },
           wonCount: { value: won, origin: 'Leads marcados como ganhos no período' },
           wonValueCents: { value: wonValue, origin: 'Soma do valor dos leads ganhos no período' },
           avgTicketCents: { value: won ? Math.round(wonValue / won) : 0, origin: 'Valor ganho ÷ negócios ganhos' },

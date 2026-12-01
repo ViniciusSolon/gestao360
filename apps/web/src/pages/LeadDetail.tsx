@@ -79,6 +79,24 @@ function StageField({ leadId, stageId, onSaved }: { leadId: string; stageId: str
   );
 }
 
+/** Cliente recorrente: já comprou e volta a comprar. */
+function RecurringField({ leadId, value, onSaved }: { leadId: string; value: boolean; onSaved: () => void }) {
+  const save = useSubmit(async (v: boolean) => {
+    await api(`/leads/${leadId}`, { method: 'PATCH', body: { isRecurring: v } });
+    onSaved();
+  });
+  return (
+    <div>
+      <div className="muted">Cliente recorrente</div>
+      <label className="switch">
+        <input type="checkbox" checked={value} disabled={save.busy} onChange={(e) => save.run(e.target.checked)} />
+        <span>{value ? 'Sim' : 'Não'}</span>
+      </label>
+      {save.error && <div className="error">{save.error}</div>}
+    </div>
+  );
+}
+
 export function LeadDetail() {
   const { id } = useParams();
   const { data: lead, error, reload } = useApi<any>(`/leads/${id}`);
@@ -109,6 +127,7 @@ export function LeadDetail() {
         <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
         <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
         <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
+        <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={reload} />
         {lead.lost_reason && <div><div className="muted">Motivo da perda</div>{lead.lost_reason}</div>}
       </div>
 

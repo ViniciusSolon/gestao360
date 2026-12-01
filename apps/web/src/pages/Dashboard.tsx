@@ -7,7 +7,8 @@ import { RevenueGoals } from './RevenueGoals';
 interface Kpi { value: number; origin: string }
 interface Dash {
   period: { scope: string };
-  kpis: Record<'leads' | 'mqls' | 'wonCount' | 'wonValueCents' | 'avgTicketCents' | 'conversionRate' | 'salesCycleDays' | 'forecastCents', Kpi>;
+  kpis: Record<'leads' | 'mqls' | 'wonCount' | 'wonValueCents' | 'avgTicketCents' | 'conversionRate' | 'salesCycleDays' | 'forecastCents', Kpi>
+    & { openProposals: Kpi & { valueCents: number; sent: number } };
   revenueBySeller: { seller: string; won: number; valueCents: number }[];
   byChannel: { channel: string; leads: number; won: number; valueCents: number }[];
   funnel: { stageId: string; name: string; kind: string; pipeline: string; leads: number; valueCents: number }[];
@@ -30,6 +31,7 @@ export function Dashboard() {
   const cards: [string, string, Kpi][] = [
     ['Leads captados', String(k.leads.value), k.leads],
     ['MQLs', String(k.mqls.value), k.mqls],
+    ['Propostas abertas', `${k.openProposals.value} · ${brl(k.openProposals.valueCents)}`, k.openProposals],
     ['Negócios ganhos', String(k.wonCount.value), k.wonCount],
     ['Valor vendido', brl(k.wonValueCents.value), k.wonValueCents],
     ['Ticket médio', brl(k.avgTicketCents.value), k.avgTicketCents],

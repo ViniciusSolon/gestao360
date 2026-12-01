@@ -15,8 +15,13 @@ export function Proposals() {
   const [temp, setTemp] = useState('');
   const [q, setQ] = useState('');
   const [qDebounced, setQDebounced] = useState('');
+  const [createdFrom, setCreatedFrom] = useState('');
+  const [createdTo, setCreatedTo] = useState('');
+  const [closeFrom, setCloseFrom] = useState('');
+  const [closeTo, setCloseTo] = useState('');
   useEffect(() => { const t = setTimeout(() => setQDebounced(q.trim()), 250); return () => clearTimeout(t); }, [q]);
-  const qs = new URLSearchParams(Object.entries({ status, ownerId: owner, temperature: temp, q: qDebounced }).filter(([, v]) => v)).toString();
+  const qs = new URLSearchParams(Object.entries({ status, ownerId: owner, temperature: temp, q: qDebounced, createdFrom, createdTo, closeFrom, closeTo }).filter(([, v]) => v)).toString();
+  const hasDates = !!(createdFrom || createdTo || closeFrom || closeTo);
   const { data, loading } = useApi<any[]>(`/proposals${qs ? `?${qs}` : ''}`);
   const users = useApi<any[]>('/users');
   const isMgr = can(me.user.role, 'manager');
@@ -40,6 +45,21 @@ export function Proposals() {
           <option value="">Todas as temperaturas</option>
           {Object.entries(TEMPERATURE).map(([k, v]) => <option key={k} value={k}>{TEMPERATURE_ICON[k]} {v}</option>)}
         </select>
+      </div>
+      <div className="filters-bar dates">
+        <fieldset className="range">
+          <legend>Criada em</legend>
+          <input type="date" aria-label="Criada a partir de" value={createdFrom} onChange={(e) => setCreatedFrom(e.target.value)} />
+          <span aria-hidden>até</span>
+          <input type="date" aria-label="Criada até" value={createdTo} min={createdFrom || undefined} onChange={(e) => setCreatedTo(e.target.value)} />
+        </fieldset>
+        <fieldset className="range">
+          <legend>Previsão de fechamento</legend>
+          <input type="date" aria-label="Previsão a partir de" value={closeFrom} onChange={(e) => setCloseFrom(e.target.value)} />
+          <span aria-hidden>até</span>
+          <input type="date" aria-label="Previsão até" value={closeTo} min={closeFrom || undefined} onChange={(e) => setCloseTo(e.target.value)} />
+        </fieldset>
+        {hasDates && <button type="button" className="secondary sm" onClick={() => { setCreatedFrom(''); setCreatedTo(''); setCloseFrom(''); setCloseTo(''); }}>Limpar datas</button>}
         <span className="muted filters-sum">{loading ? 'Carregando…' : `${data?.length ?? 0} proposta(s) · ${brl(total)}`}</span>
       </div>
       <div className="table-scroll">

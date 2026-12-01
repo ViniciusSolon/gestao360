@@ -400,3 +400,12 @@ button.sm, a.btn { white-space: nowrap; }
 .lbl-sm { font-size: .78rem; margin-bottom: .15rem; }
 .lead-pick { display: grid; gap: .4rem; }
 .lead-pick small { font-size: .8rem; }
+
+/* Cadastros */
+.badge.recurring { background: var(--info-bg); color: var(--info-fg); }
+.switch { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; font-size: .88rem; }
+.switch input { width: auto; margin: 0; accent-color: var(--primary); }
+.filters-bar.dates { margin-top: -.4rem; }
+fieldset.range { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--border); border-radius: 8px; padding: .2rem .6rem .45rem; }
+fieldset.range legend { font-size: .75rem; color: var(--muted); padding: 0 .25rem; }
+fieldset.range input { width: 150px; padding: .3rem .4rem; }

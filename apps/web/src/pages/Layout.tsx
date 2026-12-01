@@ -8,10 +8,16 @@ import { ThemeToggle } from '../lib/theme';
 /** Abas de Indicadores. A primeira é Marketing (gerente para cima). */
 export function indicatorTabs(role: Parameters<typeof can>[0]) {
   return [
-    ...(can(role, 'manager') ? [{ to: '/app/indicadores/marketing', label: 'Marketing' }] : []),
-    { to: '/app/indicadores/comercial', label: 'Comercial' },
+    ...(can(role, 'manager') ? [{ to: '/app/indicadores/gestao', label: 'Gestão' }] : []),
+    { to: '/app/indicadores/pessoal', label: 'Pessoal' },
   ];
 }
+
+/** Atendimento: primeiro item do menu. */
+export const atendimentoTabs = [
+  { to: '/app/atendimento/whatsapp', label: 'WhatsApp' },
+  { to: '/app/atendimento/email', label: 'Caixa de e-mail' },
+];
 
 /** Abas de Marketing (gerente para cima). */
 export const marketingTabs = [
@@ -73,7 +79,8 @@ export function AppLayout() {
       <nav className="side">
         <div className="brand">Gestão 360°</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
-        <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" alsoActive={pathname === '/app'} tabs={indicatorTabs(me.user.role)} />
+        <NavGroup id="nav-atendimento" label="Atendimento" base="/app/atendimento" tabs={atendimentoTabs} />
+        <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" tabs={indicatorTabs(me.user.role)} />
         {can(me.user.role, 'manager') && <NavGroup id="nav-marketing" label="Marketing" base="/app/marketing" tabs={marketingTabs} />}
         {can(me.user.role, 'admin') && <NavGroup id="nav-org" label="Organização" base="/app/organizacao" tabs={orgTabs} />}
         <NavGroup

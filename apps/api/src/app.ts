@@ -16,6 +16,7 @@ import { dashboardRoutes } from './modules/dashboard.js';
 import { marketingRoutes } from './modules/marketing.js';
 import { channelRoutes } from './modules/channels.js';
 import { campaignRoutes, publicRoutes } from './modules/campaigns.js';
+import { settingsRoutes } from './modules/settings.js';
 import { billingRoutes } from './modules/billing.js';
 import { webhookRoutes } from './modules/webhooks.js';
 import { platformRoutes } from './modules/platform.js';
@@ -87,6 +88,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await marketingRoutes(api, deps);
         await channelRoutes(api, deps);
         await campaignRoutes(api, deps);
+        await settingsRoutes(api, deps);
         await billingRoutes(api, deps);
       },
       { prefix: '/api' },

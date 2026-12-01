@@ -9,6 +9,7 @@ import { audit, consumeLeadQuota, releaseLeadQuota } from '../lib/limits.js';
 import { MQL_THRESHOLD, scoreLead } from '../lib/pricing.js';
 import { isValidCnpj, normalizeCnpj } from '../lib/cnpj.js';
 import { SOURCE_KEYS } from '../lib/sources.js';
+import { contactTypes, inactivityOf, lastContactSql, loadInactivityRules } from './settings.js';
 import { guard, idParam, optionalText, params } from './common.js';
 
 /** Fontes de aquisição (ver lib/sources.ts). Mantido o nome antigo para compatibilidade. */
@@ -111,16 +112,24 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
         if (/^[0-9A-Z]{3,14}$/.test(cnpjTerm)) conds.push(`l.cnpj LIKE $${p.push(`%${cnpjTerm}%`)}`);
         where.push(`(${conds.join(' OR ')})`);
       }
+      const rules = await loadInactivityRules(c);
+      p.push(contactTypes(rules));
+      const typesIdx = p.length;
       const q = withScope(
         `SELECT l.id, l.name, l.company, l.cnpj, l.email, l.phone, l.channel, l.campaign, l.stage_id, l.status, l.is_mql, l.score,
-                l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring
+                l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring,
+                ${lastContactSql(typesIdx)} AS last_contact_at
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}
           ORDER BY l.updated_at DESC LIMIT 1000`,
         leadScope(a),
         p,
       );
-      return (await c.query(q.sql, q.params)).rows;
+      const now = new Date();
+      return (await c.query(q.sql, q.params)).rows.map((l) => {
+        const i = inactivityOf(rules, l, now);
+        return { ...l, inactivity: i.level, inactive_days: i.days };
+      });
     });
   });
 
@@ -157,6 +166,11 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
       const lead = await loadVisibleLead(c, a, id);
+      const rules = await loadInactivityRules(c);
+      lead.last_contact_at = (await c.query(`SELECT ${lastContactSql(2)} AS d FROM leads l WHERE l.id = $1`, [id, contactTypes(rules)])).rows[0]?.d ?? null;
+      const inact = inactivityOf(rules, lead);
+      lead.inactivity = inact.level;
+      lead.inactive_days = inact.days;
       const [events, activities, proposals] = await Promise.all([
         c.query(`SELECT e.id, e.type, e.data, e.created_at, u.name AS user_name FROM lead_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.lead_id = $1 ORDER BY e.created_at DESC LIMIT 200`, [id]),
         c.query(`SELECT id, type, title, due_at, done_at, assigned_to FROM activities WHERE lead_id = $1 ORDER BY coalesce(due_at, created_at)`, [id]),

@@ -11,6 +11,8 @@ const query = z.object({
   from: z.string().date().optional(),
   to: z.string().date().optional(),
   pipelineId: z.string().uuid().optional(),
+  /** Painel Pessoal: força "só meus números", mesmo para gerente/admin */
+  scope: z.enum(['me']).optional(),
 });
 
 /**
@@ -23,7 +25,7 @@ export async function dashboardRoutes(app: FastifyInstance, deps: Deps) {
     const q = query.parse(req.query);
     const to = q.to ? new Date(`${q.to}T23:59:59.999Z`) : new Date();
     const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(to.getTime() - 30 * 24 * 3600 * 1000);
-    const mine = !atLeast(a.role, 'manager');
+    const mine = !atLeast(a.role, 'manager') || q.scope === 'me';
     // Filtro de funil: só leads cujas etapas pertencem ao funil escolhido
     const inPipe = (n: number) => `AND ($${n}::uuid IS NULL OR l.stage_id IN (SELECT id FROM pipeline_stages WHERE pipeline_id = $${n}))`;
     const scope = `${mine ? 'AND l.owner_id = $3' : 'AND $3::uuid IS NULL'} ${inPipe(4)}`;
@@ -176,6 +178,21 @@ export async function dashboardRoutes(app: FastifyInstance, deps: Deps) {
       }
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'goal.revenue_set', metadata: b, ip: req.ip });
       return { ok: true };
+    });
+  });
+
+  /**
+   * Ranking de vendedores (todos da empresa, inclusive para o vendedor): só totais.
+   * Vem de uma função do banco porque o vendedor não enxerga os leads dos outros.
+   */
+  app.get('/dashboard/ranking', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const q = z.object({ from: z.string().date().optional(), to: z.string().date().optional() }).parse(req.query);
+    const to = q.to ? new Date(`${q.to}T23:59:59.999Z`) : new Date();
+    const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(to.getTime() - 30 * 24 * 3600 * 1000);
+    return deps.db.withAuth(a, async (c) => {
+      const r = await c.query('SELECT user_id, name, won, value_cents FROM sales_ranking($1, $2)', [from, to]);
+      return r.rows.map((x, i) => ({ position: i + 1, userId: x.user_id, name: x.name, won: Number(x.won), valueCents: Number(x.value_cents), me: x.user_id === a.userId }));
     });
   });
 }

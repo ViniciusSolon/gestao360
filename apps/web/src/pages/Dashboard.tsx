@@ -58,12 +58,13 @@ export function Dashboard() {
           {data.alerts.stalledLeads} oportunidade(s) parada(s) há mais de 14 dias · {data.alerts.overdueActivities} atividade(s) atrasada(s)
         </div>
       )}
-      <div className="grid kpis">
+      {/* Uma linha só: a "origem" de cada número aparece ao passar o mouse (e para leitores de tela) */}
+      <div className="kpi-row">
         {cards.map(([label, value, kpi]) => (
-          <div className="card kpi" key={label} title={kpi.origin}>
+          <div className="card kpi" key={label} title={`Origem: ${kpi.origin}`}>
             <div className="label">{label}</div>
             <div className="value">{value}</div>
-            <div className="origin">Origem: {kpi.origin}</div>
+            <span className="sr-only">Origem: {kpi.origin}</span>
           </div>
         ))}
       </div>

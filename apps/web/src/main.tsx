@@ -9,6 +9,8 @@ import { AppLayout } from './pages/Layout';
 import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
 import { Agenda } from './pages/Agenda';
+import { Atendimento } from './pages/Atendimento';
+import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
 import { LeadsRegistry } from './pages/LeadsRegistry';
 import { Proposals, ProposalNew, ProposalView } from './pages/Proposals';
@@ -33,10 +35,21 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/convite" element={<AcceptInvite />} />
         <Route path="/descadastro" element={<Unsubscribe />} />
         <Route path="/app" element={<SessionProvider><AppLayout /></SessionProvider>}>
-          <Route index element={<IndicadoresIndex />} />
+          {/* Atendimento é o primeiro item do menu; o app abre nele */}
+          <Route index element={<Navigate to="/app/atendimento/whatsapp" replace />} />
+          <Route path="atendimento" element={<Navigate to="/app/atendimento/whatsapp" replace />} />
+          <Route path="atendimento/whatsapp" element={<Atendimento channel="whatsapp" />} />
+          <Route path="atendimento/email" element={<Atendimento channel="email" />} />
           <Route path="indicadores" element={<IndicadoresIndex />} />
-          <Route path="indicadores/marketing" element={<Marketing />} />
-          <Route path="indicadores/comercial" element={<Dashboard />} />
+          <Route path="indicadores/pessoal" element={<Pessoal />} />
+          <Route path="indicadores/gestao" element={<Gestao />}>
+            <Route index element={<Navigate to="/app/indicadores/gestao/comercial" replace />} />
+            <Route path="comercial" element={<Dashboard />} />
+            <Route path="marketing" element={<Marketing />} />
+          </Route>
+          {/* endereços antigos */}
+          <Route path="indicadores/marketing" element={<Navigate to="/app/indicadores/gestao/marketing" replace />} />
+          <Route path="indicadores/comercial" element={<Navigate to="/app/indicadores/gestao/comercial" replace />} />
           <Route path="marketing" element={<Navigate to="/app/marketing/campanhas" replace />} />
           <Route path="marketing/campanhas" element={<CampaignsHome />} />
           <Route path="marketing/campanhas/nova" element={<CampaignEditor />} />

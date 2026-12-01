@@ -2,12 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, SOURCES, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
-import { createPipelineInteractive, usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
+import { usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
 
 export interface Lead {
   id: string; name: string; company: string | null; cnpj: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
   value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string; is_recurring?: boolean;
+  inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null;
 }
+
+const INACT_LABEL = { attention: 'Atenção', risk: 'Em risco', critical: 'Crítico' } as const;
 
 const shortDate = (d: string) => new Date(d).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
 
@@ -31,6 +34,7 @@ export function Kanban() {
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState('');
   const [err, setErr] = useState<string | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const isAdmin = can(me.user.role, 'admin');
   const all = pipes.data ?? [];
   const p = all.find((x) => x.id === pipelineId);
@@ -107,6 +111,7 @@ export function Kanban() {
         <div className="row">
           <input placeholder="Nome, empresa ou CNPJ" aria-label="Buscar por nome, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }} />
           <button onClick={() => setCreating(true)} disabled={!p.stages.some((s) => s.kind === 'open')}>+ Novo lead</button>
+          <button className="secondary" onClick={() => setRulesOpen(true)} title="Em quantos dias sem contato o card muda de cor">⏱ Inatividade</button>
           {isAdmin && <>
             <button className="secondary" disabled={admin.busy} onClick={newStage}>+ Etapa</button>
             <button className="secondary" disabled={admin.busy} onClick={renamePipeline}>Renomear</button>
@@ -139,7 +144,12 @@ export function Kanban() {
                 </span>
               </h3>
               {items.map((l) => (
-                <div key={l.id} className="lead" draggable onDragStart={(e) => e.dataTransfer.setData('text/lead', l.id)}>
+                <div key={l.id} className={`lead ${l.inactivity && l.inactivity !== 'ok' ? `inact-${l.inactivity}` : ''}`} draggable onDragStart={(e) => e.dataTransfer.setData('text/lead', l.id)}>
+                  {l.inactivity && l.inactivity !== 'ok' && (
+                    <span className={`inact-pill inact-${l.inactivity}`} title={`${l.inactive_days} dias sem contato`}>
+                      {INACT_LABEL[l.inactivity]} · {l.inactive_days}d
+                    </span>
+                  )}
                   <Link to={`/app/leads/${l.id}`} className="t">{l.name}</Link>
                   <div className="s">{l.company ?? '—'} · {brl(l.value_cents)}</div>
                   {l.cnpj && <div className="s cnpj">CNPJ {formatCnpj(l.cnpj)}</div>}
@@ -157,12 +167,7 @@ export function Kanban() {
           );
         })}
       </div>
-      {isAdmin && (
-        <button type="button" className="add-pipeline" disabled={admin.busy}
-          onClick={() => admin.run(async () => { const np = await createPipelineInteractive(); if (np) nav(`/app/funil/${np.id}`); })}>
-          + Novo funil
-        </button>
-      )}
+      {rulesOpen && <InactivityRules canEdit={isAdmin} onClose={() => setRulesOpen(false)} onSaved={() => { setRulesOpen(false); leads.reload(); }} />}
       {creating && (
         <NewLead
           pipelines={all}
@@ -225,6 +230,69 @@ export function NewLead({ pipelines, initial, onClose, onCreated }: { pipelines:
         </div>
         {submit.error && <div className="error">{submit.error}</div>}
         <div className="row"><button disabled={submit.busy}>Salvar</button><button type="button" className="secondary" onClick={onClose}>Cancelar</button></div>
+      </form>
+    </div>
+  );
+}
+
+interface Rules {
+  attentionDays: number; riskDays: number; criticalDays: number;
+  countCall: boolean; countEmail: boolean; countMeeting: boolean; countTask: boolean; countWhatsapp: boolean;
+}
+const COUNTS: [keyof Rules, string, string][] = [
+  ['countCall', '📞', 'Ligação realizada'],
+  ['countEmail', '✉', 'E-mail enviado'],
+  ['countMeeting', '🎥', 'Reunião agendada ou realizada'],
+  ['countWhatsapp', '💬', 'WhatsApp respondido (quando o WhatsApp for conectado)'],
+  ['countTask', '☑', 'Tarefa concluída'],
+];
+
+/** Regras de inatividade: prazos e o que conta como contato de verdade. */
+function InactivityRules({ canEdit, onClose, onSaved }: { canEdit: boolean; onClose: () => void; onSaved: () => void }) {
+  const { data } = useApi<Rules>('/settings/inactivity');
+  const [f, setF] = useState<Rules | null>(null);
+  const v = f ?? data;
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api('/settings/inactivity', { method: 'PUT', body: v });
+    onSaved();
+  });
+  if (!v) return null;
+  const set = (k: keyof Rules, val: number | boolean) => setF({ ...v, [k]: val });
+  const levels: [keyof Rules, string, string][] = [['attentionDays', 'attention', 'Atenção'], ['riskDays', 'risk', 'Em risco'], ['criticalDays', 'critical', 'Crítico']];
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby="ir-title" onClick={onClose}>
+      <form className="card modal stack" onClick={(e) => e.stopPropagation()} onSubmit={save.run}>
+        <div>
+          <h2 id="ir-title" style={{ margin: 0 }}>⏱ Regras de inatividade</h2>
+          <p className="muted" style={{ margin: '.25rem 0 0', fontSize: '.88rem' }}>Em quantos dias sem contato o card muda de cor sozinho.</p>
+        </div>
+        {levels.map(([k, cls, label]) => (
+          <label key={k} className={`ir-level inact-${cls}`}>
+            <span className={`inact-dot inact-${cls}`} aria-hidden />
+            <span className="ir-name">{label}</span>
+            <input type="number" min={1} max={365} required disabled={!canEdit} value={v[k] as number}
+              onChange={(e) => set(k, Number(e.target.value))} aria-label={`${label}: dias sem contato`} />
+            <span className="muted">dias sem contato</span>
+          </label>
+        ))}
+        <fieldset>
+          <legend><b>O que conta como contato de verdade?</b></legend>
+          <p className="muted" style={{ margin: '.1rem 0 .5rem', fontSize: '.85rem' }}>Essas ações reiniciam o prazo. Abrir o card sem fazer nada não conta.</p>
+          <div className="stack" style={{ gap: '.4rem' }}>
+            {COUNTS.map(([k, icon, label]) => (
+              <label key={k} className="chk">
+                <input type="checkbox" disabled={!canEdit} checked={v[k] as boolean} onChange={(e) => set(k, e.target.checked)} />
+                <span aria-hidden>{icon}</span> {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {save.error && <p className="error">{save.error}</p>}
+        <div className="row">
+          {canEdit ? <button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar regras'}</button> : <span className="muted">Só administradores mudam as regras.</span>}
+          <button type="button" className="secondary" onClick={onClose}>Fechar</button>
+        </div>
       </form>
     </div>
   );

@@ -522,13 +522,14 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .sec-title { margin: 0 0 .75rem; font-size: 1rem; }
 .plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; font-size: .9rem; }
 .rank { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
-.rank li { display: grid; grid-template-columns: 2.2rem minmax(80px, 1fr) minmax(60px, 1.2fr) auto; align-items: center; gap: .6rem; font-size: .9rem; padding: .3rem .4rem; border-radius: 8px; }
+.rank li { display: grid; grid-template-columns: 2rem minmax(70px, 1fr) minmax(30px, .7fr) auto; min-width: 0; align-items: center; gap: .6rem; font-size: .9rem; padding: .3rem .4rem; border-radius: 8px; }
 .rank li.me { background: var(--primary-soft); font-weight: 600; }
 .rank-pos { text-align: center; }
 .rank-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rank-bar { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
 .rank-bar span { display: block; height: 100%; background: var(--s1); border-radius: 4px; }
-.rank-val { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rank-val { white-space: nowrap; font-variant-numeric: tabular-nums; font-size: .84rem; text-align: right; }
+.rank-val small { display: block; font-size: .72rem; }
 .temp-sum { display: flex; gap: .5rem; flex-wrap: wrap; }
 .temp-sum .temp { padding: .4rem .8rem; font-size: .88rem; }
 /* Atendimento */
@@ -600,7 +601,7 @@ td.nowrap button + button { margin-left: .3rem; }
 .ge-row.on { background: var(--primary-soft); }
 .ge-target { display: inline-flex; align-items: center; gap: .3rem; }
 .ge-target input { width: 120px; padding: .3rem .45rem; }
-.bh-grid { display: grid; gap: .4rem; max-width: 520px; }
-.bh-row { display: grid; grid-template-columns: 130px 110px auto 110px; gap: .5rem; align-items: center; }
+.bh-grid { display: grid; gap: .4rem; max-width: 620px; }
+.bh-row { display: grid; grid-template-columns: 130px 150px 1.6rem 150px; gap: .5rem; align-items: center; }
 .bh-row.closed { opacity: .6; }
 .bh-row input[type=time] { padding: .3rem .4rem; }

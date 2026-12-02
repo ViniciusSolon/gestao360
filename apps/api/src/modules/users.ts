@@ -6,6 +6,7 @@ import { authOf, type TenantAuth } from '../auth/guards.js';
 import { atLeast, rank, type Role } from '../auth/roles.js';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { newToken, sha256 } from '../lib/crypto.js';
+import { ADMIN_RESET_TTL_MS, issuePasswordReset } from '../lib/password-reset.js';
 import { isValidCpf } from '../lib/cpf.js';
 import { audit, consumeSeat, releaseSeat } from '../lib/limits.js';
 import { enqueue } from '../jobs/queue.js';
@@ -312,6 +313,24 @@ export async function userRoutes(app: FastifyInstance, deps: Deps) {
       const fields = Object.keys(b).filter((k) => !['cpf', 'mobile', 'phone', 'birthDate'].includes(k));
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'user.updated', targetType: 'user', targetId: id, metadata: { fields, status, role: b.role, profileId: b.profileId }, ip: req.ip });
       return present(a, (await c.query(`${USER_SELECT} WHERE u.id = $1`, [id])).rows[0]);
+    });
+  });
+
+  /** Administrador gera um link de nova senha (para copiar e mandar; também vai por e-mail). */
+  app.post('/users/:id/password-reset-link', { preHandler: guard(deps, 'admin') }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      const t = (await c.query('SELECT id, name, email, role, active FROM users WHERE id = $1', [id])).rows[0];
+      if (!t) throw notFound('Usuário não encontrado');
+      if (t.role === 'owner' && t.id !== a.userId) throw forbidden('A senha do proprietário só pode ser trocada por ele mesmo');
+      if (rank(t.role as Role) > rank(a.role)) throw forbidden();
+      if (!t.active) throw unprocessable('Usuário inativo: reative antes de gerar uma nova senha', 'user_inactive');
+      const r = await issuePasswordReset(c, deps.config.APP_PUBLIC_URL, { tenantId: a.tenantId, userId: id, createdBy: a.userId, ttlMs: ADMIN_RESET_TTL_MS });
+      await enqueue(c, { type: 'email.password_reset', tenantId: a.tenantId, payload: { to: t.email, name: t.name, url: r.url, byAdmin: true }, dedupeKey: `email:pwreset:${sha256(r.url)}` });
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'user.password_reset_link', targetType: 'user', targetId: id, ip: req.ip });
+      // O link só volta para o administrador (para copiar caso o e-mail não chegue)
+      return { url: r.url, expiresAt: r.expiresAt };
     });
   });
 

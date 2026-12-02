@@ -57,6 +57,9 @@ services:
       # live = envia de verdade; fake = simula (só aceito com NODE_ENV=development)
       MESSAGING_MODE: ${MESSAGING_MODE:-live}
       WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-v23.0}
+      # E-mails da plataforma (convite, acesso, nova senha) pelo Resend. Vazias = só registra no log.
+      PLATFORM_EMAIL_API_KEY: ${PLATFORM_EMAIL_API_KEY:-}
+      PLATFORM_EMAIL_FROM: ${PLATFORM_EMAIL_FROM:-}
 
   api-platform:
     <<: *api

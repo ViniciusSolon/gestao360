@@ -71,6 +71,12 @@ export function Users() {
     await api(`/users/${id}`, { method: 'PATCH', body });
     users.reload();
   });
+  const [resetFor, setResetFor] = useState<{ name: string; url: string } | null>(null);
+  const resetLink = useSubmit(async (u: User) => {
+    if (!confirm(`Gerar um link de nova senha para ${u.name}? O link vale 24 horas e também vai por e-mail.`)) return;
+    const r = await api<{ url: string }>(`/users/${u.id}/password-reset-link`, { method: 'POST' });
+    setResetFor({ name: u.name, url: r.url });
+  });
   const revoke = useSubmit(async (id: string) => {
     await api(`/invites/${id}`, { method: 'DELETE' });
     invites.reload();
@@ -93,6 +99,9 @@ export function Users() {
         <button type="button" onClick={() => nav(`/app/organizacao/usuarios/${u.id}`)}>Editar</button>
         {editable && u.status !== 'inactive' && <button type="button" onClick={() => confirm(`Inativar ${u.name}? A pessoa perde o acesso na hora.`) && update.run(u.id, { status: 'inactive' })}>Inativar</button>}
         {editable && u.status === 'inactive' && <button type="button" onClick={() => update.run(u.id, { status: 'active' })}>Reativar</button>}
+        {(u.id === me.user.id || (u.role !== 'owner' && can(me.user.role, u.role))) && u.status !== 'inactive' && (
+          <button type="button" onClick={() => resetLink.run(u)}>Gerar link de nova senha</button>
+        )}
         <a href={`mailto:${u.email}`}>Enviar e-mail</a>
       </RowMenu>
     );
@@ -130,7 +139,7 @@ export function Users() {
             </div>
             <Link className="btn btn-new" to="/app/organizacao/usuarios/novo">+ Novo</Link>
           </div>
-          {(update.error || users.error) && <p className="error">{update.error ?? users.error?.message}</p>}
+          {(update.error || users.error || resetLink.error) && <p className="error">{update.error ?? resetLink.error ?? users.error?.message}</p>}
 
           {view === 'list' ? (
             <div className="users-table">
@@ -184,6 +193,19 @@ export function Users() {
               {invites.data && !invites.data.length && <tr><td colSpan={6} className="muted">Nenhum convite pendente.</td></tr>}
             </tbody>
           </table>
+        </div>
+      )}
+      {resetFor && (
+        <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby="rl-title" onClick={() => setResetFor(null)}>
+          <div className="card modal stack" onClick={(e) => e.stopPropagation()}>
+            <h2 id="rl-title" style={{ margin: 0 }}>Link de nova senha</h2>
+            <p className="muted" style={{ margin: 0 }}>Mande este link para <b>{resetFor.name}</b> (também foi por e-mail). Vale 24 horas e só pode ser usado uma vez.</p>
+            <input readOnly value={resetFor.url} onFocus={(e) => e.target.select()} aria-label="Link de nova senha" />
+            <div className="row">
+              <button type="button" onClick={() => navigator.clipboard?.writeText(resetFor.url)}>Copiar link</button>
+              <button type="button" className="secondary" onClick={() => setResetFor(null)}>Fechar</button>
+            </div>
+          </div>
         </div>
       )}
       {profilesOpen && <ProfilesDialog onClose={() => { setProfilesOpen(false); users.reload(); }} />}

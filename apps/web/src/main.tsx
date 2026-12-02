@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { SessionProvider } from './lib/session';
-import { AuthPage } from './pages/Auth';
+import { AuthPage, ForgotPassword, ResetPassword } from './pages/Auth';
 import { AcceptInvite } from './pages/AcceptInvite';
 import { AppLayout } from './pages/Layout';
 import { Kanban, KanbanIndex } from './pages/Kanban';
@@ -35,6 +35,8 @@ createRoot(document.getElementById('root')!).render(
         {/* Não há cadastro público: links antigos vão para o login */}
         <Route path="/cadastro" element={<Navigate to="/login" replace />} />
         <Route path="/convite" element={<AcceptInvite />} />
+        <Route path="/esqueci-senha" element={<ForgotPassword />} />
+        <Route path="/redefinir-senha" element={<ResetPassword />} />
         <Route path="/descadastro" element={<Unsubscribe />} />
         <Route path="/app" element={<SessionProvider><AppLayout /></SessionProvider>}>
           {/* Atendimento é o primeiro item do menu; o app abre nele */}

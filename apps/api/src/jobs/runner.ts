@@ -10,6 +10,7 @@ export const handlers: Record<string, Handler> = {
   'email.invite': (deps, p) => deps.email.send({ to: p.to, ...templates.invite(p) }),
   'campaign.dispatch': (deps, p) => dispatchCampaign(deps, p.campaignId, p.run ?? 0),
   'email.owner_access': (deps, p) => deps.email.send({ to: p.to, ...templates.ownerAccess(p) }),
+  'email.password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.passwordReset(p) }),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

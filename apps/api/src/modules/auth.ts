@@ -14,6 +14,8 @@ import {
 } from '../auth/guards.js';
 import { sessionOnly } from './common.js';
 import { applyInviteDetails } from './users.js';
+import { issuePasswordReset, SELF_RESET_TTL_MS } from '../lib/password-reset.js';
+import { enqueue } from '../jobs/queue.js';
 import type { Client } from '../db/db.js';
 
 const password = z.string().min(10, 'A senha precisa ter ao menos 10 caracteres').max(200);
@@ -127,5 +129,64 @@ export async function authRoutes(app: FastifyInstance, deps: Deps) {
     });
     setSessionCookie(reply, TENANT_COOKIE, token, config.cookieSecure, SESSION_TTL_MS);
     return reply.status(201).send({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Esqueci minha senha
+  // ---------------------------------------------------------------------------
+  const GENERIC = { ok: true, message: 'Se este e-mail tiver uma conta ativa, enviamos um link para criar uma nova senha. Confira a caixa de entrada e o spam.' };
+
+  /**
+   * Sempre responde a mesma coisa (não revela se o e-mail existe). Limite por IP e por
+   * e-mail. Usuário inativo ou de conta bloqueada não recebe link.
+   */
+  app.post('/auth/password/forgot', async (req) => {
+    const b = z.object({ email }).parse(req.body);
+    await throttle(db.app, [
+      { key: `pw-forgot:ip:${req.ip}`, max: 5, windowSeconds: 900 },
+      { key: `pw-forgot:email:${b.email}`, max: 3, windowSeconds: 3600 },
+    ]);
+    const user = await db.withAnon(async (c) => (await c.query('SELECT * FROM auth_login_lookup($1)', [b.email])).rows[0]);
+    if (!user || !user.active) return GENERIC;
+    await db.withTenant(user.tenant_id, async (c) => {
+      const t = (await c.query(`SELECT status FROM tenants WHERE id = $1`, [user.tenant_id])).rows[0];
+      if (!t || !['active', 'past_due', 'trialing'].includes(t.status)) return;
+      const u = (await c.query('SELECT name, email FROM users WHERE id = $1', [user.user_id])).rows[0];
+      const r = await issuePasswordReset(c, config.APP_PUBLIC_URL, { tenantId: user.tenant_id, userId: user.user_id, createdBy: null, ttlMs: SELF_RESET_TTL_MS });
+      await enqueue(c, { type: 'email.password_reset', tenantId: user.tenant_id, payload: { to: u.email, name: u.name, url: r.url, byAdmin: false }, dedupeKey: `email:pwreset:${sha256(r.url)}` });
+      await audit(c, { tenantId: user.tenant_id, actorType: 'user', actorId: user.user_id, action: 'auth.password_reset_requested', ip: req.ip });
+    });
+    return GENERIC;
+  });
+
+  /** Dados para a tela "Criar nova senha" (antes de digitar a senha). */
+  app.get('/auth/password/reset', async (req) => {
+    const { token } = z.object({ token: z.string().min(20).max(200) }).parse(req.query);
+    await limits('pw-reset-info', req.ip);
+    const r = await db.withAnon(async (c) => (await c.query('SELECT * FROM auth_password_reset_lookup($1)', [sha256(token)])).rows[0]);
+    if (!r) throw gone('Link inválido, vencido ou já usado. Peça um novo em "Esqueci minha senha".');
+    // e-mail mascarado: só para a pessoa reconhecer a conta
+    const [local, domain] = String(r.email).split('@');
+    return { name: r.name, email: `${local.slice(0, 2)}${'•'.repeat(Math.max(1, local.length - 2))}@${domain}` };
+  });
+
+  /** Grava a nova senha: link de uso único; derruba as sessões abertas da pessoa. */
+  app.post('/auth/password/reset', async (req) => {
+    const b = z.object({ token: z.string().min(20).max(200), password }).parse(req.body);
+    await limits('pw-reset', req.ip);
+    const r = await db.withAnon(async (c) => (await c.query('SELECT * FROM auth_password_reset_lookup($1)', [sha256(b.token)])).rows[0]);
+    if (!r) throw gone('Link inválido, vencido ou já usado. Peça um novo em "Esqueci minha senha".');
+    const pwHash = await hashPassword(b.password);
+    await db.withTenant(r.tenant_id, async (c) => {
+      // Atômico: dois envios ao mesmo tempo — só um troca a senha
+      const used = await c.query(
+        'UPDATE password_resets SET used_at = now() WHERE id = $1 AND used_at IS NULL AND expires_at > now() RETURNING id', [r.reset_id],
+      );
+      if (!used.rowCount) throw gone('Este link já foi usado. Peça um novo em "Esqueci minha senha".');
+      await c.query('UPDATE users SET password_hash = $2 WHERE id = $1 AND active', [r.user_id, pwHash]);
+      await c.query('DELETE FROM sessions WHERE user_id = $1', [r.user_id]);
+      await audit(c, { tenantId: r.tenant_id, actorType: 'user', actorId: r.user_id, action: 'auth.password_reset_done', ip: req.ip });
+    });
+    return { ok: true };
   });
 }

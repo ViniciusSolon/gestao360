@@ -2,12 +2,12 @@ import { loadConfig } from './config.js';
 import { Db } from './db/db.js';
 import { buildApp } from './app.js';
 import { createGateway, createMessaging } from './billing/factory.js';
-import { ConsoleEmailSender } from './email/email.js';
+import { createEmailSender } from './email/email.js';
 import { startWorkerLoop } from './jobs/runner.js';
 
 const config = loadConfig();
 const db = new Db(config.DATABASE_APP_URL, config.DATABASE_PLATFORM_URL, config.DB_POOL_MAX);
-const deps = { config, db, gateway: createGateway(config), email: new ConsoleEmailSender(), messaging: createMessaging(config) };
+const deps = { config, db, gateway: createGateway(config), email: createEmailSender(config), messaging: createMessaging(config) };
 const app = await buildApp(deps);
 const stopWorker = config.WORKER_INLINE ? startWorkerLoop(deps) : null;
 

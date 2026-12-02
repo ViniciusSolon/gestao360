@@ -10,7 +10,37 @@ export interface EmailSender {
   send(msg: EmailMessage): Promise<void>;
 }
 
-/** Transporte de desenvolvimento: só registra. Em produção, troque por SES/Postmark/Resend. */
+/**
+ * E-mails da plataforma (convites, acesso, nova senha) pelo Resend, com a chave da
+ * PLATAFORMA (não a dos clientes). Sem a chave configurada, usa o ConsoleEmailSender.
+ */
+export class ResendEmailSender implements EmailSender {
+  constructor(private apiKey: string, private from: string) {}
+  async send(msg: EmailMessage) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: this.from, to: [msg.to], subject: msg.subject, html: msg.html }),
+        signal: ctrl.signal,
+      });
+      // O job tenta de novo em caso de erro; a mensagem não leva o conteúdo do e-mail (tem link secreto)
+      if (!res.ok) throw new Error(`Resend respondeu ${res.status}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function createEmailSender(cfg: { PLATFORM_EMAIL_API_KEY?: string; PLATFORM_EMAIL_FROM?: string }): EmailSender {
+  return cfg.PLATFORM_EMAIL_API_KEY && cfg.PLATFORM_EMAIL_FROM
+    ? new ResendEmailSender(cfg.PLATFORM_EMAIL_API_KEY, cfg.PLATFORM_EMAIL_FROM)
+    : new ConsoleEmailSender();
+}
+
+/** Transporte de desenvolvimento: só registra (sem a chave da plataforma configurada). */
 export class ConsoleEmailSender implements EmailSender {
   async send(msg: EmailMessage) {
     console.log(`[email] para=${msg.to} assunto="${msg.subject}"`);
@@ -32,6 +62,15 @@ export const templates = {
       html: html`<p>Olá, ${p.name}!</p>
 <p>A conta da <strong>${p.tenantName}</strong> na Gestão 360° está pronta. Defina sua senha para entrar:</p>
 <p><a href="${p.url}">Definir minha senha</a></p><p>O link vale por 7 dias e pode ser usado uma única vez.</p>`,
+    };
+  },
+  passwordReset(p: { name: string; url: string; byAdmin: boolean }): Omit<EmailMessage, 'to'> {
+    return {
+      subject: 'Redefinir sua senha — Gestão 360°',
+      html: html`<p>Olá, ${p.name}!</p>
+<p>${p.byAdmin ? 'Um administrador da sua empresa gerou' : 'Recebemos um pedido para criar'} uma nova senha para a sua conta na Gestão 360°.</p>
+<p><a href="${p.url}">Criar nova senha</a></p>
+<p>O link vale por ${p.byAdmin ? '24 horas' : '1 hora'} e pode ser usado uma única vez. Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>`,
     };
   },
   subscriptionActive(p: { tenantName: string; planName: string }): Omit<EmailMessage, 'to'> {

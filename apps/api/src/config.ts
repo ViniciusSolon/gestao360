@@ -54,6 +54,10 @@ const schema = z
       (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
       z.string().regex(/^[0-9a-fA-F]{64}$/, 'CHANNEL_SECRETS_KEY precisa ter 64 caracteres hexadecimais (openssl rand -hex 32)').optional(),
     ),
+    /** E-mails da plataforma (convite, acesso, nova senha) via Resend. Vazias = só registra no log. */
+    PLATFORM_EMAIL_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(10).optional()),
+    PLATFORM_EMAIL_FROM: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().regex(/^[^<>]{1,80}<[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+>$|^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/, 'Use "Nome <email@dominio>" ou só o e-mail').optional()),
     /** live = envia de verdade; fake = só registra (permitido apenas em development/test). */
     MESSAGING_MODE: z.enum(['live', 'fake']).default('live'),
     /** Versão da Graph API da Meta para o WhatsApp (confira a vigente em developers.facebook.com). */

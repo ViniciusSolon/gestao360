@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useSession } from '../lib/session';
+import { WaButton } from '../lib/whatsapp';
 import { usePipelines } from '../lib/pipelines';
 import { api, brl, CHANNELS, PROPOSAL_STATUS, dateBR, dateTimeBR, formatCnpj, maskCnpj, useApi, useSubmit } from '../lib/api';
 
@@ -123,7 +124,7 @@ export function LeadDetail() {
         <div><div className="muted">Empresa</div>{lead.company ?? '—'}</div>
         <CnpjField leadId={lead.id} value={lead.cnpj} onSaved={reload} />
         <div><div className="muted">E-mail</div>{lead.email ?? '—'}</div>
-        <div><div className="muted">Telefone</div>{lead.phone ?? '—'}</div>
+        <div><div className="muted">Telefone</div>{lead.phone ?? '—'} <WaButton phone={lead.phone} name={lead.name} /></div>
         <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
         <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
         <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
@@ -134,7 +135,7 @@ export function LeadDetail() {
       <h2>Atividades</h2>
       <form className="card form-grid" onSubmit={addActivity.run}>
         <label>Tipo<select value={act.type} onChange={(e) => setAct({ ...act, type: e.target.value })}>
-          <option value="call">Ligação</option><option value="meeting">Reunião</option><option value="task">Tarefa</option><option value="email">E-mail</option><option value="note">Nota</option>
+          <option value="call">Ligação</option><option value="meeting">Reunião</option><option value="task">Tarefa</option><option value="email">E-mail</option><option value="visit">Visita</option><option value="note">Nota</option>
         </select></label>
         <label>Título<input required value={act.title} onChange={(e) => setAct({ ...act, title: e.target.value })} /></label>
         <label>Quando<input type="datetime-local" value={act.dueAt} onChange={(e) => setAct({ ...act, dueAt: e.target.value })} /></label>

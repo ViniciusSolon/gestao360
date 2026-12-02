@@ -9,6 +9,8 @@ import { AppLayout } from './pages/Layout';
 import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
 import { Agenda } from './pages/Agenda';
+import { GoalsAdmin } from './pages/Metas';
+import { AdminOnly, ManagerOnly, OrgIndex } from './pages/Guards';
 import { Atendimento } from './pages/Atendimento';
 import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
@@ -68,10 +70,11 @@ createRoot(document.getElementById('root')!).render(
           <Route path="propostas/nova" element={<ProposalNew />} />
           <Route path="propostas/:id" element={<ProposalView />} />
           <Route path="equipe" element={<Navigate to="/app/organizacao/usuarios" replace />} />
-          <Route path="organizacao" element={<Navigate to="/app/organizacao/usuarios" replace />} />
-          <Route path="organizacao/usuarios" element={<Users />} />
-          <Route path="organizacao/usuarios/novo" element={<UserForm />} />
-          <Route path="organizacao/usuarios/:id" element={<UserForm />} />
+          <Route path="organizacao" element={<OrgIndex />} />
+          <Route path="organizacao/metas" element={<ManagerOnly><GoalsAdmin /></ManagerOnly>} />
+          <Route path="organizacao/usuarios" element={<AdminOnly><Users /></AdminOnly>} />
+          <Route path="organizacao/usuarios/novo" element={<AdminOnly><UserForm /></AdminOnly>} />
+          <Route path="organizacao/usuarios/:id" element={<AdminOnly><UserForm /></AdminOnly>} />
           {/* Assinatura saiu do app dos clientes: links antigos voltam para o início */}
           <Route path="assinatura/*" element={<Navigate to="/app" replace />} />
         </Route>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, Navigate, NavLink, Outlet } from 'react-router-dom';
 import { brl, can, dateTimeBR, useApi } from '../lib/api';
 import { useSession } from '../lib/session';
+import { MyGoals } from './Metas';
 
 interface Kpi { value: number; origin: string }
 interface Dash {
@@ -84,6 +85,8 @@ export function Pessoal() {
           </div>
         ))}
       </div>
+
+      <MyGoals />
 
       <div className="pessoal-grid">
         <section className="card">

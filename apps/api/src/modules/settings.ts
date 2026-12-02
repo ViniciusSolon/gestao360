@@ -27,7 +27,8 @@ export async function loadInactivityRules(c: Client): Promise<InactivityRules> {
 
 /** Tipos de atividade que contam como contato de verdade. */
 export function contactTypes(r: InactivityRules): string[] {
-  return [r.countCall && 'call', r.countEmail && 'email', r.countMeeting && 'meeting', r.countTask && 'task', r.countWhatsapp && 'whatsapp'].filter(Boolean) as string[];
+  // Visita conta junto com reunião ("reunião ou visita")
+  return [r.countCall && 'call', r.countEmail && 'email', r.countMeeting && 'meeting', r.countMeeting && 'visit', r.countTask && 'task', r.countWhatsapp && 'whatsapp'].filter(Boolean) as string[];
 }
 
 /**

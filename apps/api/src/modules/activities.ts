@@ -10,7 +10,7 @@ import { loadVisibleLead } from './leads.js';
 
 const activityBody = z.object({
   leadId: z.string().uuid().optional().nullable(),
-  type: z.enum(['task', 'call', 'meeting', 'email', 'note']),
+  type: z.enum(['task', 'call', 'meeting', 'email', 'note', 'visit']),
   title: z.string().trim().min(1).max(200),
   notes: optionalText(5000),
   dueAt: z.string().datetime({ offset: true }).optional().nullable(),

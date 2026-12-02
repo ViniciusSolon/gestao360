@@ -32,7 +32,12 @@ export const cadastroTabs = [
 ];
 
 /** Abas de Organização (administrador para cima). */
-export const orgTabs = [{ to: '/app/organizacao/usuarios', label: 'Usuários' }];
+export function orgTabs(role: Parameters<typeof can>[0]) {
+  return [
+    ...(can(role, 'admin') ? [{ to: '/app/organizacao/usuarios', label: 'Usuários' }] : []),
+    { to: '/app/organizacao/metas', label: 'Gestão de metas' },
+  ];
+}
 
 /** Grupo expansível do menu: clicar abre as abas e já leva para a primeira. */
 function NavGroup({ id, label, base, tabs, alsoActive, extra }: { id: string; label: string; base: string; tabs: { to: string; label: string }[]; alsoActive?: boolean; extra?: ReactNode }) {
@@ -82,7 +87,7 @@ export function AppLayout() {
         <NavGroup id="nav-atendimento" label="Atendimento" base="/app/atendimento" tabs={atendimentoTabs} />
         <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" tabs={indicatorTabs(me.user.role)} />
         {can(me.user.role, 'manager') && <NavGroup id="nav-marketing" label="Marketing" base="/app/marketing" tabs={marketingTabs} />}
-        {can(me.user.role, 'admin') && <NavGroup id="nav-org" label="Organização" base="/app/organizacao" tabs={orgTabs} />}
+        {can(me.user.role, 'manager') && <NavGroup id="nav-org" label="Organização" base="/app/organizacao" tabs={orgTabs(me.user.role)} />}
         <NavGroup
           id="nav-funis" label="Funil (Kanban)" base="/app/funil"
           tabs={(pipelines.data ?? []).map((p) => ({ to: `/app/funil/${p.id}`, label: p.name }))}

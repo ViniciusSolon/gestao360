@@ -6,7 +6,7 @@ import { useSession } from '../lib/session';
 // ---------------------------------------------------------------------------
 // Tipos e calendários (um por tipo de atividade)
 // ---------------------------------------------------------------------------
-type ActType = 'call' | 'meeting' | 'task' | 'email' | 'note';
+type ActType = 'call' | 'meeting' | 'task' | 'email' | 'note' | 'visit';
 interface Act {
   id: string; lead_id: string | null; lead_name: string | null; type: ActType; title: string; notes: string | null;
   due_at: string | null; done_at: string | null; assigned_to: string; assigned_name: string | null; meeting_url: string | null;
@@ -16,6 +16,7 @@ const CALS: { type: ActType; label: string; icon: string; color: string }[] = [
   { type: 'meeting', label: 'Reuniões', icon: '🎥', color: 'var(--s7)' },
   { type: 'task', label: 'Tarefas', icon: '☑', color: 'var(--s2)' },
   { type: 'email', label: 'E-mails', icon: '✉', color: 'var(--s4)' },
+  { type: 'visit', label: 'Visitas', icon: '📍', color: 'var(--s3)' },
   { type: 'note', label: 'Notas', icon: '📝', color: 'var(--s5)' },
 ];
 const CAL = Object.fromEntries(CALS.map((c) => [c.type, c])) as Record<ActType, (typeof CALS)[number]>;

@@ -2,10 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, SOURCES, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
+import { WaButton } from '../lib/whatsapp';
 import { usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
 
 export interface Lead {
-  id: string; name: string; company: string | null; cnpj: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
+  id: string; name: string; company: string | null; cnpj: string | null; phone?: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
   value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string; is_recurring?: boolean;
   inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null;
 }
@@ -160,7 +161,10 @@ export function Kanban() {
                     <span title={`Criado em ${dateTimeBR(l.created_at)}`}>Criado {shortDate(l.created_at)}</span>
                     <span title={`Atualizado em ${dateTimeBR(l.updated_at)}`}>Atualizado {shortDate(l.updated_at)}</span>
                   </div>
-                  <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
+                  <div className="lead-actions">
+                    <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
+                    <WaButton phone={l.phone} name={l.name} />
+                  </div>
                 </div>
               ))}
             </div>

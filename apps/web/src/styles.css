@@ -555,3 +555,52 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .inbox-side h3 { margin: 0 0 .5rem; font-size: .95rem; }
 @media (max-width: 1100px) { .inbox { grid-template-columns: 280px 1fr; } .inbox-side { display: none; } }
 @media (max-width: 760px) { .inbox { grid-template-columns: 1fr; } .inbox-list { border-right: 0; border-bottom: 1px solid var(--border); } }
+
+/* WhatsApp no card e no lead */
+.lead-actions { display: flex; gap: .4rem; align-items: center; margin-top: .4rem; }
+.lead-actions .lead-open { margin-top: 0; }
+.wa-btn { display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; font-weight: 600; padding: .25rem .6rem; border-radius: 6px;
+  background: #1f9d5c; color: #fff; border: 1px solid #1f9d5c; vertical-align: middle; }
+.wa-btn:hover { filter: brightness(1.1); color: #fff; }
+.wa-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.wa-btn.disabled { background: transparent; color: var(--muted); border-color: var(--border); cursor: not-allowed; opacity: .7; }
+.wa-btn.compact { padding: .25rem .4rem; }
+
+/* Metas */
+:root { --g-done: #2fc590; --g-ok: #6f9cff; --g-warn: #f2b33d; --g-bad: #ff6b6b; }
+:root[data-theme="light"] { --g-done: #059669; --g-ok: #2563eb; --g-warn: #d99a00; --g-bad: #dc2626; }
+.st-done { --g: var(--g-done); } .st-on_track { --g: var(--g-done); } .st-behind { --g: var(--g-warn); } .st-far_behind { --g: var(--g-bad); }
+.st-pending, .st-none { --g: var(--muted); }
+.my-goals { margin-bottom: 1rem; display: grid; gap: .8rem; }
+.goal-list { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.goal { display: grid; gap: .3rem; }
+.goal-head { display: flex; justify-content: space-between; gap: .6rem; font-size: .9rem; align-items: baseline; }
+.goal-name { font-weight: 600; cursor: help; }
+.goal-nums { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.goal-track { height: 10px; background: var(--border); border-radius: 6px; overflow: hidden; }
+.goal-track span { display: block; height: 100%; background: var(--g); border-radius: 6px; transition: width .3s; }
+.goal-foot { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; font-size: .76rem; }
+.goal-status { color: var(--g); font-weight: 600; }
+.goal-tip { color: var(--muted); }
+.goal-history summary { cursor: pointer; font-size: .88rem; color: var(--primary); font-weight: 500; }
+.goal-history[open] summary { margin-bottom: .6rem; }
+.hist { white-space: nowrap; font-variant-numeric: tabular-nums; border-left: 3px solid var(--g); padding-left: .4rem; }
+.goals-admin { display: grid; gap: 1rem; }
+.pace-line { margin: -.4rem 0 0; font-size: .85rem; }
+.goals-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.goals-table td { vertical-align: middle; }
+.cell-goal { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell-goal small { color: var(--muted); }
+.cell-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--g); flex-shrink: 0; }
+td.nowrap { white-space: nowrap; }
+td.nowrap button + button { margin-left: .3rem; }
+.goal-editor { width: min(640px, 100%); }
+.ge-list { display: grid; gap: .3rem; max-height: 55vh; overflow: auto; }
+.ge-row { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .35rem .5rem; border-radius: 8px; }
+.ge-row.on { background: var(--primary-soft); }
+.ge-target { display: inline-flex; align-items: center; gap: .3rem; }
+.ge-target input { width: 120px; padding: .3rem .45rem; }
+.bh-grid { display: grid; gap: .4rem; max-width: 520px; }
+.bh-row { display: grid; grid-template-columns: 130px 110px auto 110px; gap: .5rem; align-items: center; }
+.bh-row.closed { opacity: .6; }
+.bh-row input[type=time] { padding: .3rem .4rem; }

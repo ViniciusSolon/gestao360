@@ -130,6 +130,7 @@ function ChannelCard({ info, editable, onChanged }: { info: ChannelInfo; editabl
         </div>
       )}
       {disconnect.error && <p className="error">{disconnect.error}</p>}
+      {ch === 'whatsapp' && info.configured && !editing && <WaReceive />}
 
       {!editing && editable && info.configured && (
         <form className="cp-test" onSubmit={(e: FormEvent) => { e.preventDefault(); test.run(); }}>
@@ -143,5 +144,25 @@ function ChannelCard({ info, editable, onChanged }: { info: ChannelInfo; editabl
         </form>
       )}
     </section>
+  );
+}
+
+/** Atendimento: o que falta para RECEBER mensagens (webhook da Meta apontando para o servidor). */
+function WaReceive() {
+  const { data } = useApi<{ webhookReady: boolean; webhookPath: string }>('/whatsapp/status');
+  const [copied, setCopied] = useState(false);
+  if (!data) return null;
+  const url = `${location.origin}${data.webhookPath}`;
+  return (
+    <div className="cp-receive">
+      <h3>Receber mensagens (Atendimento)</h3>
+      {data.webhookReady
+        ? <p className="muted">Servidor pronto. Na Meta (WhatsApp › Configuração › Webhook), use esta URL de retorno e assine o campo <code>messages</code>:</p>
+        : <p className="muted">O servidor ainda não está recebendo mensagens: o suporte precisa configurar o segredo do app da Meta no servidor. Depois, use esta URL na Meta:</p>}
+      <div className="row">
+        <code className="cp-url">{url}</code>
+        <button type="button" className="secondary sm" onClick={() => navigator.clipboard?.writeText(url).then(() => setCopied(true))}>{copied ? 'Copiado' : 'Copiar'}</button>
+      </div>
+    </div>
   );
 }

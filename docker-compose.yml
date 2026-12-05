@@ -60,6 +60,9 @@ services:
       # E-mails da plataforma (convite, acesso, nova senha) pelo Resend. Vazias = só registra no log.
       PLATFORM_EMAIL_API_KEY: ${PLATFORM_EMAIL_API_KEY:-}
       PLATFORM_EMAIL_FROM: ${PLATFORM_EMAIL_FROM:-}
+      # Atendimento WhatsApp (app da Meta). Vazias = webhook desligado (503).
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
 
   api-platform:
     <<: *api

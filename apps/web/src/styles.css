@@ -609,3 +609,53 @@ td.nowrap button + button { margin-left: .3rem; }
 .forgot-link { justify-self: end; font-size: .85rem; margin-top: -.3rem; }
 .my-goals, .my-goals .row { min-width: 0; }
 .my-goals .row.between { flex-wrap: wrap; gap: .3rem 1rem; }
+
+/* Atendimento WhatsApp */
+.inbox-list { min-width: 0; }
+.wa-convs { list-style: none; margin: 0; padding: 0; display: grid; gap: .15rem; overflow-y: auto; max-height: calc(100vh - 190px); }
+.wa-conv { width: 100%; display: flex; gap: .6rem; align-items: flex-start; text-align: left; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 10px; padding: .55rem .5rem; font-weight: 400; }
+.wa-conv:hover { background: var(--surface-2); }
+.wa-conv.on { background: var(--primary-soft); border-color: var(--border); }
+.wa-conv.unread strong { font-weight: 700; }
+.wa-avatar { flex: none; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: var(--wa-bg); color: #fff; display: grid; place-items: center; font-size: .8rem; font-weight: 600; }
+.wa-conv-main { min-width: 0; flex: 1; display: grid; gap: .1rem; }
+.wa-conv-top, .wa-conv-bottom { display: flex; justify-content: space-between; gap: .5rem; align-items: center; min-width: 0; }
+.wa-conv-top strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .85rem; }
+.wa-unread { flex: none; min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem; border-radius: 999px; background: var(--wa-btn); color: #fff; font-size: .72rem; display: grid; place-items: center; font-weight: 700; }
+.wa-thread { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+.wa-thread-head { display: flex; align-items: center; gap: .6rem; padding: .7rem 1rem; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.wa-thread-title { flex: 1; min-width: 8rem; display: grid; }
+.wa-thread-head select { max-width: 12rem; }
+.wa-back { display: none; }
+.wa-msgs { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .35rem; }
+.wa-msg-wrap { display: flex; flex-direction: column; }
+.wa-day { text-align: center; margin: .6rem 0; }
+.wa-day span { font-size: .75rem; color: var(--muted); background: var(--surface-2); padding: .15rem .6rem; border-radius: 999px; }
+.wa-msg { max-width: min(75%, 560px); padding: .45rem .7rem .3rem; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); align-self: flex-start; }
+.wa-msg.out { align-self: flex-end; background: var(--wa-bg); color: #f1fff6; border-color: transparent; }
+.wa-msg.failed { background: var(--bad-bg); color: var(--bad-fg); }
+.wa-msg p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+.wa-meta { display: block; text-align: right; font-size: .7rem; opacity: .75; margin-top: .15rem; }
+.wa-tick.read { color: #7cd3ff; opacity: 1; }
+.wa-tpl { display: block; font-size: .72rem; opacity: .8; margin-bottom: .15rem; }
+.wa-err { display: block; font-size: .75rem; margin-top: .2rem; }
+.wa-compose { display: flex; gap: .5rem; align-items: flex-end; padding: .7rem 1rem; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.wa-compose textarea { flex: 1; min-width: 12rem; resize: none; }
+.wa-compose.tpl { flex-direction: column; align-items: stretch; }
+.wa-compose.tpl input { flex: 1; min-width: 10rem; }
+.wa-compose .error { flex-basis: 100%; margin: 0; }
+.wa-lead { margin: 0; display: grid; gap: .5rem; }
+.wa-lead dt { font-size: .75rem; color: var(--muted); }
+.wa-lead dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .inbox.has-open .inbox-list { display: none; }
+  .inbox:not(.has-open) .wa-thread { display: none; }
+  .wa-back { display: inline-block; }
+  .wa-thread { height: calc(100vh - 60px); }
+  .wa-msg { max-width: 88%; }
+}
+.cp-receive { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); display: grid; gap: .4rem; }
+.cp-receive h3 { margin: 0; font-size: .95rem; }
+.cp-receive p { margin: 0; font-size: .85rem; }
+.cp-url { overflow-wrap: anywhere; font-size: .82rem; background: var(--surface-2); padding: .3rem .5rem; border-radius: 6px; }

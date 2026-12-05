@@ -13,6 +13,7 @@ export interface EmailAttachment { filename: string; contentBase64: string }
 export interface EmailMessage { to: string; subject: string; html: string; text: string; headers: Record<string, string>; attachments?: EmailAttachment[] }
 export interface SmsMessage { to: string; text: string }
 export interface WhatsAppMessage { to: string; template: string; language: string; params: string[] }
+export interface WhatsAppText { to: string; text: string }
 
 export interface EmailCreds { apiKey: string; fromEmail: string; fromName: string }
 export interface WhatsAppCreds { accessToken: string; phoneNumberId: string }
@@ -24,6 +25,8 @@ export interface MessagingProviders {
   readonly mode: 'live' | 'fake';
   sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string): Promise<SendResult>;
   sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage): Promise<SendResult>;
+  /** Texto livre: a Meta só aceita até 24 h depois da última mensagem do cliente. */
+  sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText): Promise<SendResult>;
   sendSms(c: SmsCreds, m: SmsMessage): Promise<SendResult>;
 }
 
@@ -87,6 +90,17 @@ export class LiveProviders implements MessagingProviders {
     return { id: String(id) };
   }
 
+  async sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText) {
+    const r = await postJson(
+      `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/messages`,
+      { Authorization: `Bearer ${c.accessToken}` },
+      { messaging_product: 'whatsapp', recipient_type: 'individual', to: m.to, type: 'text', text: { preview_url: false, body: m.text } },
+    );
+    const id = r.json?.messages?.[0]?.id;
+    if (!r.ok || !id) throw new ProviderError(`WhatsApp ${r.status}: ${String(r.json?.error?.message ?? 'erro').slice(0, 200)}`, r.status);
+    return { id: String(id) };
+  }
+
   async sendSms(c: SmsCreds, m: SmsMessage) {
     const r = await postJson(
       'https://api.zenvia.com/v2/channels/sms/messages',
@@ -112,6 +126,11 @@ export class FakeProviders implements MessagingProviders {
     return { id: `fake-email-${++this.n}` };
   }
   async sendWhatsApp(_c: WhatsAppCreds, m: WhatsAppMessage) {
+    this.maybeFail(m.to);
+    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
+    return { id: `fake-wa-${++this.n}` };
+  }
+  async sendWhatsAppText(_c: WhatsAppCreds, m: WhatsAppText) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
     return { id: `fake-wa-${++this.n}` };

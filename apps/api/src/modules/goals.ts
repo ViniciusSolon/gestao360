@@ -14,7 +14,7 @@ import { guard } from './common.js';
 // ---------------------------------------------------------------------------
 type Unit = 'count' | 'money' | 'minutes';
 type Kind = 'cumulative' | 'average' | 'snapshot';
-export interface MetricDef { key: string; label: string; unit: Unit; kind: Kind; better: 'up' | 'down'; pending?: string; help: string }
+export interface MetricDef { key: string; label: string; unit: Unit; kind: Kind; better: 'up' | 'down'; pending?: string; needsWhatsApp?: boolean; help: string }
 
 export const METRICS: MetricDef[] = [
   { key: 'calls_done', label: 'Ligações realizadas', unit: 'count', kind: 'cumulative', better: 'up', help: 'Ligações concluídas na agenda no mês' },
@@ -22,8 +22,8 @@ export const METRICS: MetricDef[] = [
   { key: 'meetings_done', label: 'Reuniões realizadas', unit: 'count', kind: 'cumulative', better: 'up', help: 'Reuniões concluídas no mês' },
   { key: 'visits_done', label: 'Visitas realizadas', unit: 'count', kind: 'cumulative', better: 'up', help: 'Visitas concluídas no mês (tipo "Visita" na agenda)' },
   { key: 'emails_sent', label: 'E-mails de follow-up', unit: 'count', kind: 'cumulative', better: 'up', help: 'E-mails concluídos na agenda no mês' },
-  { key: 'wa_replied', label: 'Conversas de WhatsApp respondidas', unit: 'count', kind: 'cumulative', better: 'up', pending: 'Disponível quando o WhatsApp for conectado', help: 'Conversas respondidas no mês' },
-  { key: 'wa_response_minutes', label: 'Tempo médio de resposta no WhatsApp', unit: 'minutes', kind: 'average', better: 'down', pending: 'Disponível quando o WhatsApp for conectado', help: 'Média em minutos, contando só o horário de trabalho' },
+  { key: 'wa_replied', label: 'Conversas de WhatsApp respondidas', unit: 'count', kind: 'cumulative', better: 'up', needsWhatsApp: true, help: 'Conversas em que a pessoa respondeu o cliente no mês' },
+  { key: 'wa_response_minutes', label: 'Tempo médio de resposta no WhatsApp', unit: 'minutes', kind: 'average', better: 'down', needsWhatsApp: true, help: 'Da mensagem do cliente até a primeira resposta; média em minutos, contando só o horário de trabalho' },
   { key: 'critical_leads', label: 'Leads em "Crítico" (máximo)', unit: 'count', kind: 'snapshot', better: 'down', help: 'Leads em aberto agora no nível Crítico da regra de inatividade (meta ideal: 0)' },
   { key: 'proposals_sent', label: 'Propostas enviadas', unit: 'count', kind: 'cumulative', better: 'up', help: 'Propostas marcadas como enviadas no mês' },
   { key: 'billing', label: 'Faturamento', unit: 'money', kind: 'cumulative', better: 'up', help: 'Soma das propostas aceitas no mês' },
@@ -33,6 +33,8 @@ export const METRICS: MetricDef[] = [
   { key: 'recurring_sales', label: 'Vendas para clientes recorrentes', unit: 'count', kind: 'cumulative', better: 'up', help: 'Leads recorrentes ganhos no mês' },
   { key: 'new_sales', label: 'Vendas para clientes novos', unit: 'count', kind: 'cumulative', better: 'up', help: 'Leads não recorrentes ganhos no mês' },
 ];
+/** Metas de WhatsApp ficam "aguardando" até a empresa conectar o WhatsApp em Canais. */
+export const WA_PENDING = 'Disponível quando o WhatsApp for conectado';
 const METRIC_KEYS = METRICS.map((m) => m.key) as [string, ...string[]];
 const DEF = Object.fromEntries(METRICS.map((m) => [m.key, m])) as Record<string, MetricDef>;
 
@@ -92,6 +94,21 @@ export function statusOf(def: MetricDef, actual: number | null, target: number, 
   return actual >= expected * 0.8 ? 'behind' : 'far_behind';
 }
 
+/** Minutos de horário de trabalho entre dois instantes (fuso de Brasília). */
+export function businessMinutes(from: Date, to: Date, hours: DayHours[]): number {
+  if (to <= from) return 0;
+  const toMin = (t: string) => { const [h, mi] = t.split(':').map(Number); return h * 60 + mi; };
+  const a = from.getTime() - TZ_OFFSET_H * 3600000, b = to.getTime() - TZ_OFFSET_H * 3600000; // "relógio" de Brasília
+  let total = 0;
+  for (let day = Math.floor(a / 86400000) * 86400000; day < b; day += 86400000) {
+    const h = hours[new Date(day).getUTCDay()];
+    if (!h.open) continue;
+    const s = Math.max(a, day + toMin(h.opens) * 60000), e = Math.min(b, day + toMin(h.closes) * 60000);
+    if (e > s) total += (e - s) / 60000;
+  }
+  return total;
+}
+
 // ---------------------------------------------------------------------------
 // Realizado (calculado na hora)
 // ---------------------------------------------------------------------------
@@ -100,7 +117,7 @@ const RANGE = `(($1::date)::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
 const RANGE_END = `((($1::date + interval '1 month'))::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
 
 /** Realizado por pessoa no mês. `team: true` devolve também a soma do time. */
-export async function computeActuals(c: Client, month: string, userIds: string[], isCurrentMonth: boolean) {
+export async function computeActuals(c: Client, month: string, userIds: string[], isCurrentMonth: boolean, hours?: DayHours[]) {
   const first = `${month}-01`;
   const out = new Map<string, Values>(userIds.map((u) => [u, {}]));
   const set = (u: string, k: string, v: number | null) => { out.get(u)![k] = v; };
@@ -140,6 +157,35 @@ export async function computeActuals(c: Client, month: string, userIds: string[]
       [userIds, contactTypes(rules), rules.criticalDays],
     )).rows;
   }
+  // WhatsApp: conversas respondidas e tempo até a 1ª resposta (só o 1º pedido de cada rodada do cliente)
+  const waConnected = !!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount;
+  const pending: Record<string, string> = waConnected ? {} : Object.fromEntries(METRICS.filter((m) => m.needsWhatsApp).map((m) => [m.key, WA_PENDING]));
+  const waReplied = !waConnected ? [] : (await c.query(
+    `SELECT sent_by AS u, count(DISTINCT conversation_id) AS n FROM wa_messages
+      WHERE direction = 'out' AND status <> 'failed' AND sent_by = ANY($2::uuid[]) AND ${inR('created_at')} GROUP BY 1`,
+    [first, userIds],
+  )).rows;
+  const waPairs = !waConnected ? [] : (await c.query(
+    `WITH m AS (
+       SELECT id, conversation_id, direction, created_at,
+              lag(direction) OVER (PARTITION BY conversation_id ORDER BY created_at, id) AS prev
+         FROM wa_messages WHERE status <> 'failed' AND created_at >= ${RANGE} - interval '40 days' AND created_at < ${RANGE_END})
+     SELECT i.created_at AS asked, r.created_at AS replied, r.sent_by AS u
+       FROM m i CROSS JOIN LATERAL (
+         SELECT o.created_at, o.sent_by FROM wa_messages o
+          WHERE o.conversation_id = i.conversation_id AND o.direction = 'out' AND o.status <> 'failed' AND o.created_at >= i.created_at
+          ORDER BY o.created_at, o.id LIMIT 1) r
+      WHERE i.direction = 'in' AND (i.prev IS NULL OR i.prev = 'out')
+        AND r.sent_by = ANY($2::uuid[]) AND ${inR('r.created_at')}`,
+    [first, userIds],
+  )).rows;
+  const bh = waPairs.length ? hours ?? (await loadBusinessHours(c)) : [];
+  for (const u of userIds) {
+    if (!waConnected) { set(u, 'wa_replied', null); set(u, 'wa_response_minutes', null); continue; }
+    set(u, 'wa_replied', Number(waReplied.find((x) => x.u === u)?.n ?? 0));
+    const mins = waPairs.filter((x) => x.u === u).map((x) => businessMinutes(new Date(x.asked), new Date(x.replied), bh));
+    set(u, 'wa_response_minutes', mins.length ? Math.round(mins.reduce((s, v) => s + v, 0) / mins.length) : null);
+  }
   for (const u of userIds) {
     const a = acts.find((x) => x.u === u), p = props.find((x) => x.u === u), w = won.find((x) => x.u === u);
     for (const k of ['calls_done', 'meetings_scheduled', 'meetings_done', 'visits_done', 'emails_sent']) set(u, k, Number(a?.[k] ?? 0));
@@ -152,17 +198,16 @@ export async function computeActuals(c: Client, month: string, userIds: string[]
     set(u, 'recurring_sales', Number(w?.recurring_sales ?? 0));
     set(u, 'new_sales', Number(w?.new_sales ?? 0));
     set(u, 'critical_leads', isCurrentMonth ? Number(critical.find((x) => x.u === u)?.n ?? 0) : null);
-    set(u, 'wa_replied', null);
-    set(u, 'wa_response_minutes', null);
   }
-  // Time = soma das pessoas (ticket médio recalculado)
+  // Time = soma das pessoas (ticket médio recalculado; tempo de resposta = média de quem respondeu)
+  const avgOf = (v: number[]) => (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null);
   const team: Values = {};
   for (const m of METRICS) {
     const vals = userIds.map((u) => out.get(u)![m.key]).filter((v): v is number => v !== null && v !== undefined);
-    team[m.key] = m.pending ? null : m.key === 'critical_leads' && !isCurrentMonth ? null : vals.reduce((s, v) => s + v, 0);
+    team[m.key] = pending[m.key] ? null : m.key === 'wa_response_minutes' ? avgOf(vals) : m.key === 'critical_leads' && !isCurrentMonth ? null : vals.reduce((s, v) => s + v, 0);
   }
   team.avg_ticket = team.deals_won ? Math.round((team.revenue ?? 0) / team.deals_won) : null;
-  return { perUser: out, team };
+  return { perUser: out, team, pending };
 }
 
 // ---------------------------------------------------------------------------
@@ -189,9 +234,9 @@ function effective(rows: Awaited<ReturnType<typeof goalRows>>, userId: string) {
   return own.length ? { source: 'custom' as const, goals: own } : { source: 'default' as const, goals: rows.filter((r) => r.scope === 'default') };
 }
 
-function present(goals: { metric: string; target: number }[], values: Values, fraction: number, daysLeft: number) {
+function present(goals: { metric: string; target: number }[], values: Values, fraction: number, daysLeft: number, pending: Record<string, string>) {
   return goals.map((g) => {
-    const def = DEF[g.metric];
+    const def = pending[g.metric] ? { ...DEF[g.metric], pending: pending[g.metric] } : DEF[g.metric];
     const actual = values[g.metric] ?? null;
     const status = statusOf(def, actual, g.target, fraction);
     const remaining = def.kind === 'cumulative' && actual !== null ? Math.max(0, g.target - actual) : null;
@@ -219,14 +264,14 @@ export async function goalRoutes(app: FastifyInstance, deps: Deps) {
       const hours = await loadBusinessHours(c);
       const pace = monthPace(month, hours);
       const allActive = (await c.query('SELECT id FROM users WHERE active')).rows.map((r) => r.id as string);
-      const { perUser, team } = await computeActuals(c, month, [...new Set([...people.map((p) => p.id), ...allActive])], month === currentMonth());
+      const { perUser, team, pending } = await computeActuals(c, month, [...new Set([...people.map((p) => p.id), ...allActive])], month === currentMonth(), hours);
       return {
         month, pace, hours,
         defaults: rows.filter((r) => r.scope === 'default').map(({ metric, target }) => ({ metric, target })),
-        team: present(rows.filter((r) => r.scope === 'team'), team, pace.fraction, pace.daysLeft),
+        team: present(rows.filter((r) => r.scope === 'team'), team, pace.fraction, pace.daysLeft, pending),
         sellers: people.map((p) => {
           const e = effective(rows, p.id);
-          return { ...p, source: e.source, goals: present(e.goals, perUser.get(p.id)!, pace.fraction, pace.daysLeft) };
+          return { ...p, source: e.source, goals: present(e.goals, perUser.get(p.id)!, pace.fraction, pace.daysLeft, pending) };
         }),
       };
     });
@@ -290,8 +335,8 @@ export async function goalRoutes(app: FastifyInstance, deps: Deps) {
       const rows = await goalRows(c, month);
       const pace = monthPace(month, await loadBusinessHours(c));
       const e = effective(rows, a.userId);
-      const { perUser } = await computeActuals(c, month, [a.userId], month === currentMonth());
-      return { month, pace, source: e.source, goals: present(e.goals, perUser.get(a.userId)!, pace.fraction, pace.daysLeft) };
+      const { perUser, pending } = await computeActuals(c, month, [a.userId], month === currentMonth());
+      return { month, pace, source: e.source, goals: present(e.goals, perUser.get(a.userId)!, pace.fraction, pace.daysLeft, pending) };
     });
   });
 
@@ -310,9 +355,9 @@ export async function goalRoutes(app: FastifyInstance, deps: Deps) {
         const month = d.toISOString().slice(0, 7);
         const rows = await goalRows(c, month);
         const e = effective(rows, userId);
-        const { perUser } = await computeActuals(c, month, [userId], month === now);
+        const { perUser, pending } = await computeActuals(c, month, [userId], month === now);
         const pace = monthPace(month, await loadBusinessHours(c));
-        out.push({ month, goals: present(e.goals, perUser.get(userId)!, pace.fraction, pace.daysLeft) });
+        out.push({ month, goals: present(e.goals, perUser.get(userId)!, pace.fraction, pace.daysLeft, pending) });
       }
       return out;
     });

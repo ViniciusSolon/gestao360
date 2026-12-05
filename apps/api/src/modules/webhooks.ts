@@ -1,7 +1,18 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../deps.js';
 import { verifySignature, FakeGateway, signPayload } from '../billing/gateway.js';
-import { badRequest, notFound, unauthorized } from '../lib/errors.js';
+import { AppError, badRequest, notFound, unauthorized } from '../lib/errors.js';
+
+/** Confere X-Hub-Signature-256 (HMAC-SHA256 do corpo bruto com o segredo do app Meta). */
+export function verifyMetaSignature(secret: string, raw: Buffer, header: string | undefined): boolean {
+  if (!header || !header.startsWith('sha256=')) return false;
+  const got = Buffer.from(header.slice(7), 'hex');
+  const want = createHmac('sha256', secret).update(raw).digest();
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+const whatsappOff = () => new AppError(503, 'whatsapp_webhook_off', 'Webhook do WhatsApp não configurado no servidor');
 
 /** Extrai o ID da assinatura de eventos relevantes; o resto é ignorado. */
 export function subscriptionIdFrom(event: any): string | null {
@@ -51,6 +62,38 @@ export async function webhookRoutes(app: FastifyInstance, deps: Deps) {
       ]);
       return r.rows[0].is_new;
     });
+    return reply.status(200).send({ received: true, duplicate: !isNew });
+  });
+
+  // WhatsApp (API oficial da Meta). GET = a Meta confere a URL ao cadastrar o webhook.
+  app.get('/whatsapp', async (req, reply) => {
+    const token = config.WHATSAPP_VERIFY_TOKEN;
+    if (!token || !config.WHATSAPP_APP_SECRET) throw whatsappOff();
+    const q = req.query as Record<string, string | undefined>;
+    const given = Buffer.from(String(q['hub.verify_token'] ?? ''));
+    const ok = q['hub.mode'] === 'subscribe' && given.length === Buffer.byteLength(token) && timingSafeEqual(given, Buffer.from(token));
+    if (!ok || !/^[\w-]{1,200}$/.test(String(q['hub.challenge'] ?? ''))) throw unauthorized('Token inválido');
+    return reply.type('text/plain').send(q['hub.challenge']);
+  });
+
+  // POST = mensagem recebida ou status de envio. Assinatura conferida ANTES de ler o corpo;
+  // depois só enfileira (migration 022) — quem processa é o worker.
+  app.post('/whatsapp', async (req, reply) => {
+    const secret = config.WHATSAPP_APP_SECRET;
+    if (!secret || !config.WHATSAPP_VERIFY_TOKEN) throw whatsappOff();
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw)) throw badRequest('Corpo inválido');
+    const sig = req.headers['x-hub-signature-256'];
+    if (!verifyMetaSignature(secret, raw, Array.isArray(sig) ? sig[0] : sig)) throw unauthorized('Assinatura inválida');
+    let payload: any;
+    try {
+      payload = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw badRequest('JSON inválido');
+    }
+    if (payload?.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return reply.status(200).send({ received: true, ignored: true });
+    if (raw.length > 512 * 1024) throw badRequest('Corpo grande demais');
+    const isNew = await db.withAnon(async (c) => (await c.query<{ n: boolean }>('SELECT record_whatsapp_webhook($1) AS n', [payload])).rows[0].n);
     return reply.status(200).send({ received: true, duplicate: !isNew });
   });
 

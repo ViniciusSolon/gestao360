@@ -51,24 +51,24 @@ export class ConsoleEmailSender implements EmailSender {
 export const templates = {
   invite(p: { tenantName: string; inviterName: string; url: string }): Omit<EmailMessage, 'to'> {
     return {
-      subject: `Convite para ${p.tenantName} na Gestão 360°`,
+      subject: `Convite para ${p.tenantName} na Lever 360`,
       html: html`<p>${p.inviterName} convidou você para a equipe <strong>${p.tenantName}</strong>.</p>
 <p><a href="${p.url}">Aceitar convite</a></p><p>O link expira em 7 dias.</p>`,
     };
   },
   ownerAccess(p: { name: string; tenantName: string; url: string }): Omit<EmailMessage, 'to'> {
     return {
-      subject: `Seu acesso à Gestão 360° — ${p.tenantName}`,
+      subject: `Seu acesso à Lever 360 — ${p.tenantName}`,
       html: html`<p>Olá, ${p.name}!</p>
-<p>A conta da <strong>${p.tenantName}</strong> na Gestão 360° está pronta. Defina sua senha para entrar:</p>
+<p>A conta da <strong>${p.tenantName}</strong> na Lever 360 está pronta. Defina sua senha para entrar:</p>
 <p><a href="${p.url}">Definir minha senha</a></p><p>O link vale por 7 dias e pode ser usado uma única vez.</p>`,
     };
   },
   passwordReset(p: { name: string; url: string; byAdmin: boolean }): Omit<EmailMessage, 'to'> {
     return {
-      subject: 'Redefinir sua senha — Gestão 360°',
+      subject: 'Redefinir sua senha — Lever 360',
       html: html`<p>Olá, ${p.name}!</p>
-<p>${p.byAdmin ? 'Um administrador da sua empresa gerou' : 'Recebemos um pedido para criar'} uma nova senha para a sua conta na Gestão 360°.</p>
+<p>${p.byAdmin ? 'Um administrador da sua empresa gerou' : 'Recebemos um pedido para criar'} uma nova senha para a sua conta na Lever 360.</p>
 <p><a href="${p.url}">Criar nova senha</a></p>
 <p>O link vale por ${p.byAdmin ? '24 horas' : '1 hora'} e pode ser usado uma única vez. Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>`,
     };

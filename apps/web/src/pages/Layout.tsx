@@ -82,7 +82,7 @@ export function AppLayout() {
   return (
     <div className="shell">
       <nav className="side">
-        <div className="brand">Gestão 360°</div>
+        <div className="brand">Lever 360</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
         <NavGroup id="nav-atendimento" label="Atendimento" base="/app/atendimento" tabs={atendimentoTabs} />
         <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" tabs={indicatorTabs(me.user.role)} />

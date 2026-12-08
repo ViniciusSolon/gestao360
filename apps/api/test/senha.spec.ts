@@ -23,7 +23,7 @@ describe('Esqueci minha senha', () => {
     const r = await post('/api/auth/password/forgot', { email: email.toUpperCase() });
     expect(r.json().ok).toBe(true);
     await drainJobs(t.deps);
-    expect(t.email.sent.at(-1)).toMatchObject({ to: email, subject: 'Redefinir sua senha — Gestão 360°' });
+    expect(t.email.sent.at(-1)).toMatchObject({ to: email, subject: 'Redefinir sua senha — Lever 360' });
     const token = lastLink();
     const info = (await t.app.inject({ method: 'GET', url: `/api/auth/password/reset?token=${encodeURIComponent(token)}` })).json();
     expect(info.email).toMatch(/^.{2}•+@exemplo\.com$/);

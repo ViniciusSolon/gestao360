@@ -136,8 +136,8 @@ export async function channelRoutes(app: FastifyInstance, deps: Deps) {
         if (!z.string().email().safeParse(to).success) throw unprocessable('E-mail inválido');
         const r = await deps.messaging.sendEmail(ch.creds, {
           to, subject: `Teste de envio — ${a.tenantName}`, headers: {},
-          html: '<p>Se você recebeu este e-mail, o canal de e-mail da Gestão 360° está funcionando.</p>',
-          text: 'Se você recebeu este e-mail, o canal de e-mail da Gestão 360° está funcionando.',
+          html: '<p>Se você recebeu este e-mail, o canal de e-mail da Lever 360 está funcionando.</p>',
+          text: 'Se você recebeu este e-mail, o canal de e-mail da Lever 360 está funcionando.',
         }, `test-${a.tenantId}-${Date.now()}`);
         return { ok: true, id: r.id };
       }

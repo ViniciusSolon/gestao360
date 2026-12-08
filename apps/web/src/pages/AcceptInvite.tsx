@@ -47,7 +47,7 @@ export function AcceptInvite() {
   return (
     <div className="auth card welcome">
       <div className="welcome-head">
-        <h1>Bem-vindo à Gestão 360°!</h1>
+        <h1>Bem-vindo à Lever 360!</h1>
         <p className="muted">Complete seu cadastro para acessar o sistema</p>
       </div>
       <div className="invite-box">

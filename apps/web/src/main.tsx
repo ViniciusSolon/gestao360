@@ -5,6 +5,8 @@ import './styles.css';
 import { SessionProvider } from './lib/session';
 import { PublicLayout } from './lib/company';
 import { AuthPage, ForgotPassword, ResetPassword } from './pages/Auth';
+import { Landing } from './pages/Landing';
+import { Privacy, Terms } from './pages/Legal';
 import { AcceptInvite } from './pages/AcceptInvite';
 import { AppLayout } from './pages/Layout';
 import { Kanban, KanbanIndex } from './pages/Kanban';
@@ -31,8 +33,10 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Navigate to="/app" replace />} />
         <Route element={<PublicLayout />}>
+          <Route path="/" element={<Landing />} />
+          <Route path="/privacidade" element={<Privacy />} />
+          <Route path="/termos" element={<Terms />} />
           <Route path="/login" element={<AuthPage mode="login" />} />
         {/* Não há cadastro público: links antigos vão para o login */}
           <Route path="/cadastro" element={<Navigate to="/login" replace />} />

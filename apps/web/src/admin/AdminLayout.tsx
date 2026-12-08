@@ -17,7 +17,7 @@ export function AdminLayout() {
   return (
     <div className="shell admin">
       <nav className="side">
-        <div className="brand">Gestão 360° · Plataforma</div>
+        <div className="brand">Lever 360 · Plataforma</div>
         <div className="tenant">{me.data.name} ({me.data.role})</div>
         <NavLink to="/admin" end>Clientes</NavLink>
         <NavLink to="/admin/auditoria">Auditoria</NavLink>

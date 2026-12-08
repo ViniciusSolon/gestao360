@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { SessionProvider } from './lib/session';
+import { PublicLayout } from './lib/company';
 import { AuthPage, ForgotPassword, ResetPassword } from './pages/Auth';
 import { AcceptInvite } from './pages/AcceptInvite';
 import { AppLayout } from './pages/Layout';
@@ -31,13 +32,15 @@ createRoot(document.getElementById('root')!).render(
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Navigate to="/app" replace />} />
-        <Route path="/login" element={<AuthPage mode="login" />} />
+        <Route element={<PublicLayout />}>
+          <Route path="/login" element={<AuthPage mode="login" />} />
         {/* Não há cadastro público: links antigos vão para o login */}
-        <Route path="/cadastro" element={<Navigate to="/login" replace />} />
-        <Route path="/convite" element={<AcceptInvite />} />
-        <Route path="/esqueci-senha" element={<ForgotPassword />} />
-        <Route path="/redefinir-senha" element={<ResetPassword />} />
-        <Route path="/descadastro" element={<Unsubscribe />} />
+          <Route path="/cadastro" element={<Navigate to="/login" replace />} />
+          <Route path="/convite" element={<AcceptInvite />} />
+          <Route path="/esqueci-senha" element={<ForgotPassword />} />
+          <Route path="/redefinir-senha" element={<ResetPassword />} />
+          <Route path="/descadastro" element={<Unsubscribe />} />
+        </Route>
         <Route path="/app" element={<SessionProvider><AppLayout /></SessionProvider>}>
           {/* Atendimento é o primeiro item do menu; o app abre nele */}
           <Route index element={<Navigate to="/app/atendimento/whatsapp" replace />} />

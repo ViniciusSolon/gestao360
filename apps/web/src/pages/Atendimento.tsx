@@ -93,7 +93,7 @@ function WhatsAppInbox() {
               <button key={k} type="button" className={filter === k ? 'on' : ''} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>
             ))}
           </div>
-          <label className="inline muted" style={{ fontSize: '.8rem' }}>
+          <label className="wa-closed-toggle muted">
             <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> Encerradas
           </label>
         </div>
@@ -219,7 +219,7 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
             <strong>{name}</strong>
             <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}</small>
           </div>
-          <div className="row" style={{ gap: '.4rem' }}>
+          <div className="row nowrap" style={{ gap: '.4rem' }}>
             {isMgr && users.data && (
               <select aria-label="Transferir conversa" value={conv.assigned_to ?? ''} disabled={patch.busy}
                 onChange={(e) => e.target.value && patch.run({ assignedTo: e.target.value })}>

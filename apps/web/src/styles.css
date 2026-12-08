@@ -628,6 +628,9 @@ td.nowrap button + button { margin-left: .3rem; }
 .wa-thread-title { flex: 1; min-width: 8rem; display: grid; }
 .wa-thread-head select { max-width: 12rem; }
 .wa-back { display: none; }
+.wa-closed-toggle { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; white-space: nowrap; }
+.wa-closed-toggle input { margin: 0; width: auto; }
+.inbox-filters button { white-space: nowrap; padding-left: .6rem; padding-right: .6rem; }
 .wa-msgs { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .35rem; }
 .wa-msg-wrap { display: flex; flex-direction: column; }
 .wa-day { text-align: center; margin: .6rem 0; }
@@ -652,10 +655,17 @@ td.nowrap button + button { margin-left: .3rem; }
   .inbox.has-open .inbox-list { display: none; }
   .inbox:not(.has-open) .wa-thread { display: none; }
   .wa-back { display: inline-block; }
-  .wa-thread { height: calc(100vh - 60px); }
+  .wa-thread { height: auto; }
+  .wa-msgs { flex: none; max-height: 55vh; }
   .wa-msg { max-width: 88%; }
 }
 .cp-receive { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); display: grid; gap: .4rem; }
 .cp-receive h3 { margin: 0; font-size: .95rem; }
 .cp-receive p { margin: 0; font-size: .85rem; }
 .cp-url { overflow-wrap: anywhere; font-size: .82rem; background: var(--surface-2); padding: .3rem .5rem; border-radius: 6px; }
+
+/* Páginas públicas: rodapé com os dados da empresa */
+.public-page { min-height: 100vh; display: flex; flex-direction: column; }
+.public-main { flex: 1; }
+.public-footer { display: flex; flex-wrap: wrap; justify-content: center; gap: .3rem 1.2rem; padding: 1.2rem 16px 1.5rem; font-size: .78rem; color: var(--muted); text-align: center; }
+.public-footer a { color: var(--muted); }

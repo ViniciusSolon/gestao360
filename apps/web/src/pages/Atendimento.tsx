@@ -3,13 +3,15 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, brl, can, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { fmtDuration, startWhatsAppCall } from '../lib/calls';
+import { initials, usePoll, when } from '../lib/inbox';
+import { EmailInbox } from './EmailInbox';
 
 /**
- * Atendimento: WhatsApp (API oficial da Meta) e, em breve, e-mail.
+ * Atendimento: WhatsApp (API oficial da Meta) e e-mail.
  * As conversas chegam pelo webhook; a tela consulta o servidor a cada poucos segundos.
  */
 export function Atendimento({ channel }: { channel: 'whatsapp' | 'email' }) {
-  return channel === 'whatsapp' ? <WhatsAppInbox /> : <EmailSoon />;
+  return channel === 'whatsapp' ? <WhatsAppInbox /> : <EmailInbox />;
 }
 
 interface WaStatus { connected: boolean; serverReady: boolean; webhookReady: boolean; webhookPath: string; mode: 'live' | 'fake' }
@@ -65,26 +67,9 @@ function callText(k: CallRow) {
 const POLL_MS = 5000;
 const prettyPhone = (p: string) => (p.length >= 12 && p.startsWith('55') ? `(${p.slice(2, 4)}) ${p.slice(4, -4)}-${p.slice(-4)}` : `+${p}`);
 const convName = (c: ConvRow) => c.lead_name || c.contact_name || prettyPhone(c.phone);
-const initials = (s: string) => s.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '#';
-function when(d: string | null) {
-  if (!d) return '';
-  const dt = new Date(d);
-  const today = new Date();
-  if (dt.toDateString() === today.toDateString()) return dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  return dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-}
 const TICKS: Record<Msg['status'], string> = { received: '', sending: '🕓', sent: '✓', delivered: '✓✓', read: '✓✓', failed: '!' };
 const TICK_LABEL: Record<Msg['status'], string> = { received: '', sending: 'Enviando', sent: 'Enviada', delivered: 'Entregue', read: 'Lida', failed: 'Falhou' };
 
-/** Recarrega em intervalo enquanto a aba está visível. */
-function usePoll(fn: () => void, ms: number) {
-  const ref = useRef(fn);
-  ref.current = fn;
-  useEffect(() => {
-    const id = setInterval(() => { if (document.visibilityState === 'visible') ref.current(); }, ms);
-    return () => clearInterval(id);
-  }, [ms]);
-}
 
 function WhatsAppInbox() {
   const { me } = useSession();
@@ -425,47 +410,6 @@ function CallBar({ perm, windowOpen, busy, onAsk, onButton, note, isError }: {
       {windowOpen && <button type="button" className="secondary sm" disabled={busy} onClick={onButton}>Enviar botão de ligar</button>}
       {!windowOpen && !perm.canCall && <small className="muted">Para pedir permissão, o cliente precisa ter falado nas últimas 24 h.</small>}
       {note && <small className={isError ? 'error' : 'muted'} role="status">{note}</small>}
-    </div>
-  );
-}
-
-function EmailSoon() {
-  const { me } = useSession();
-  return (
-    <div className="inbox">
-      <aside className="inbox-list">
-        <div className="inbox-list-head">
-          <h1>Caixa de e-mail</h1>
-          <span className="badge">Não conectada</span>
-        </div>
-        <div className="inbox-empty-list">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="inbox-skel" aria-hidden>
-              <span className="sk-avatar" /><span className="sk-lines"><span /><span /></span>
-            </div>
-          ))}
-        </div>
-      </aside>
-      <section className="inbox-thread">
-        <div className="inbox-empty">
-          <div className="inbox-icon mail" aria-hidden>✉</div>
-          <h2>Seus e-mails com clientes, junto do funil</h2>
-          <p className="muted">Quando a caixa de e-mail for conectada, os e-mails trocados com os leads aparecem aqui e na página de cada lead, e contam como contato na regra de inatividade.</p>
-          <ul className="inbox-steps">
-            <li>Entrada e enviados ligados ao lead pelo e-mail</li>
-            <li>Responder e encaminhar sem sair do sistema</li>
-            <li>Modelos de resposta da empresa</li>
-          </ul>
-          {can(me.user.role, 'admin')
-            ? <button type="button" disabled title="Disponível em breve">Conectar e-mail (em breve)</button>
-            : <p className="muted" style={{ fontSize: '.85rem' }}>Um administrador da sua empresa fará a conexão.</p>}
-        </div>
-      </section>
-      <aside className="inbox-side">
-        <h3>Lead da conversa</h3>
-        <p className="muted">Ao abrir uma conversa, os dados do lead aparecem aqui.</p>
-        <Link to="/app/cadastros/leads">Ver meus leads</Link>
-      </aside>
     </div>
   );
 }

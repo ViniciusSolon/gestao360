@@ -68,6 +68,7 @@ App dos clientes: http://localhost:5173 · Painel da plataforma: http://localhos
 | `CHANNEL_SECRETS_KEY` | Cifra os tokens de Resend/Meta/Zenvia de cada cliente (Campanhas) | 64 hex (`openssl rand -hex 32`); não trocar depois de usar |
 | `PLATFORM_EMAIL_API_KEY` / `PLATFORM_EMAIL_FROM` | E-mails da plataforma (convite, acesso, nova senha) via Resend | Chave só no `.env` do servidor; sem elas os e-mails só vão para o log |
 | `WHATSAPP_APP_SECRET` / `WHATSAPP_VERIFY_TOKEN` | Webhook do atendimento WhatsApp (`/api/webhooks/whatsapp`): confere a assinatura da Meta e o cadastro da URL | Só no `.env` do servidor; vazias = webhook desligado (503) |
+| `EMAIL_INBOUND_DOMAIN` / `EMAIL_INBOUND_API_KEY` / `EMAIL_WEBHOOK_SECRET` | Caixa de e-mail do Atendimento: domínio de recebimento na Resend, chave para buscar os e-mails recebidos e segredo do webhook (`/api/webhooks/email`) | Só no `.env` do servidor; vazias = recebimento desligado (503) |
 | `MESSAGING_MODE` | `live` envia de verdade; `fake` simula | `fake` só é aceito em development |
 | `TRUST_PROXY` | Quantos proxies há na frente (para ler o IP real) | `false` sem proxy; `1` atrás do nginx; nunca `true` |
 | `AUTH_RATE_LIMIT_PER_MIN` / `AUTH_EMAIL_LIMIT_PER_15MIN` | Tentativas de login por IP e por e-mail (no Postgres) | 10 / 20 |

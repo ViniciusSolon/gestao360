@@ -10,7 +10,12 @@
 export type Channel = 'email' | 'whatsapp' | 'sms';
 
 export interface EmailAttachment { filename: string; contentBase64: string }
-export interface EmailMessage { to: string; subject: string; html: string; text: string; headers: Record<string, string>; attachments?: EmailAttachment[] }
+export interface EmailMessage { to: string; subject: string; html: string; text: string; headers: Record<string, string>; attachments?: EmailAttachment[]; replyTo?: string }
+/** E-mail recebido pela Resend (conteúdo buscado depois do aviso do webhook). */
+export interface ReceivedEmail {
+  from: string; to: string[]; cc: string[]; subject: string; text: string | null; html: string | null;
+  messageId: string | null; headers: Record<string, string>; attachments: { filename: string | null; size: number; contentType: string }[];
+}
 export interface SmsMessage { to: string; text: string }
 export interface WhatsAppMessage { to: string; template: string; language: string; params: string[] }
 export interface WhatsAppText { to: string; text: string }
@@ -36,6 +41,8 @@ export interface SendResult { id: string }
 export interface MessagingProviders {
   readonly mode: 'live' | 'fake';
   sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string): Promise<SendResult>;
+  /** Conteúdo de um e-mail recebido (conta de recebimento da plataforma). */
+  getReceivedEmail(apiKey: string, id: string): Promise<ReceivedEmail>;
   sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage): Promise<SendResult>;
   /** Texto livre: a Meta só aceita até 24 h depois da última mensagem do cliente. */
   sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText): Promise<SendResult>;
@@ -111,6 +118,29 @@ export function parseCallPermission(j: any): WhatsAppCallPermission {
   };
 }
 
+const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+/** Resposta de GET /emails/receiving/{id} → formato interno (tolerante a campos ausentes). */
+export function parseReceivedEmail(j: any): ReceivedEmail {
+  const headers: Record<string, string> = {};
+  if (j?.headers && typeof j.headers === 'object') {
+    for (const [k, v] of Object.entries(j.headers)) if (typeof v === 'string') headers[k.toLowerCase()] = v;
+  }
+  return {
+    from: String(j?.from ?? ''),
+    to: strArr(j?.to), cc: strArr(j?.cc),
+    subject: String(j?.subject ?? ''),
+    text: typeof j?.text === 'string' ? j.text : null,
+    html: typeof j?.html === 'string' ? j.html : null,
+    messageId: typeof j?.message_id === 'string' && j.message_id ? j.message_id : null,
+    headers,
+    attachments: (Array.isArray(j?.attachments) ? j.attachments : []).map((a: any) => ({
+      filename: typeof a?.filename === 'string' ? a.filename : null,
+      size: Number.isFinite(a?.size) ? Number(a.size) : 0,
+      contentType: String(a?.content_type ?? 'application/octet-stream'),
+    })),
+  };
+}
+
 export class LiveProviders implements MessagingProviders {
   readonly mode = 'live' as const;
   constructor(private readonly graphVersion: string) {}
@@ -121,11 +151,20 @@ export class LiveProviders implements MessagingProviders {
       { Authorization: `Bearer ${c.apiKey}`, 'Idempotency-Key': idempotencyKey },
       {
         from: `${c.fromName} <${c.fromEmail}>`, to: [m.to], subject: m.subject, html: m.html, text: m.text, headers: m.headers,
+        ...(m.replyTo ? { reply_to: m.replyTo } : {}),
         ...(m.attachments?.length ? { attachments: m.attachments.map((x) => ({ filename: x.filename, content: x.contentBase64 })) } : {}),
       },
     );
     if (!r.ok || !r.json?.id) throw new ProviderError(`Resend ${r.status}: ${String(r.json?.message ?? 'erro').slice(0, 200)}`, r.status);
     return { id: String(r.json.id) };
+  }
+
+  async getReceivedEmail(apiKey: string, id: string) {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new ProviderError('Id de e-mail inválido', 400);
+    // html_format=cid: imagens embutidas ficam como referência (não incham o HTML com base64)
+    const r = await getJson(`https://api.resend.com/emails/receiving/${id}?html_format=cid`, { Authorization: `Bearer ${apiKey}` }, 20000);
+    if (!r.ok || !r.json) throw new ProviderError(`Resend ${r.status}: ${String(r.json?.message ?? 'erro').slice(0, 200)}`, r.status);
+    return parseReceivedEmail(r.json);
   }
 
   async sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage) {
@@ -259,6 +298,13 @@ export class FakeProviders implements MessagingProviders {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'email', to: m.to, payload: m, idempotencyKey });
     return { id: `fake-email-${this.nextId()}` };
+  }
+  /** E-mails "recebidos" pela Resend simulada: os testes colocam o conteúdo aqui pelo id. */
+  receivedEmails = new Map<string, ReceivedEmail>();
+  async getReceivedEmail(_apiKey: string, id: string) {
+    const e = this.receivedEmails.get(id);
+    if (!e) throw new ProviderError('E-mail não encontrado (simulado)', 404);
+    return e;
   }
   async sendWhatsApp(_c: WhatsAppCreds, m: WhatsAppMessage) {
     this.maybeFail(m.to);

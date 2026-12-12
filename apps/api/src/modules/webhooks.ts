@@ -12,6 +12,25 @@ export function verifyMetaSignature(secret: string, raw: Buffer, header: string 
   return got.length === want.length && timingSafeEqual(got, want);
 }
 
+/**
+ * Confere a assinatura do webhook da Resend (padrão Standard Webhooks):
+ * base64(HMAC-SHA256(segredo, "<id>.<timestamp>.<corpo>")) num dos "v1,<assinatura>" do cabeçalho.
+ * Recusa aviso com mais de 5 minutos de diferença (evita reenvio de aviso antigo capturado).
+ */
+export function verifyStandardWebhook(secret: string, raw: Buffer, h: { id?: string; timestamp?: string; signature?: string }, nowMs = Date.now()): boolean {
+  if (!h.id || !h.timestamp || !h.signature || !/^\d{1,12}$/.test(h.timestamp) || h.id.length > 200) return false;
+  if (Math.abs(nowMs / 1000 - Number(h.timestamp)) > 300) return false;
+  const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+  const want = createHmac('sha256', key).update(`${h.id}.${h.timestamp}.`).update(raw).digest();
+  return h.signature.split(' ').some((part) => {
+    const [ver, sig] = part.split(',');
+    if (ver !== 'v1' || !sig) return false;
+    const got = Buffer.from(sig, 'base64');
+    return got.length === want.length && timingSafeEqual(got, want);
+  });
+}
+
+const emailOff = () => new AppError(503, 'email_webhook_off', 'Recebimento de e-mail não configurado no servidor');
 const whatsappOff = () => new AppError(503, 'whatsapp_webhook_off', 'Webhook do WhatsApp não configurado no servidor');
 
 /** Extrai o ID da assinatura de eventos relevantes; o resto é ignorado. */
@@ -94,6 +113,35 @@ export async function webhookRoutes(app: FastifyInstance, deps: Deps) {
     if (payload?.object !== 'whatsapp_business_account' || !Array.isArray(payload.entry)) return reply.status(200).send({ received: true, ignored: true });
     if (raw.length > 512 * 1024) throw badRequest('Corpo grande demais');
     const isNew = await db.withAnon(async (c) => (await c.query<{ n: boolean }>('SELECT record_whatsapp_webhook($1) AS n', [payload])).rows[0].n);
+    return reply.status(200).send({ received: true, duplicate: !isNew });
+  });
+
+  // Resend: e-mail recebido no domínio de recebimento. Confere a assinatura e só enfileira
+  // (migration 025) — quem processa é o worker. Outros tipos de aviso são ignorados.
+  app.post('/email', async (req, reply) => {
+    const secret = config.EMAIL_WEBHOOK_SECRET;
+    if (!secret || !config.EMAIL_INBOUND_DOMAIN || !config.EMAIL_INBOUND_API_KEY) throw emailOff();
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw)) throw badRequest('Corpo inválido');
+    const one = (k: string) => { const v = req.headers[k]; return Array.isArray(v) ? v[0] : v; };
+    const ok = verifyStandardWebhook(secret, raw, {
+      id: one('webhook-id') ?? one('svix-id'),
+      timestamp: one('webhook-timestamp') ?? one('svix-timestamp'),
+      signature: one('webhook-signature') ?? one('svix-signature'),
+    });
+    if (!ok) throw unauthorized('Assinatura inválida');
+    if (raw.length > 256 * 1024) throw badRequest('Corpo grande demais');
+    let payload: any;
+    try {
+      payload = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw badRequest('JSON inválido');
+    }
+    const emailId = payload?.data?.email_id;
+    if (payload?.type !== 'email.received' || typeof emailId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(emailId)) {
+      return reply.status(200).send({ received: true, ignored: true });
+    }
+    const isNew = await db.withAnon(async (c) => (await c.query<{ n: boolean }>('SELECT record_email_webhook($1, $2) AS n', [emailId, payload])).rows[0].n);
     return reply.status(200).send({ received: true, duplicate: !isNew });
   });
 

@@ -63,6 +63,9 @@ services:
       # Atendimento WhatsApp (app da Meta). Vazias = webhook desligado (503).
       WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      EMAIL_INBOUND_DOMAIN: ${EMAIL_INBOUND_DOMAIN:-}
+      EMAIL_INBOUND_API_KEY: ${EMAIL_INBOUND_API_KEY:-}
+      EMAIL_WEBHOOK_SECRET: ${EMAIL_WEBHOOK_SECRET:-}
 
   api-platform:
     <<: *api

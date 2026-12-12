@@ -131,6 +131,7 @@ function ChannelCard({ info, editable, onChanged }: { info: ChannelInfo; editabl
       )}
       {disconnect.error && <p className="error">{disconnect.error}</p>}
       {ch === 'whatsapp' && info.configured && !editing && <WaReceive />}
+      {ch === 'email' && info.configured && !editing && editable && <EmailReceive />}
       {ch === 'whatsapp' && info.configured && !editing && editable && <WaCalling />}
 
       {!editing && editable && info.configured && (
@@ -145,6 +146,33 @@ function ChannelCard({ info, editable, onChanged }: { info: ChannelInfo; editabl
         </form>
       )}
     </section>
+  );
+}
+
+/** Caixa de e-mail: endereço para a empresa encaminhar o e-mail de atendimento dela. */
+function EmailReceive() {
+  const { data, error } = useApi<{ address: string | null }>('/email/inbox');
+  const [copied, setCopied] = useState(false);
+  if (error) return <p className="error">{error.message}</p>;
+  if (!data) return null;
+  return (
+    <div className="cp-receive">
+      <h3>Receber e-mails (Atendimento)</h3>
+      {data.address ? <>
+        <p className="muted">
+          As respostas aos e-mails enviados pelo sistema já voltam para a Caixa de e-mail. Para receber também os e-mails que os
+          clientes mandam direto para a empresa, configure o e-mail de atendimento (ex.: vendas@suaempresa.com.br) para
+          <strong> encaminhar automaticamente</strong> para este endereço:
+        </p>
+        <div className="row wrap">
+          <code className="cp-url" style={{ wordBreak: 'break-all' }}>{data.address}</code>
+          <button type="button" className="secondary sm" onClick={() => navigator.clipboard?.writeText(data.address!).then(() => setCopied(true)).catch(() => {})}>{copied ? 'Copiado' : 'Copiar'}</button>
+        </div>
+        <p className="muted" style={{ fontSize: '.8rem' }}>Não divulgue este endereço: qualquer e-mail enviado para ele entra no Atendimento da empresa.</p>
+      </> : (
+        <p className="muted">O envio está pronto. O recebimento de e-mails ainda não foi configurado no servidor pelo suporte.</p>
+      )}
+    </div>
   );
 }
 

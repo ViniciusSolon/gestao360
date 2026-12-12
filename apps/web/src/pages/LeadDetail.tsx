@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
+import { EmailLeadButton } from './EmailInbox';
 import { usePipelines } from '../lib/pipelines';
 import { api, brl, CHANNELS, PROPOSAL_STATUS, dateBR, dateTimeBR, formatCnpj, maskCnpj, useApi, useSubmit } from '../lib/api';
 
@@ -117,7 +118,10 @@ export function LeadDetail() {
     <div className="stack">
       <div className="row between">
         <h1>{lead.name} <span className={`badge ${lead.status}`}>{lead.status}</span></h1>
-        <Link to={`/app/propostas/nova?leadId=${lead.id}`}><button>Nova proposta</button></Link>
+        <div className="row" style={{ gap: '.5rem' }}>
+          <EmailLeadButton leadId={lead.id} email={lead.email} leadName={lead.name} />
+          <Link to={`/app/propostas/nova?leadId=${lead.id}`}><button>Nova proposta</button></Link>
+        </div>
       </div>
       <div className="card form-grid">
         <StageField leadId={lead.id} stageId={lead.stage_id} onSaved={reload} />

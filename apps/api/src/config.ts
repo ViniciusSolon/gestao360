@@ -65,6 +65,16 @@ const schema = z
     /** Webhook do WhatsApp (app da Meta): segredo do app confere a assinatura; token confere o cadastro da URL. Vazios = webhook desligado (503). */
     WHATSAPP_APP_SECRET: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).optional()),
     WHATSAPP_VERIFY_TOKEN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).max(200).optional()),
+    /**
+     * Caixa de e-mail do Atendimento (recebimento pela Resend, conta da plataforma).
+     * Domínio de recebimento (registro MX na Resend), chave da API para buscar o conteúdo
+     * dos e-mails recebidos e segredo de assinatura do webhook (whsec_...). Vazios = recebimento desligado.
+     */
+    EMAIL_INBOUND_DOMAIN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().toLowerCase().regex(/^(?=.{4,200}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/, 'Use só o domínio, ex.: in.lever360.com.br').optional()),
+    EMAIL_INBOUND_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(10).optional()),
+    EMAIL_WEBHOOK_SECRET: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().regex(/^whsec_[A-Za-z0-9+/=]{16,}$/, 'Use o segredo de assinatura do webhook da Resend (começa com whsec_)').optional()),
     /** Chave AES-256 (64 caracteres hex) que cifra os segredos TOTP do painel. Obrigatória com o painel. */
     PLATFORM_MFA_KEY: z
       .string()

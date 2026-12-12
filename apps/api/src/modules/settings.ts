@@ -33,7 +33,8 @@ export function contactTypes(r: InactivityRules): string[] {
 
 /**
  * SQL do último contato de um lead (alias `l`): atividade de um tipo que conta, concluída;
- * reunião conta já ao ser agendada; resposta enviada pelo WhatsApp conta se "whatsapp" estiver marcado.
+ * reunião conta já ao ser agendada; resposta enviada pelo WhatsApp conta se "whatsapp" estiver marcado;
+ * e-mail enviado pela caixa de e-mail do Atendimento conta se "email" estiver marcado.
  * Abrir o card ou editar dados NÃO conta.
  * Usa o parâmetro $N (text[]) com os tipos.
  */
@@ -42,7 +43,9 @@ export const lastContactSql = (n: number) => `GREATEST((
     FROM activities act
    WHERE act.lead_id = l.id AND act.type = ANY($${n}::text[]) AND (act.done_at IS NOT NULL OR act.type = 'meeting')), (
   SELECT max(m.created_at) FROM wa_messages m JOIN wa_conversations w ON w.id = m.conversation_id
-   WHERE w.lead_id = l.id AND m.direction = 'out' AND m.status <> 'failed' AND 'whatsapp' = ANY($${n}::text[])))`;
+   WHERE w.lead_id = l.id AND m.direction = 'out' AND m.status <> 'failed' AND 'whatsapp' = ANY($${n}::text[])), (
+  SELECT max(em.created_at) FROM email_messages em JOIN email_conversations ec ON ec.id = em.conversation_id
+   WHERE ec.lead_id = l.id AND em.direction = 'out' AND em.status <> 'failed' AND 'email' = ANY($${n}::text[])))`;
 
 /** Nível de inatividade de um lead em aberto. */
 export function inactivityOf(r: InactivityRules, lead: { status: string; created_at: string | Date; last_contact_at: string | Date | null }, now = new Date()) {

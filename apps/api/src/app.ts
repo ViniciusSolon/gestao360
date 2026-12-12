@@ -19,6 +19,7 @@ import { campaignRoutes, publicRoutes } from './modules/campaigns.js';
 import { settingsRoutes } from './modules/settings.js';
 import { goalRoutes } from './modules/goals.js';
 import { whatsappRoutes } from './modules/whatsapp.js';
+import { emailRoutes } from './modules/email.js';
 import { billingRoutes } from './modules/billing.js';
 import { webhookRoutes } from './modules/webhooks.js';
 import { platformRoutes } from './modules/platform.js';
@@ -93,6 +94,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await settingsRoutes(api, deps);
         await goalRoutes(api, deps);
         await whatsappRoutes(api, deps);
+        await emailRoutes(api, deps);
         await billingRoutes(api, deps);
       },
       { prefix: '/api' },

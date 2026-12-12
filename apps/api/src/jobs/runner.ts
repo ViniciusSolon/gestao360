@@ -3,6 +3,7 @@ import { syncSubscription } from '../billing/sync.js';
 import { templates } from '../email/email.js';
 import { dispatchCampaign } from '../messaging/dispatch.js';
 import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
+import { processEmailReceived } from '../messaging/email-inbox.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -13,6 +14,7 @@ export const handlers: Record<string, Handler> = {
   'email.owner_access': (deps, p) => deps.email.send({ to: p.to, ...templates.ownerAccess(p) }),
   'email.password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.passwordReset(p) }),
   'whatsapp.webhook': (deps, p) => processWhatsAppWebhook(deps, p),
+  'email.received': (deps, p) => processEmailReceived(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

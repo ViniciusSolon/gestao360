@@ -239,7 +239,7 @@ export function CallDock() {
             <span className="call-icon pulse" aria-hidden>📞</span>
             <div className="call-who">
               <strong>{name(k)}</strong>
-              <span className="muted">Ligação pelo WhatsApp · {fmtPhone(k.phone)}</span>
+              <span className="muted">WhatsApp · {fmtPhone(k.phone)}</span>
             </div>
           </div>
           <div className="call-actions">

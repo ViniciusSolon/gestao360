@@ -4,6 +4,7 @@ import { api, can, ROLE_LABEL } from '../lib/api';
 import { useSession } from '../lib/session';
 import { createPipelineInteractive, usePipelines } from '../lib/pipelines';
 import { ThemeToggle } from '../lib/theme';
+import { CallDock } from '../lib/calls';
 
 /** Abas de Indicadores. A primeira é Marketing (gerente para cima). */
 export function indicatorTabs(role: Parameters<typeof can>[0]) {
@@ -109,6 +110,7 @@ export function AppLayout() {
         {me.tenant.status === 'past_due' && <div className="banner">Pagamento pendente. Fale com a nossa equipe para evitar bloqueio.</div>}
         <Outlet />
       </main>
+      {me.tenant.usable && <CallDock />}
     </div>
   );
 }

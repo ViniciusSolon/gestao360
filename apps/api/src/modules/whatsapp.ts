@@ -1,10 +1,10 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
 import { atLeast } from '../auth/roles.js';
-import { forbidden, notFound, unprocessable } from '../lib/errors.js';
+import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
@@ -23,6 +23,9 @@ const templateBody = z.object({
   language: z.string().trim().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/, 'Idioma no formato pt_BR').optional(),
   params: z.array(z.string().trim().min(1).max(1024)).max(10).default([]),
 });
+/** Resposta de conexão (SDP) do navegador. */
+const sdpBody = z.object({ sdp: z.string().min(10).max(20000).refine((s) => s.startsWith('v=0'), 'SDP inválido') });
+const callingBody = z.object({ enabled: z.boolean() });
 const patchBody = z
   .object({ assignedTo: z.string().uuid().optional(), status: z.enum(['open', 'closed']).optional() })
   .refine((b) => b.assignedTo !== undefined || b.status !== undefined, 'Nada para alterar');
@@ -99,6 +102,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
           )
         : null;
       const assignee = conv.assigned_to ? await c.query('SELECT name FROM users WHERE id = $1', [conv.assigned_to]) : null;
+      const calls = await c.query(
+        `SELECT k.id, k.direction, k.status, k.created_at, k.started_at, k.ended_at, k.duration_seconds, u.name AS answered_by_name
+           FROM wa_calls k LEFT JOIN users u ON u.id = k.answered_by WHERE k.conversation_id = $1 ORDER BY k.created_at DESC LIMIT 100`,
+        [id],
+      );
       return {
         ...conv,
         assigned_name: assignee?.rows[0]?.name ?? null,
@@ -106,6 +114,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         window_closes_at: conv.last_inbound_at ? new Date(new Date(conv.last_inbound_at).getTime() + WINDOW_MS) : null,
         lead: lead?.rows[0] ?? null,
         messages: messages.rows.map((m) => ({ ...m, id: String(m.id) })),
+        calls: calls.rows.reverse(),
       };
     });
   });
@@ -175,6 +184,172 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       deps.messaging.sendWhatsApp(creds, { to, template: b.template, language: b.language ?? language, params: b.params }),
     );
     return reply.status(r.status === 'sent' ? 201 : 502).send(r);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Ligações pelo WhatsApp (recebidas). O áudio vai do navegador direto para a Meta
+  // (WebRTC); aqui só passam a oferta e a resposta de conexão (SDP) e as ações.
+  // ---------------------------------------------------------------------------
+
+  /** Quem pode ver a conversa vê a ligação tocando (até 60 s, o prazo da Meta para atender). */
+  app.get('/whatsapp/calls/ringing', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    return db.withAuth(a, async (c) =>
+      (await c.query(
+        `SELECT k.id, k.conversation_id, k.created_at, k.sdp_offer, w.phone, coalesce(l.name, w.contact_name) AS contact_name
+           FROM wa_calls k JOIN wa_conversations w ON w.id = k.conversation_id LEFT JOIN leads l ON l.id = w.lead_id
+          WHERE k.status = 'ringing' AND k.created_at > now() - interval '60 seconds'
+          ORDER BY k.created_at LIMIT 5`,
+      )).rows,
+    );
+  });
+
+  /** Situação de uma ligação (o navegador acompanha durante a chamada para saber se o cliente desligou). */
+  app.get('/whatsapp/calls/:id', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      const k = (await c.query('SELECT id, status, answered_by, started_at, ended_at, duration_seconds FROM wa_calls WHERE id = $1', [id])).rows[0];
+      if (!k) throw notFound('Ligação não encontrada');
+      return k;
+    });
+  });
+
+  async function creds(c: Client, a: TenantAuth) {
+    const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', requireChannelKey(deps));
+    if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Organização › Canais', 'channel_not_configured');
+    return ch.creds;
+  }
+
+  /** Por que a ligação não está mais disponível (outra pessoa atendeu, ou acabou). */
+  async function unavailable(c: Client, id: string): Promise<never> {
+    const k = (await c.query('SELECT status, answered_by FROM wa_calls WHERE id = $1', [id])).rows[0];
+    if (!k) throw notFound('Ligação não encontrada');
+    if (k.status === 'answering' || k.status === 'active') throw conflict('Outra pessoa já atendeu esta ligação', 'call_taken');
+    throw conflict('Esta ligação já terminou', 'call_over');
+  }
+
+  /** Falou com a Meta e deu erro: marca a ligação como falha e responde 502. */
+  async function markFailed(a: TenantAuth, id: string, e: unknown, reply: FastifyReply) {
+    const error = (e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp').slice(0, 500);
+    await db.withAuth(a, (c) =>
+      c.query(`UPDATE wa_calls SET status = 'failed', error = $2, sdp_offer = NULL, updated_at = now() WHERE id = $1 AND status IN ('answering','active')`, [id, error]),
+    );
+    return reply.status(502).send({ error: 'provider_error', message: error });
+  }
+
+  /**
+   * Atender, passo 1: fica com a ligação (só um consegue: UPDATE ... WHERE status =
+   * 'ringing') e manda a resposta de conexão para a Meta preparar o áudio (pre_accept).
+   */
+  app.post('/whatsapp/calls/:id/answer', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { sdp } = sdpBody.parse(req.body);
+    const prep = await db.withAuth(a, async (c) => {
+      const k = (await c.query(
+        `UPDATE wa_calls SET status = 'answering', answered_by = $2, updated_at = now()
+          WHERE id = $1 AND status = 'ringing' AND created_at > now() - interval '60 seconds' RETURNING wa_call_id`,
+        [id, a.userId],
+      )).rows[0];
+      if (!k) return unavailable(c, id);
+      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+    });
+    try {
+      await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'pre_accept', sdp });
+    } catch (e) {
+      return markFailed(a, id, e, reply);
+    }
+    return { ok: true };
+  });
+
+  /** Atender, passo 2: o navegador já conectou o áudio; confirma para a Meta (accept). */
+  app.post('/whatsapp/calls/:id/connect', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { sdp } = sdpBody.parse(req.body);
+    const prep = await db.withAuth(a, async (c) => {
+      const k = (await c.query(`SELECT wa_call_id FROM wa_calls WHERE id = $1 AND status = 'answering' AND answered_by = $2`, [id, a.userId])).rows[0];
+      if (!k) throw conflict('Esta ligação não está sendo atendida por você', 'call_not_yours');
+      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+    });
+    try {
+      await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'accept', sdp });
+    } catch (e) {
+      return markFailed(a, id, e, reply);
+    }
+    await db.withAuth(a, (c) =>
+      c.query(`UPDATE wa_calls SET status = 'active', started_at = now(), sdp_offer = NULL, updated_at = now() WHERE id = $1 AND status = 'answering'`, [id]),
+    );
+    return { ok: true };
+  });
+
+  /** Recusar uma ligação que está tocando. */
+  app.post('/whatsapp/calls/:id/reject', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const prep = await db.withAuth(a, async (c) => {
+      const k = (await c.query(
+        `UPDATE wa_calls SET status = 'rejected', answered_by = $2, ended_at = now(), sdp_offer = NULL, updated_at = now()
+          WHERE id = $1 AND status = 'ringing' RETURNING wa_call_id`,
+        [id, a.userId],
+      )).rows[0];
+      if (!k) return unavailable(c, id);
+      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+    });
+    try {
+      await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'reject' });
+    } catch (e) {
+      const error = (e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp').slice(0, 500);
+      await db.withAuth(a, (c) => c.query('UPDATE wa_calls SET error = $2 WHERE id = $1', [id, error]));
+      return reply.status(502).send({ error: 'provider_error', message: error });
+    }
+    return { ok: true };
+  });
+
+  /** Desligar (só quem atendeu). A duração exata chega depois, no aviso de fim da Meta. */
+  app.post('/whatsapp/calls/:id/hangup', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const prep = await db.withAuth(a, async (c) => {
+      const k = (await c.query(
+        `UPDATE wa_calls SET status = 'ended', ended_at = now(), sdp_offer = NULL, updated_at = now()
+          WHERE id = $1 AND status IN ('answering','active') AND answered_by = $2 RETURNING wa_call_id`,
+        [id, a.userId],
+      )).rows[0];
+      if (!k) throw conflict('Esta ligação não está com você', 'call_not_yours');
+      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+    });
+    try {
+      await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'terminate' });
+    } catch (e) {
+      const error = (e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp').slice(0, 500);
+      return reply.status(502).send({ error: 'provider_error', message: error });
+    }
+    return { ok: true };
+  });
+
+  /** Ligações ligadas ou não no número (configuração na Meta). Gerente ou acima. */
+  app.get('/whatsapp/calling', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
+    const a = authOf(req);
+    const cr = await db.withAuth(a, (c) => creds(c, a));
+    try {
+      return await deps.messaging.getWhatsAppCalling(cr);
+    } catch (e) {
+      return reply.status(502).send({ error: 'provider_error', message: e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp' });
+    }
+  });
+
+  app.put('/whatsapp/calling', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
+    const a = authOf(req);
+    const { enabled } = callingBody.parse(req.body);
+    const cr = await db.withAuth(a, (c) => creds(c, a));
+    try {
+      await deps.messaging.setWhatsAppCalling(cr, enabled);
+    } catch (e) {
+      return reply.status(502).send({ error: 'provider_error', message: e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp' });
+    }
+    return { enabled };
   });
 
   /** Transferir (gerente ou acima) e encerrar/reabrir (quem atende). */

@@ -1,0 +1,270 @@
+import { createHmac } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { addMember, call, createLead, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
+import { drainJobs } from '../src/jobs/runner.js';
+
+const APP_SECRET = 'meta-app-secret-' + 'c'.repeat(24);
+const VERIFY = 'verifica-' + 'v'.repeat(20);
+const OFFER = 'v=0\r\no=- 1 2 IN IP4 157.240.0.1\r\ns=-\r\nm=audio 3480 UDP/TLS/RTP/SAVPF 111\r\n';
+const ANSWER = 'v=0\r\no=- 9 2 IN IP4 127.0.0.1\r\ns=-\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+
+let t: TestCtx;
+beforeAll(async () => { t = await createTestApp({ WHATSAPP_APP_SECRET: APP_SECRET, WHATSAPP_VERIFY_TOKEN: VERIFY }); });
+afterAll(async () => { await t.app.close(); await t.db.close(); });
+beforeEach(async () => {
+  await resetDb(t.db);
+  t.messaging.sent.length = 0;
+  t.messaging.callActions.length = 0;
+  t.messaging.calling.clear();
+});
+
+let pnSeq = 0;
+async function connect(s: Session) {
+  const phoneNumberId = `20987654${String(++pnSeq).padStart(4, '0')}`;
+  expect((await call(t.app, s, 'PUT', '/api/channels/whatsapp', { phoneNumberId, accessToken: 'EAAG-segredo-meta-999999' })).statusCode).toBe(200);
+  return phoneNumberId;
+}
+
+let callSeq = 0;
+const now = () => Math.floor(Date.now() / 1000);
+const callEvent = (phoneNumberId: string, from: string, ev: Record<string, unknown>, name = 'Cliente Ligação') => ({
+  object: 'whatsapp_business_account',
+  entry: [{
+    id: 'WABA',
+    changes: [{
+      field: 'calls',
+      value: {
+        messaging_product: 'whatsapp',
+        metadata: { display_phone_number: '5511900000000', phone_number_id: phoneNumberId },
+        contacts: [{ wa_id: from, profile: { name } }],
+        calls: [{ from, to: '5511900000000', timestamp: String(now()), direction: 'USER_INITIATED', ...ev }],
+      },
+    }],
+  }],
+});
+const connectEv = (pn: string, from: string, id = `wacid.C${++callSeq}`) =>
+  callEvent(pn, from, { id, event: 'connect', session: { sdp_type: 'offer', sdp: OFFER } });
+const terminateEv = (pn: string, from: string, id: string, extra: Record<string, unknown> = {}) =>
+  callEvent(pn, from, { id, event: 'terminate', status: 'COMPLETED', ...extra });
+
+async function deliver(body: object) {
+  const raw = JSON.stringify(body);
+  const sig = `sha256=${createHmac('sha256', APP_SECRET).update(raw).digest('hex')}`;
+  const r = await t.app.inject({ method: 'POST', url: '/api/webhooks/whatsapp', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig }, payload: raw });
+  expect(r.statusCode, r.body).toBe(200);
+  await drainJobs(t.deps);
+}
+const ringing = async (s: Session) => (await call(t.app, s, 'GET', '/api/whatsapp/calls/ringing')).json();
+const callRow = async (waCallId: string) => (await t.db.platform.query('SELECT * FROM wa_calls WHERE wa_call_id = $1', [waCallId])).rows[0];
+
+describe('Ligações recebidas pelo WhatsApp', () => {
+  it('cliente liga: ligação toca com a oferta de conexão, ligada à conversa e ao lead (cria se não existe)', async () => {
+    const s = await signup(t.app);
+    const seller = await addMember(t.app, s, 'seller');
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511977776666', 'wacid.NOVO'));
+    const [r] = await ringing(s);
+    expect(r).toMatchObject({ phone: '5511977776666', contact_name: 'Cliente Ligação', sdp_offer: OFFER });
+    const conv = (await t.db.platform.query('SELECT * FROM wa_conversations WHERE id = $1', [r.conversation_id])).rows[0];
+    expect(conv).toMatchObject({ assigned_to: seller.userId, last_message_preview: '📞 Ligação recebida' });
+    expect((await t.db.platform.query('SELECT channel FROM leads WHERE id = $1', [conv.lead_id])).rows[0].channel).toBe('whatsapp');
+  });
+
+  it('número de lead existente: a ligação cai na conversa do lead e toca para o responsável dele', async () => {
+    const s = await signup(t.app);
+    const mgr = await addMember(t.app, s, 'manager');
+    const seller = await addMember(t.app, s, 'seller');
+    const pn = await connect(s);
+    const lead = await createLead(t.app, s, { name: 'Bruna Lima', phone: '(11) 97777-5555', ownerId: seller.userId });
+    await deliver(connectEv(pn, '551177775555'));
+    const [r] = await ringing(seller);
+    expect(r.contact_name).toBe('Bruna Lima');
+    const conv = (await t.db.platform.query('SELECT lead_id FROM wa_conversations WHERE id = $1', [r.conversation_id])).rows[0];
+    expect(conv.lead_id).toBe(lead.id);
+    expect(await ringing(mgr)).toHaveLength(1); // gerente vê todas
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM leads WHERE tenant_id = $1', [s.tenantId])).rows[0].n).toBe(1);
+  });
+
+  it('vendedor não vê (nem atende) ligação de conversa de outro vendedor', async () => {
+    const s = await signup(t.app);
+    const sellerA = await addMember(t.app, s, 'seller');
+    const sellerB = await addMember(t.app, s, 'seller');
+    const pn = await connect(s);
+    await createLead(t.app, s, { name: 'Do A', phone: '11966665555', ownerId: sellerA.userId });
+    await deliver(connectEv(pn, '5511966665555'));
+    const [r] = await ringing(sellerA);
+    expect(r).toBeTruthy();
+    expect(await ringing(sellerB)).toHaveLength(0);
+    expect((await call(t.app, sellerB, 'GET', `/api/whatsapp/calls/${r.id}`)).statusCode).toBe(404);
+    const res = await call(t.app, sellerB, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER });
+    expect(res.statusCode).toBe(404);
+    expect((await t.db.platform.query('SELECT status, answered_by FROM wa_calls WHERE id = $1', [r.id])).rows[0]).toEqual({ status: 'ringing', answered_by: null });
+  });
+
+  it('cada empresa só vê as ligações do SEU número', async () => {
+    const a = await signup(t.app);
+    const b = await signup(t.app);
+    const pnA = await connect(a);
+    await connect(b);
+    await deliver(connectEv(pnA, '5511955554444'));
+    await deliver(connectEv('999999999999', '5511955554444'));
+    expect(await ringing(a)).toHaveLength(1);
+    expect(await ringing(b)).toHaveLength(0);
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM wa_calls')).rows[0].n).toBe(1);
+  });
+
+  it('atender: pre_accept com a resposta do navegador, depois accept; fica ativa e some da lista que toca', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511944443333', 'wacid.ATENDE'));
+    const [r] = await ringing(s);
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER })).statusCode).toBe(200);
+    expect(await ringing(s)).toHaveLength(0);
+    expect((await callRow('wacid.ATENDE')).status).toBe('answering');
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/connect`, { sdp: ANSWER })).statusCode).toBe(200);
+    const row = await callRow('wacid.ATENDE');
+    expect(row).toMatchObject({ status: 'active', answered_by: s.userId, sdp_offer: null });
+    expect(row.started_at).toBeTruthy();
+    expect(t.messaging.callActions.map((x) => [x.action, x.callId, x.phoneNumberId, x.sdp])).toEqual([
+      ['pre_accept', 'wacid.ATENDE', pn, ANSWER],
+      ['accept', 'wacid.ATENDE', pn, ANSWER],
+    ]);
+  });
+
+  it('duas pessoas atendem ao mesmo tempo: só uma fica com a ligação, a outra recebe 409', async () => {
+    const s = await signup(t.app);
+    const mgr = await addMember(t.app, s, 'manager');
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511933332222', 'wacid.DISPUTA'));
+    const [r] = await ringing(s);
+    const [x, y] = await Promise.all([
+      call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER }),
+      call(t.app, mgr, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER }),
+    ]);
+    expect([x.statusCode, y.statusCode].sort()).toEqual([200, 409]);
+    const loser = x.statusCode === 409 ? x : y;
+    expect(loser.json().error).toBe('call_taken');
+    expect(t.messaging.callActions.filter((c) => c.action === 'pre_accept')).toHaveLength(1);
+    // quem perdeu não consegue confirmar nem desligar a ligação do outro
+    const loserSession = x.statusCode === 409 ? s : mgr;
+    expect((await call(t.app, loserSession, 'POST', `/api/whatsapp/calls/${r.id}/connect`, { sdp: ANSWER })).statusCode).toBe(409);
+    expect((await call(t.app, loserSession, 'POST', `/api/whatsapp/calls/${r.id}/hangup`)).statusCode).toBe(409);
+  });
+
+  it('Meta recusa a conexão: ligação vira falha com o motivo e a resposta é 502', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511922221111', 'wacid.FALHA'));
+    const [r] = await ringing(s);
+    const res = await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER + 'a=falha\r\n' });
+    expect(res.statusCode).toBe(502);
+    expect(await callRow('wacid.FALHA')).toMatchObject({ status: 'failed', sdp_offer: null });
+    expect((await callRow('wacid.FALHA')).error).toContain('simulado');
+  });
+
+  it('SDP inválido é recusado antes de falar com a Meta', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511911110000', 'wacid.SDP'));
+    const [r] = await ringing(s);
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: 'qualquer coisa' })).statusCode).toBe(400);
+    expect((await callRow('wacid.SDP')).status).toBe('ringing');
+    expect(t.messaging.callActions).toHaveLength(0);
+  });
+
+  it('recusar: avisa a Meta (reject) e a ligação não pode mais ser atendida', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511900001111', 'wacid.RECUSA'));
+    const [r] = await ringing(s);
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/reject`)).statusCode).toBe(200);
+    expect(t.messaging.callActions.map((x) => x.action)).toEqual(['reject']);
+    const again = await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error).toBe('call_over');
+    await deliver(terminateEv(pn, '5511900001111', 'wacid.RECUSA'));
+    expect((await callRow('wacid.RECUSA')).status).toBe('rejected');
+  });
+
+  it('ninguém atende: o aviso de fim marca como perdida e soma nas não lidas', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511900002222', 'wacid.PERDIDA'));
+    await deliver(terminateEv(pn, '5511900002222', 'wacid.PERDIDA'));
+    expect(await callRow('wacid.PERDIDA')).toMatchObject({ status: 'missed', sdp_offer: null, duration_seconds: null });
+    const conv = (await t.db.platform.query('SELECT last_message_preview, unread_count FROM wa_conversations WHERE tenant_id = $1', [s.tenantId])).rows[0];
+    expect(conv).toEqual({ last_message_preview: '📞 Ligação perdida', unread_count: 1 });
+    expect(await ringing(s)).toHaveLength(0);
+  });
+
+  it('ligação atendida e encerrada pelo cliente: grava duração; vendedor desliga: Meta recebe terminate', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    // 1) cliente desliga
+    await deliver(connectEv(pn, '5511900003333', 'wacid.DURA'));
+    let [r] = await ringing(s);
+    await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER });
+    await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/connect`, { sdp: ANSWER });
+    await deliver(terminateEv(pn, '5511900003333', 'wacid.DURA', { start_time: String(now() - 95), end_time: String(now()), duration: 95 }));
+    expect(await callRow('wacid.DURA')).toMatchObject({ status: 'ended', duration_seconds: 95 });
+    // o navegador de quem atendeu enxerga que acabou
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${r.id}`)).json()).toMatchObject({ status: 'ended', duration_seconds: 95 });
+
+    // 2) vendedor desliga; a duração chega depois no aviso de fim
+    await deliver(connectEv(pn, '5511900003333', 'wacid.DESLIGA'));
+    [r] = await ringing(s);
+    await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER });
+    await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/connect`, { sdp: ANSWER });
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/hangup`)).statusCode).toBe(200);
+    expect(t.messaging.callActions.at(-1)).toMatchObject({ action: 'terminate', callId: 'wacid.DESLIGA' });
+    expect((await callRow('wacid.DESLIGA')).status).toBe('ended');
+    await deliver(terminateEv(pn, '5511900003333', 'wacid.DESLIGA', { duration: 40 }));
+    expect(await callRow('wacid.DESLIGA')).toMatchObject({ status: 'ended', duration_seconds: 40 });
+
+    const detail = (await call(t.app, s, 'GET', `/api/whatsapp/conversations/${r.conversation_id}`)).json();
+    expect(detail.calls.map((k: any) => [k.status, k.duration_seconds])).toEqual([['ended', 95], ['ended', 40]]);
+  });
+
+  it('avisos repetidos ou fora de ordem não duplicam nem reabrem a ligação', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    const ev = connectEv(pn, '5511900004444', 'wacid.REPETE');
+    await deliver(ev);
+    await deliver(ev);
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM wa_calls')).rows[0].n).toBe(1);
+    // fim antes do início: registra perdida e o início atrasado não a faz tocar
+    await deliver(terminateEv(pn, '5511900004444', 'wacid.ATRASADA'));
+    await deliver(connectEv(pn, '5511900004444', 'wacid.ATRASADA'));
+    expect((await callRow('wacid.ATRASADA')).status).toBe('missed');
+    expect((await ringing(s)).map((k: any) => k.id)).toHaveLength(1);
+  });
+
+  it('ligação que tocou há mais de 60 s não aparece nem pode ser atendida', async () => {
+    const s = await signup(t.app);
+    const pn = await connect(s);
+    await deliver(connectEv(pn, '5511900005555', 'wacid.VELHA'));
+    const [r] = await ringing(s);
+    await t.db.platform.query(`UPDATE wa_calls SET created_at = now() - interval '2 minutes' WHERE wa_call_id = 'wacid.VELHA'`);
+    expect(await ringing(s)).toHaveLength(0);
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${r.id}/answer`, { sdp: ANSWER })).statusCode).toBe(409);
+  });
+
+  it('ligar/desligar ligações no número: só gerente ou acima; vendedor recebe 403', async () => {
+    const s = await signup(t.app);
+    const seller = await addMember(t.app, s, 'seller');
+    const pn = await connect(s);
+    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: false });
+    expect((await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true })).statusCode).toBe(200);
+    expect(t.messaging.calling.get(pn)).toBe(true);
+    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: true });
+    expect((await call(t.app, seller, 'PUT', '/api/whatsapp/calling', { enabled: false })).statusCode).toBe(403);
+    expect(t.messaging.calling.get(pn)).toBe(true);
+  });
+
+  it('sem WhatsApp conectado: configurar ligações responde que falta conectar', async () => {
+    const s = await signup(t.app);
+    const r = await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true });
+    expect(r.statusCode).toBe(422);
+    expect(r.json().error).toBe('channel_not_configured');
+  });
+});

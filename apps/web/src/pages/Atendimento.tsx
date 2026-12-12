@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, brl, can, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
+import { fmtDuration } from '../lib/calls';
 
 /**
  * Atendimento: WhatsApp (API oficial da Meta) e, em breve, e-mail.
@@ -21,10 +22,28 @@ interface Msg {
   id: string; direction: 'in' | 'out'; type: string; body: string | null; template: string | null;
   status: 'received' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed'; error: string | null; created_at: string; sent_by_name: string | null;
 }
+interface CallRow {
+  id: string; direction: 'in' | 'out'; status: 'ringing' | 'answering' | 'active' | 'ended' | 'missed' | 'rejected' | 'failed';
+  created_at: string; duration_seconds: number | null; answered_by_name: string | null;
+}
 interface ConvDetail extends ConvRow {
   window_open: boolean; window_closes_at: string | null;
   lead: { id: string; name: string; company: string | null; email: string | null; phone: string | null; status: string; value_cents: number; stage_name: string; owner_name: string | null } | null;
   messages: Msg[];
+  calls: CallRow[];
+}
+type TimelineItem = { kind: 'msg'; at: string; m: Msg } | { kind: 'call'; at: string; k: CallRow };
+
+/** Texto da ligação no histórico da conversa. */
+function callText(k: CallRow) {
+  switch (k.status) {
+    case 'ringing': return 'Ligação tocando…';
+    case 'answering': case 'active': return `Em ligação${k.answered_by_name ? ` com ${k.answered_by_name}` : ''}`;
+    case 'ended': return `Ligação atendida${k.answered_by_name ? ` por ${k.answered_by_name}` : ''}${k.duration_seconds != null ? ` · ${fmtDuration(k.duration_seconds)}` : ''}`;
+    case 'missed': return 'Ligação perdida';
+    case 'rejected': return `Ligação recusada${k.answered_by_name ? ` por ${k.answered_by_name}` : ''}`;
+    default: return 'Ligação não completada';
+  }
 }
 
 const POLL_MS = 5000;
@@ -60,7 +79,14 @@ function WhatsAppInbox() {
   const [q, setQ] = useState('');
   const [list, setList] = useState<ConvRow[] | null>(null);
   const [listErr, setListErr] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [params, setParams] = useSearchParams();
+  const [openId, setOpenIdState] = useState<string | null>(params.get('c'));
+  // "Abrir conversa" do cartão de ligação chega com ?c=<id>
+  useEffect(() => { const c = params.get('c'); if (c) setOpenIdState(c); }, [params]);
+  const setOpenId = (id: string | null) => {
+    setOpenIdState(id);
+    if (params.has('c')) setParams((p) => { p.delete('c'); return p; }, { replace: true });
+  };
 
   const loadList = useCallback(async () => {
     const qs = new URLSearchParams({ filter, status: closed ? 'closed' : 'open', ...(q.trim() ? { q: q.trim() } : {}) });
@@ -152,6 +178,14 @@ function NoThread({ st, admin }: { st: WaStatus | null; admin: boolean }) {
   );
 }
 
+function timeline(conv: ConvDetail): TimelineItem[] {
+  const items: TimelineItem[] = [
+    ...conv.messages.map((m) => ({ kind: 'msg' as const, at: m.created_at, m })),
+    ...(conv.calls ?? []).map((k) => ({ kind: 'call' as const, at: k.created_at, k })),
+  ];
+  return items.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+}
+
 function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; onBack: () => void; onChanged: () => void }) {
   const { data: conv, error, reload } = useApi<ConvDetail>(`/whatsapp/conversations/${id}`);
   const users = useApi<{ id: string; name: string; status: string }[]>(isMgr ? '/users' : null);
@@ -163,7 +197,7 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
   usePoll(reload, POLL_MS);
 
   // Ao abrir (e quando chegam mensagens novas): marca como lida e rola até o fim
-  const count = conv?.messages.length ?? 0;
+  const count = (conv?.messages.length ?? 0) + (conv?.calls?.length ?? 0);
   useEffect(() => {
     if (!conv) return;
     if (conv.unread_count > 0) api(`/whatsapp/conversations/${id}/read`, { method: 'POST' }).then(onChanged).catch(() => {});
@@ -236,9 +270,22 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
         {patch.error && <p className="error" style={{ margin: '.5rem 1rem' }}>{patch.error}</p>}
 
         <div className="wa-msgs" role="log" aria-live="polite">
-          {conv.messages.map((m, i) => {
-            const day = new Date(m.created_at).toLocaleDateString('pt-BR');
-            const prevDay = i ? new Date(conv.messages[i - 1].created_at).toLocaleDateString('pt-BR') : null;
+          {timeline(conv).map((it, i, all) => {
+            const day = new Date(it.at).toLocaleDateString('pt-BR');
+            const prevDay = i ? new Date(all[i - 1].at).toLocaleDateString('pt-BR') : null;
+            if (it.kind === 'call') {
+              const k = it.k;
+              return (
+                <div key={`call-${k.id}`} className="wa-msg-wrap">
+                  {day !== prevDay && <div className="wa-day"><span>{day}</span></div>}
+                  <div className={`wa-call ${k.status}`}>
+                    <span aria-hidden>📞</span> {callText(k)}
+                    <small className="muted"> · {new Date(k.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</small>
+                  </div>
+                </div>
+              );
+            }
+            const m = it.m;
             return (
               <div key={m.id} className="wa-msg-wrap">
                 {day !== prevDay && <div className="wa-day"><span>{day}</span></div>}

@@ -91,6 +91,97 @@ async function createLeadFromWhatsApp(c: Client, tenantId: string, phone: string
 }
 
 /**
+ * Conversa do número na empresa (uma por número). Trava a linha para dois avisos
+ * simultâneos; se não existir, liga ao lead pelo telefone (ou cria o lead) e escolhe o
+ * responsável.
+ */
+async function ensureConversation(c: Client, tenantId: string, phone: string, name: string | null) {
+  const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND phone = $2 FOR UPDATE', [tenantId, phone])).rows[0];
+  if (found) return found;
+  const lead = await findLead(c, tenantId, phone);
+  const assignee = lead?.owner_id ?? (await nextAssignee(c, tenantId));
+  const leadId = lead?.id ?? (await createLeadFromWhatsApp(c, tenantId, phone, name, assignee));
+  return (
+    await c.query(
+      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (tenant_id, phone) DO UPDATE SET contact_name = coalesce(EXCLUDED.contact_name, wa_conversations.contact_name)
+       RETURNING *`,
+      [tenantId, phone, name, leadId, assignee],
+    )
+  ).rows[0];
+}
+
+const unixDate = (s: unknown) => (s && /^\d{1,12}$/.test(String(s)) ? new Date(Number(s) * 1000) : null);
+
+/**
+ * Ligação recebida (campo "calls"): "connect" grava a ligação tocando com a oferta de
+ * conexão; "terminate" grava o fim. A ordem dos avisos pode vir trocada: o fim que chega
+ * antes do início cria a ligação já encerrada, e o início que chega depois não a reabre.
+ */
+async function processCalls(c: Client, tenantId: string, v: any, names: Map<string, string>) {
+  for (const call of Array.isArray(v.calls) ? v.calls : []) {
+    if (typeof call?.id !== 'string' || call.id.length > 200) continue;
+    if (call.direction && call.direction !== 'USER_INITIATED') continue; // ligação feita pela empresa: fase seguinte
+    const phone = canonicalWaPhone(String(call.from ?? ''));
+    if (!/^\d{10,15}$/.test(phone)) continue; // sem número (cliente com nome de usuário): não dá para ligar ao lead
+    const at = unixDate(call.timestamp) ?? new Date();
+
+    if (call.event === 'connect') {
+      const sdp = call.session?.sdp_type === 'offer' && typeof call.session.sdp === 'string' ? call.session.sdp : null;
+      if (!sdp || sdp.length > 20000) continue;
+      const conv = await ensureConversation(c, tenantId, phone, names.get(String(call.from)) || null);
+      const ins = await c.query(
+        `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_offer, created_at)
+         VALUES ($1, $2, $3, 'in', 'ringing', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING RETURNING id`,
+        [tenantId, conv.id, call.id, sdp, at],
+      );
+      if (!ins.rowCount) continue;
+      await c.query(
+        `UPDATE wa_conversations SET last_message_at = greatest(coalesce(last_message_at, $2), $2),
+                last_message_preview = '📞 Ligação recebida', status = 'open' WHERE id = $1`,
+        [conv.id, at],
+      );
+    } else if (call.event === 'terminate') {
+      const failed = String(call.status ?? '').toUpperCase() === 'FAILED';
+      const duration = Number.isInteger(call.duration) && call.duration >= 0 ? call.duration : null;
+      const start = unixDate(call.start_time);
+      const end = unixDate(call.end_time) ?? at;
+      const err = failed ? String(call.errors?.[0]?.message ?? v.errors?.[0]?.message ?? 'Falha na ligação').slice(0, 500) : null;
+      const upd = await c.query(
+        `UPDATE wa_calls SET
+            status = CASE WHEN status = 'ended' THEN 'ended'
+                          WHEN $3 THEN 'failed'
+                          WHEN $4::int IS NOT NULL OR status = 'active' THEN 'ended'
+                          WHEN status = 'rejected' THEN 'rejected'
+                          ELSE 'missed' END,
+            started_at = coalesce($5, started_at), ended_at = $6, duration_seconds = $4,
+            error = coalesce($7, error), sdp_offer = NULL, updated_at = now()
+          WHERE tenant_id = $1 AND wa_call_id = $2
+            AND (status IN ('ringing','answering','active','rejected') OR (status = 'ended' AND duration_seconds IS NULL))
+          RETURNING conversation_id, status`,
+        [tenantId, call.id, failed, duration, start, end, err],
+      );
+      if (upd.rowCount) {
+        if (upd.rows[0].status === 'missed') {
+          await c.query(`UPDATE wa_conversations SET last_message_preview = '📞 Ligação perdida', unread_count = unread_count + 1 WHERE id = $1`, [upd.rows[0].conversation_id]);
+        }
+        continue;
+      }
+      // Fim chegou antes do início (ou ligação desconhecida): registra já encerrada
+      const exists = (await c.query('SELECT 1 FROM wa_calls WHERE tenant_id = $1 AND wa_call_id = $2', [tenantId, call.id])).rowCount;
+      if (exists) continue;
+      const conv = await ensureConversation(c, tenantId, phone, names.get(String(call.from)) || null);
+      await c.query(
+        `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, started_at, ended_at, duration_seconds, error, created_at)
+         VALUES ($1, $2, $3, 'in', $4, $5, $6, $7, $8, $9) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
+        [tenantId, conv.id, call.id, failed ? 'failed' : duration !== null ? 'ended' : 'missed', start, end, duration, err, start ?? at],
+      );
+    }
+  }
+}
+
+/**
  * Processa um aviso da Meta (job "whatsapp.webhook", no worker, papel da plataforma).
  * Mensagem repetida não duplica (UNIQUE tenant + wa_message_id); status só avança.
  */
@@ -99,7 +190,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
   for (const entry of Array.isArray(payload.entry) ? payload.entry : []) {
     for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
       const v = change?.value;
-      if (change?.field !== 'messages' || !v?.metadata?.phone_number_id) continue;
+      if ((change?.field !== 'messages' && change?.field !== 'calls') || !v?.metadata?.phone_number_id) continue;
       const phoneNumberId = String(v.metadata.phone_number_id);
       await deps.db.withPlatform(async (c) => {
         const ch = (
@@ -108,6 +199,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
         if (ch.length !== 1) return; // número não conectado (ou ambíguo): ignora
         const tenantId = ch[0].tenant_id as string;
         const names = new Map<string, string>((Array.isArray(v.contacts) ? v.contacts : []).map((k: any) => [String(k.wa_id), String(k.profile?.name ?? '')]));
+        if (change.field === 'calls') return processCalls(c, tenantId, v, names);
 
         for (const m of Array.isArray(v.messages) ? v.messages : []) {
           const phone = canonicalWaPhone(String(m.from ?? ''));
@@ -117,22 +209,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
           const at = m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date();
           const name = names.get(String(m.from)) || null;
 
-          // Conversa (uma por número na empresa); trava a linha para dois avisos simultâneos
-          let conv = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND phone = $2 FOR UPDATE', [tenantId, phone])).rows[0];
-          if (!conv) {
-            const lead = await findLead(c, tenantId, phone);
-            const assignee = lead?.owner_id ?? (await nextAssignee(c, tenantId));
-            const leadId = lead?.id ?? (await createLeadFromWhatsApp(c, tenantId, phone, name, assignee));
-            conv = (
-              await c.query(
-                `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to)
-                 VALUES ($1, $2, $3, $4, $5)
-                 ON CONFLICT (tenant_id, phone) DO UPDATE SET contact_name = coalesce(EXCLUDED.contact_name, wa_conversations.contact_name)
-                 RETURNING *`,
-                [tenantId, phone, name, leadId, assignee],
-              )
-            ).rows[0];
-          }
+          const conv = await ensureConversation(c, tenantId, phone, name);
           const ins = await c.query(
             `INSERT INTO wa_messages (tenant_id, conversation_id, direction, wa_message_id, type, body, status, created_at)
              VALUES ($1, $2, 'in', $3, $4, $5, 'received', $6) ON CONFLICT (tenant_id, wa_message_id) DO NOTHING RETURNING id`,

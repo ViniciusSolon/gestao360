@@ -737,3 +737,22 @@ td.nowrap button + button { margin-left: .3rem; }
 .legal h1 { margin: 1.4rem 0 .2rem; }
 .legal h2 { font-size: 1.15rem; margin: 1.8rem 0 .5rem; }
 .legal ul { padding-left: 1.2rem; display: grid; gap: .35rem; }
+
+/* Ligações do WhatsApp: cartão flutuante (toca em qualquer tela) e linha no histórico */
+.call-dock { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column; gap: .6rem; width: min(340px, calc(100vw - 32px)); }
+.call-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: .85rem 1rem; box-shadow: 0 10px 30px rgba(0,0,0,.25); display: flex; flex-direction: column; gap: .7rem; }
+.call-card.ringing { border-color: var(--ok); }
+.call-head { display: flex; align-items: center; gap: .7rem; min-width: 0; }
+.call-icon { width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center; background: var(--ok-bg); flex: none; font-size: 1.1rem; }
+.call-icon.pulse { animation: call-pulse 1.2s ease-in-out infinite; }
+@keyframes call-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--ok); } 50% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .call-icon.pulse { animation: none; } }
+.call-who { display: flex; flex-direction: column; min-width: 0; }
+.call-who strong, .call-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-who span { font-size: .85rem; }
+.call-actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.call-actions button { flex: 1 1 auto; }
+button.call-accept { background: var(--ok); color: var(--bg, #fff); }
+.call-open { font-size: .85rem; flex-basis: 100%; }
+.wa-call { align-self: center; margin: .35rem auto; padding: .35rem .8rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: .85rem; width: fit-content; max-width: 90%; text-align: center; }
+.wa-call.missed, .wa-call.failed { color: var(--danger); }

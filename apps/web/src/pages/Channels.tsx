@@ -131,6 +131,7 @@ function ChannelCard({ info, editable, onChanged }: { info: ChannelInfo; editabl
       )}
       {disconnect.error && <p className="error">{disconnect.error}</p>}
       {ch === 'whatsapp' && info.configured && !editing && <WaReceive />}
+      {ch === 'whatsapp' && info.configured && !editing && editable && <WaCalling />}
 
       {!editing && editable && info.configured && (
         <form className="cp-test" onSubmit={(e: FormEvent) => { e.preventDefault(); test.run(); }}>
@@ -163,6 +164,35 @@ function WaReceive() {
         <code className="cp-url">{url}</code>
         <button type="button" className="secondary sm" onClick={() => navigator.clipboard?.writeText(url).then(() => setCopied(true))}>{copied ? 'Copiado' : 'Copiar'}</button>
       </div>
+    </div>
+  );
+}
+
+/** Ligações pelo WhatsApp: liga/desliga no número da empresa (configuração na Meta). */
+function WaCalling() {
+  const { data, error, reload } = useApi<{ enabled: boolean }>('/whatsapp/calling');
+  const toggle = useSubmit(async (enabled: boolean) => {
+    await api('/whatsapp/calling', { method: 'PUT', body: { enabled } });
+    await reload();
+  });
+  return (
+    <div className="cp-receive">
+      <h3>Receber ligações pelo WhatsApp</h3>
+      <p className="muted">
+        Com as ligações ligadas, o cliente vê o botão de ligar na conversa com a empresa e a ligação toca aqui no sistema,
+        para quem cuida da conversa. A Meta só libera ligações em números com limite de mensagens de pelo menos 2.000 clientes por dia (o número de teste não precisa).
+        O cliente pode levar algum tempo para ver o botão depois da mudança.
+      </p>
+      {error && <p className="error">{error.message}</p>}
+      {data && (
+        <div className="row" style={{ gap: '.6rem', alignItems: 'center' }}>
+          <span className={`badge ${data.enabled ? 'active' : ''}`}>{data.enabled ? 'Ligações ligadas' : 'Ligações desligadas'}</span>
+          <button type="button" className="secondary sm" disabled={toggle.busy} onClick={() => toggle.run(!data.enabled)}>
+            {toggle.busy ? 'Salvando…' : data.enabled ? 'Desligar ligações' : 'Ligar ligações'}
+          </button>
+        </div>
+      )}
+      {toggle.error && <p className="error">{toggle.error}</p>}
     </div>
   );
 }

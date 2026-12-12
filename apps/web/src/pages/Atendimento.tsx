@@ -37,6 +37,10 @@ type TimelineItem = { kind: 'msg'; at: string; m: Msg } | { kind: 'call'; at: st
 
 /** Texto da ligação no histórico da conversa. */
 function callText(k: CallRow) {
+  // Sem aviso de fim da Meta depois de 2 min: não fica "tocando" para sempre no histórico
+  if ((k.status === 'ringing' || k.status === 'calling') && Date.now() - new Date(k.created_at).getTime() > 120_000) {
+    return k.direction === 'out' ? 'Ligação feita · não completada' : 'Ligação não completada';
+  }
   if (k.direction === 'out') {
     const by = k.answered_by_name ? ` por ${k.answered_by_name}` : '';
     switch (k.status) {

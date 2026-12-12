@@ -249,28 +249,31 @@ export class FakeProviders implements MessagingProviders {
   readonly mode = 'fake' as const;
   sent: { channel: Channel; to: string; payload: unknown; idempotencyKey?: string }[] = [];
   private n = 0;
+  /** Ids únicos entre reinícios do servidor de desenvolvimento (o banco guarda os ids antigos). */
+  private readonly run = Date.now().toString(36);
+  private nextId() { return `${this.run}-${++this.n}`; }
   private maybeFail(to: string) {
     if (to.includes('falha') || to.endsWith('0000000')) throw new ProviderError('Destinatário recusado pelo provedor (simulado)', 400);
   }
   async sendEmail(_c: EmailCreds, m: EmailMessage, idempotencyKey: string) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'email', to: m.to, payload: m, idempotencyKey });
-    return { id: `fake-email-${++this.n}` };
+    return { id: `fake-email-${this.nextId()}` };
   }
   async sendWhatsApp(_c: WhatsAppCreds, m: WhatsAppMessage) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
-    return { id: `fake-wa-${++this.n}` };
+    return { id: `fake-wa-${this.nextId()}` };
   }
   async sendWhatsAppText(_c: WhatsAppCreds, m: WhatsAppText) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
-    return { id: `fake-wa-${++this.n}` };
+    return { id: `fake-wa-${this.nextId()}` };
   }
   async sendSms(_c: SmsCreds, m: SmsMessage) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'sms', to: m.to, payload: m });
-    return { id: `fake-sms-${++this.n}` };
+    return { id: `fake-sms-${this.nextId()}` };
   }
   /** Ligações simuladas: SDP com "falha" simula a Meta recusando a conexão. */
   callActions: (WhatsAppCallAction & { phoneNumberId: string })[] = [];
@@ -290,7 +293,7 @@ export class FakeProviders implements MessagingProviders {
     this.maybeFail(m.to);
     if (m.sdp.includes('falha')) throw new ProviderError('Conexão da ligação recusada pelo provedor (simulado)', 400);
     if ((this.callPermissions.get(m.to) ?? 'no_permission') === 'no_permission') throw new ProviderError('O cliente ainda não autorizou ligações da empresa. Peça permissão na conversa.', 403);
-    const id = `wacid.fake-${++this.n}`;
+    const id = `wacid.fake-${this.nextId()}`;
     this.callsStarted.push({ ...m, id });
     return { id };
   }
@@ -301,7 +304,7 @@ export class FakeProviders implements MessagingProviders {
   async sendWhatsAppCallMessage(_c: WhatsAppCreds, m: WhatsAppCallMessage) {
     this.maybeFail(m.to);
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
-    return { id: `fake-wa-${++this.n}` };
+    return { id: `fake-wa-${this.nextId()}` };
   }
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
     this.calling.set(c.phoneNumberId, enabled);

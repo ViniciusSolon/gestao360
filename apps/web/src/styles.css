@@ -756,3 +756,5 @@ button.call-accept { background: var(--ok); color: var(--bg, #fff); }
 .call-open { font-size: .85rem; flex-basis: 100%; }
 .wa-call { align-self: center; margin: .35rem auto; padding: .35rem .8rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: .85rem; width: fit-content; max-width: 90%; text-align: center; }
 .wa-call.missed, .wa-call.failed { color: var(--danger); }
+.wa-callbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; padding: .45rem 1rem; border-bottom: 1px solid var(--border); font-size: .85rem; }
+.wa-callbar small.error { margin: 0; }

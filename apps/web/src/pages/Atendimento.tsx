@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, brl, can, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
-import { fmtDuration } from '../lib/calls';
+import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 
 /**
  * Atendimento: WhatsApp (API oficial da Meta) e, em breve, e-mail.
@@ -22,8 +22,9 @@ interface Msg {
   id: string; direction: 'in' | 'out'; type: string; body: string | null; template: string | null;
   status: 'received' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed'; error: string | null; created_at: string; sent_by_name: string | null;
 }
+interface CallPermission { status: 'no_permission' | 'temporary' | 'permanent'; expiresAt: string | null; canRequest: boolean; canCall: boolean; nextRequestAt: string | null }
 interface CallRow {
-  id: string; direction: 'in' | 'out'; status: 'ringing' | 'answering' | 'active' | 'ended' | 'missed' | 'rejected' | 'failed';
+  id: string; direction: 'in' | 'out'; status: 'ringing' | 'calling' | 'answering' | 'active' | 'ended' | 'missed' | 'rejected' | 'failed';
   created_at: string; duration_seconds: number | null; answered_by_name: string | null;
 }
 interface ConvDetail extends ConvRow {
@@ -36,6 +37,17 @@ type TimelineItem = { kind: 'msg'; at: string; m: Msg } | { kind: 'call'; at: st
 
 /** Texto da ligação no histórico da conversa. */
 function callText(k: CallRow) {
+  if (k.direction === 'out') {
+    const by = k.answered_by_name ? ` por ${k.answered_by_name}` : '';
+    switch (k.status) {
+      case 'calling': return `Chamando o cliente${by}…`;
+      case 'answering': case 'active': return `Em ligação${k.answered_by_name ? ` com ${k.answered_by_name}` : ''}`;
+      case 'ended': return `Ligação feita${by}${k.duration_seconds != null ? ` · ${fmtDuration(k.duration_seconds)}` : ''}`;
+      case 'rejected': return `Ligação feita${by} · o cliente recusou`;
+      case 'missed': return `Ligação feita${by} · o cliente não atendeu`;
+      default: return `Ligação feita${by} · não completada`;
+    }
+  }
   switch (k.status) {
     case 'ringing': return 'Ligação tocando…';
     case 'answering': case 'active': return `Em ligação${k.answered_by_name ? ` com ${k.answered_by_name}` : ''}`;
@@ -233,6 +245,30 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
       throw e;
     }
   });
+  // Ligações feitas pela empresa: só com permissão do cliente (a Meta confere)
+  const [perm, setPerm] = useState<CallPermission | null>(null);
+  const [callMsg, setCallMsg] = useState<string | null>(null);
+  const loadPerm = useCallback(() => {
+    api<CallPermission>(`/whatsapp/conversations/${id}/call-permission`).then(setPerm).catch(() => setPerm(null));
+  }, [id]);
+  useEffect(() => { setPerm(null); setCallMsg(null); loadPerm(); }, [loadPerm]);
+  const lastCallPermMsg = conv?.messages.filter((m) => m.type === 'call_permission' && m.direction === 'in').at(-1)?.id;
+  useEffect(() => { if (lastCallPermMsg) loadPerm(); }, [lastCallPermMsg, loadPerm]);
+  const sendCall = async (path: string, ok: string) => {
+    setCallMsg(null);
+    try {
+      const r = await api<{ status: string; error: string | null }>(`/whatsapp/conversations/${id}/${path}`, { method: 'POST', body: {} });
+      setCallMsg(ok);
+      after(r);
+    } catch (e: any) {
+      if (e?.status === 502) { after({ status: 'failed', error: null }); return; }
+      throw e;
+    } finally {
+      loadPerm();
+    }
+  };
+  const askPerm = useSubmit(() => sendCall('call-permission-request', 'Pedido enviado. Quando o cliente autorizar, o botão Ligar aparece aqui.'));
+  const sendCallBtn = useSubmit(() => sendCall('call-button', 'Botão enviado. Quando o cliente tocar nele, a ligação toca aqui no sistema.'));
   const patch = useSubmit(async (body: Record<string, string>) => {
     await api(`/whatsapp/conversations/${id}`, { method: 'PATCH', body });
     reload();
@@ -254,6 +290,10 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
             <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}</small>
           </div>
           <div className="row nowrap" style={{ gap: '.4rem' }}>
+            {perm?.canCall && (
+              <button type="button" className="sm call-accept" title="Ligar pelo WhatsApp"
+                onClick={() => startWhatsAppCall({ conversationId: conv.id, phone: conv.phone, name })}>📞 Ligar</button>
+            )}
             {isMgr && users.data && (
               <select aria-label="Transferir conversa" value={conv.assigned_to ?? ''} disabled={patch.busy}
                 onChange={(e) => e.target.value && patch.run({ assignedTo: e.target.value })}>
@@ -268,6 +308,9 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
           </div>
         </header>
         {patch.error && <p className="error" style={{ margin: '.5rem 1rem' }}>{patch.error}</p>}
+        {perm && <CallBar perm={perm} windowOpen={conv.window_open} busy={askPerm.busy || sendCallBtn.busy}
+          onAsk={() => askPerm.run()} onButton={() => sendCallBtn.run()}
+          note={askPerm.error || sendCallBtn.error || callMsg} isError={!!(askPerm.error || sendCallBtn.error)} />}
 
         <div className="wa-msgs" role="log" aria-live="polite">
           {timeline(conv).map((it, i, all) => {
@@ -291,6 +334,7 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
                 {day !== prevDay && <div className="wa-day"><span>{day}</span></div>}
                 <div className={`wa-msg ${m.direction} ${m.status === 'failed' ? 'failed' : ''}`}>
                   {m.template && <small className="wa-tpl">Modelo: {m.template}</small>}
+                  {CALL_MSG[m.type] && <small className="wa-tpl">📞 {CALL_MSG[m.type]}</small>}
                   {m.body ? <p>{m.body}</p> : <p className="muted"><em>{m.type === 'text' ? '' : `[${m.type}]`}</em></p>}
                   <span className="wa-meta">
                     {m.direction === 'out' && m.sent_by_name && <span>{m.sent_by_name} · </span>}
@@ -355,6 +399,29 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
         )}
       </aside>
     </>
+  );
+}
+
+const CALL_MSG: Record<string, string> = { call_permission: 'Permissão para ligar', call_button: 'Botão de ligar' };
+const ddmm = (d: string) => new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+/** Situação da permissão de ligar e as ações possíveis nesta conversa. */
+function CallBar({ perm, windowOpen, busy, onAsk, onButton, note, isError }: {
+  perm: CallPermission; windowOpen: boolean; busy: boolean; onAsk: () => void; onButton: () => void; note: string | null; isError: boolean;
+}) {
+  const label = perm.status === 'permanent' ? 'Pode ligar (sempre)'
+    : perm.status === 'temporary' ? `Pode ligar${perm.expiresAt ? ` até ${ddmm(perm.expiresAt)}` : ''}`
+    : 'Sem permissão para ligar';
+  return (
+    <div className="wa-callbar">
+      <span className={`badge ${perm.canCall ? 'active' : 'draft'}`}>📞 {label}</span>
+      {!perm.canCall && windowOpen && (perm.canRequest
+        ? <button type="button" className="secondary sm" disabled={busy} onClick={onAsk}>Pedir permissão para ligar</button>
+        : <small className="muted">{perm.nextRequestAt ? `Novo pedido a partir de ${ddmm(perm.nextRequestAt)}` : 'Limite de pedidos atingido (1 por dia, 2 por semana)'}</small>)}
+      {windowOpen && <button type="button" className="secondary sm" disabled={busy} onClick={onButton}>Enviar botão de ligar</button>}
+      {!windowOpen && !perm.canCall && <small className="muted">Para pedir permissão, o cliente precisa ter falado nas últimas 24 h.</small>}
+      {note && <small className={isError ? 'error' : 'muted'} role="status">{note}</small>}
+    </div>
   );
 }
 

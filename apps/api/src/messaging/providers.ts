@@ -15,6 +15,16 @@ export interface SmsMessage { to: string; text: string }
 export interface WhatsAppMessage { to: string; template: string; language: string; params: string[] }
 export interface WhatsAppText { to: string; text: string }
 /** Ação numa ligação do WhatsApp. pre_accept/accept levam a resposta de conexão (SDP) do navegador. */
+/** Mensagem interativa de ligação: pedido de permissão para ligar ou botão "Ligar no WhatsApp". */
+export type WhatsAppCallMessage = { to: string; kind: 'call_permission'; text: string } | { to: string; kind: 'call_button'; text: string; buttonText: string };
+/** Permissão do cliente para a empresa ligar (como a Meta informa). */
+export interface WhatsAppCallPermission {
+  status: 'no_permission' | 'temporary' | 'permanent';
+  expiresAt: string | null;
+  canRequest: boolean;   // ainda dá para mandar pedido (limite: 1/dia, 2/semana)
+  canCall: boolean;      // dá para ligar agora
+  nextRequestAt: string | null;
+}
 export interface WhatsAppCallAction { callId: string; action: 'pre_accept' | 'accept' | 'reject' | 'terminate'; sdp?: string }
 
 export interface EmailCreds { apiKey: string; fromEmail: string; fromName: string }
@@ -33,7 +43,11 @@ export interface MessagingProviders {
   /** Ligações (API de chamadas da Meta): atender, recusar, desligar. */
   whatsAppCallAction(c: WhatsAppCreds, a: WhatsAppCallAction): Promise<void>;
   /** Ligações ligadas no número? (configuração do número na Meta) */
-  getWhatsAppCalling(c: WhatsAppCreds): Promise<{ enabled: boolean }>;
+  getWhatsAppCalling(c: WhatsAppCreds): Promise<{ enabled: boolean; callback: boolean; displayNumber: string | null }>;
+  /** Liga para o cliente com a oferta de conexão (SDP) do navegador. Devolve o id da ligação na Meta. */
+  startWhatsAppCall(c: WhatsAppCreds, m: { to: string; sdp: string }): Promise<SendResult>;
+  getWhatsAppCallPermission(c: WhatsAppCreds, to: string): Promise<WhatsAppCallPermission>;
+  sendWhatsAppCallMessage(c: WhatsAppCreds, m: WhatsAppCallMessage): Promise<SendResult>;
   setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean): Promise<void>;
 }
 
@@ -76,6 +90,25 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Resposta de GET /call_permissions da Meta → formato simples para a tela. */
+export function parseCallPermission(j: any): WhatsAppCallPermission {
+  const st = j?.permission?.status;
+  const status: WhatsAppCallPermission['status'] = st === 'temporary' || st === 'permanent' ? st : 'no_permission';
+  const exp = Number(j?.permission?.expiration_time);
+  const actions: any[] = Array.isArray(j?.actions) ? j.actions : [];
+  const act = (name: string) => actions.find((a) => a?.action_name === name);
+  const req = act('send_call_permission_request');
+  const call = act('start_call');
+  const blocked = (Array.isArray(req?.limits) ? req.limits : []).map((l: any) => Number(l?.limit_expiration_time)).filter((n: number) => Number.isFinite(n) && n > 0);
+  return {
+    status,
+    expiresAt: Number.isFinite(exp) && exp > 0 ? new Date(exp * 1000).toISOString() : null,
+    canRequest: req ? req.can_perform_action === true : true,
+    canCall: status !== 'no_permission' && (call ? call.can_perform_action === true : true),
+    nextRequestAt: req && req.can_perform_action === false && blocked.length ? new Date(Math.max(...blocked) * 1000).toISOString() : null,
+  };
 }
 
 export class LiveProviders implements MessagingProviders {
@@ -141,16 +174,61 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async getWhatsAppCalling(c: WhatsAppCreds) {
-    const r = await getJson(`https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/settings`, { Authorization: `Bearer ${c.accessToken}` });
+    const auth = { Authorization: `Bearer ${c.accessToken}` };
+    const base = `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}`;
+    const r = await getJson(`${base}/settings`, auth);
     if (!r.ok) throw metaError(r);
-    return { enabled: r.json?.calling?.status === 'ENABLED' };
+    const n = await getJson(`${base}?fields=display_phone_number`, auth);
+    const display = String(n.json?.display_phone_number ?? '').replace(/\D/g, '');
+    return {
+      enabled: r.json?.calling?.status === 'ENABLED',
+      callback: r.json?.calling?.callback_permission_status === 'ENABLED',
+      displayNumber: /^\d{8,15}$/.test(display) ? display : null,
+    };
+  }
+
+  async startWhatsAppCall(c: WhatsAppCreds, m: { to: string; sdp: string }) {
+    const r = await postJson(
+      `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/calls`,
+      { Authorization: `Bearer ${c.accessToken}` },
+      { messaging_product: 'whatsapp', to: m.to, action: 'connect', session: { sdp_type: 'offer', sdp: m.sdp } },
+    );
+    const id = r.json?.calls?.[0]?.id;
+    // 138006 = o cliente não deu permissão para esta empresa ligar
+    if (r.json?.error?.code === 138006) throw new ProviderError('O cliente ainda não autorizou ligações da empresa. Peça permissão na conversa.', 403);
+    if (!r.ok || !id) throw metaError(r);
+    return { id: String(id) };
+  }
+
+  async getWhatsAppCallPermission(c: WhatsAppCreds, to: string) {
+    const r = await getJson(
+      `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/call_permissions?user_wa_id=${encodeURIComponent(to)}`,
+      { Authorization: `Bearer ${c.accessToken}` },
+    );
+    if (!r.ok) throw metaError(r);
+    return parseCallPermission(r.json);
+  }
+
+  async sendWhatsAppCallMessage(c: WhatsAppCreds, m: WhatsAppCallMessage) {
+    const interactive = m.kind === 'call_permission'
+      ? { type: 'call_permission_request', action: { name: 'call_permission_request' }, body: { text: m.text } }
+      : { type: 'voice_call', body: { text: m.text }, action: { name: 'voice_call', parameters: { display_text: m.buttonText } } };
+    const r = await postJson(
+      `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/messages`,
+      { Authorization: `Bearer ${c.accessToken}` },
+      { messaging_product: 'whatsapp', recipient_type: 'individual', to: m.to, type: 'interactive', interactive },
+    );
+    const id = r.json?.messages?.[0]?.id;
+    if (!r.ok || !id) throw metaError(r);
+    return { id: String(id) };
   }
 
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/settings`,
       { Authorization: `Bearer ${c.accessToken}` },
-      { calling: enabled ? { status: 'ENABLED', call_icon_visibility: 'DEFAULT' } : { status: 'DISABLED' } },
+      // Ligado: botão de ligar visível e retorno automático (quem liga já autoriza a empresa a ligar de volta)
+      { calling: enabled ? { status: 'ENABLED', call_icon_visibility: 'DEFAULT', callback_permission_status: 'ENABLED' } : { status: 'DISABLED' } },
     );
     if (!r.ok || r.json?.success === false) throw metaError(r);
   }
@@ -197,12 +275,33 @@ export class FakeProviders implements MessagingProviders {
   /** Ligações simuladas: SDP com "falha" simula a Meta recusando a conexão. */
   callActions: (WhatsAppCallAction & { phoneNumberId: string })[] = [];
   calling = new Map<string, boolean>();
+  /** Permissão simulada por número do cliente (padrão: sem permissão, como na Meta). */
+  callPermissions = new Map<string, WhatsAppCallPermission['status']>();
+  callsStarted: { to: string; sdp: string; id: string }[] = [];
   async whatsAppCallAction(c: WhatsAppCreds, a: WhatsAppCallAction) {
     if (a.sdp?.includes('falha')) throw new ProviderError('Conexão da ligação recusada pelo provedor (simulado)', 400);
     this.callActions.push({ ...a, phoneNumberId: c.phoneNumberId });
   }
   async getWhatsAppCalling(c: WhatsAppCreds) {
-    return { enabled: this.calling.get(c.phoneNumberId) ?? false };
+    const on = this.calling.get(c.phoneNumberId) ?? false;
+    return { enabled: on, callback: on, displayNumber: '5511900000000' };
+  }
+  async startWhatsAppCall(_c: WhatsAppCreds, m: { to: string; sdp: string }) {
+    this.maybeFail(m.to);
+    if (m.sdp.includes('falha')) throw new ProviderError('Conexão da ligação recusada pelo provedor (simulado)', 400);
+    if ((this.callPermissions.get(m.to) ?? 'no_permission') === 'no_permission') throw new ProviderError('O cliente ainda não autorizou ligações da empresa. Peça permissão na conversa.', 403);
+    const id = `wacid.fake-${++this.n}`;
+    this.callsStarted.push({ ...m, id });
+    return { id };
+  }
+  async getWhatsAppCallPermission(_c: WhatsAppCreds, to: string) {
+    const status = this.callPermissions.get(to) ?? 'no_permission';
+    return { status, expiresAt: null, canRequest: true, canCall: status !== 'no_permission', nextRequestAt: null };
+  }
+  async sendWhatsAppCallMessage(_c: WhatsAppCreds, m: WhatsAppCallMessage) {
+    this.maybeFail(m.to);
+    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
+    return { id: `fake-wa-${++this.n}` };
   }
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
     this.calling.set(c.phoneNumberId, enabled);

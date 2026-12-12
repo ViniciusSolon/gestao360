@@ -22,9 +22,23 @@ export function canonicalWaPhone(waId: string): string {
   return normalizeBrPhone(d) ?? d;
 }
 
+/** Resposta do cliente ao pedido de permissão para a empresa ligar. */
+const isPermissionReply = (m: any) => m?.type === 'interactive' && m.interactive?.type === 'call_permission_reply' && m.interactive.call_permission_reply;
+
 /** Texto curto da mensagem recebida (legendas de mídia entram como texto). */
 function bodyOf(m: any): string | null {
   if (m.type === 'text') return String(m.text?.body ?? '').slice(0, 4096);
+  if (isPermissionReply(m)) {
+    const r = m.interactive.call_permission_reply;
+    if (r.response !== 'accept') return 'Não autorizou ligações';
+    if (r.is_permanent) return 'Autorizou ligações da empresa (sempre)';
+    const exp = unixDate(r.expiration_timestamp);
+    return `Autorizou ligações da empresa${exp ? ` até ${exp.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })}` : ' por 7 dias'}`;
+  }
+  if (m.type === 'interactive') {
+    const t = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title;
+    if (typeof t === 'string' && t) return t.slice(0, 4096);
+  }
   const caption = m[m.type]?.caption;
   if (typeof caption === 'string' && caption) return caption.slice(0, 4096);
   if (m.type === 'location' && m.location) return [m.location.name, m.location.address].filter(Boolean).join(' — ') || null;
@@ -115,22 +129,44 @@ async function ensureConversation(c: Client, tenantId: string, phone: string, na
 const unixDate = (s: unknown) => (s && /^\d{1,12}$/.test(String(s)) ? new Date(Number(s) * 1000) : null);
 
 /**
- * Ligação recebida (campo "calls"): "connect" grava a ligação tocando com a oferta de
- * conexão; "terminate" grava o fim. A ordem dos avisos pode vir trocada: o fim que chega
- * antes do início cria a ligação já encerrada, e o início que chega depois não a reabre.
+ * Ligações (campo "calls").
+ *  - Recebida: "connect" grava a ligação tocando com a oferta de conexão (SDP).
+ *  - Feita pela empresa: "connect" traz a RESPOSTA de conexão da Meta (sdp_answer), que o
+ *    navegador de quem ligou usa para conectar o áudio; os avisos de status dizem se o
+ *    cliente atendeu (ACCEPTED) ou recusou (REJECTED).
+ *  - "terminate" grava o fim (perdida/não atendida, encerrada com duração, recusada, falha).
+ * A ordem dos avisos pode vir trocada: o fim que chega antes do início cria a ligação já
+ * encerrada, e o início que chega depois não a reabre.
  */
 async function processCalls(c: Client, tenantId: string, v: any, names: Map<string, string>) {
   for (const call of Array.isArray(v.calls) ? v.calls : []) {
     if (typeof call?.id !== 'string' || call.id.length > 200) continue;
-    if (call.direction && call.direction !== 'USER_INITIATED') continue; // ligação feita pela empresa: fase seguinte
-    const phone = canonicalWaPhone(String(call.from ?? ''));
+    const outbound = call.direction === 'BUSINESS_INITIATED' || call.session?.sdp_type === 'answer';
+    const raw = String((outbound ? call.to : call.from) ?? '');
+    const phone = canonicalWaPhone(raw);
     if (!/^\d{10,15}$/.test(phone)) continue; // sem número (cliente com nome de usuário): não dá para ligar ao lead
     const at = unixDate(call.timestamp) ?? new Date();
+    const name = names.get(raw) || null;
 
-    if (call.event === 'connect') {
+    if (call.event === 'connect' && outbound) {
+      const sdp = call.session?.sdp_type === 'answer' && typeof call.session.sdp === 'string' ? call.session.sdp : null;
+      if (!sdp || sdp.length > 20000) continue;
+      const upd = await c.query(
+        `UPDATE wa_calls SET sdp_answer = $3, updated_at = now() WHERE tenant_id = $1 AND wa_call_id = $2 AND status = 'calling'`,
+        [tenantId, call.id, sdp],
+      );
+      if (upd.rowCount) continue;
+      // O aviso chegou antes de a API gravar a ligação: grava já com a resposta; a API completa quem ligou
+      const conv = await ensureConversation(c, tenantId, phone, name);
+      await c.query(
+        `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_answer, created_at)
+         VALUES ($1, $2, $3, 'out', 'calling', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
+        [tenantId, conv.id, call.id, sdp, at],
+      );
+    } else if (call.event === 'connect') {
       const sdp = call.session?.sdp_type === 'offer' && typeof call.session.sdp === 'string' ? call.session.sdp : null;
       if (!sdp || sdp.length > 20000) continue;
-      const conv = await ensureConversation(c, tenantId, phone, names.get(String(call.from)) || null);
+      const conv = await ensureConversation(c, tenantId, phone, name);
       const ins = await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_offer, created_at)
          VALUES ($1, $2, $3, 'in', 'ringing', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING RETURNING id`,
@@ -156,14 +192,14 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
                           WHEN status = 'rejected' THEN 'rejected'
                           ELSE 'missed' END,
             started_at = coalesce($5, started_at), ended_at = $6, duration_seconds = $4,
-            error = coalesce($7, error), sdp_offer = NULL, updated_at = now()
+            error = coalesce($7, error), sdp_offer = NULL, sdp_answer = NULL, updated_at = now()
           WHERE tenant_id = $1 AND wa_call_id = $2
-            AND (status IN ('ringing','answering','active','rejected') OR (status = 'ended' AND duration_seconds IS NULL))
-          RETURNING conversation_id, status`,
+            AND (status IN ('ringing','calling','answering','active','rejected') OR (status = 'ended' AND duration_seconds IS NULL))
+          RETURNING conversation_id, status, direction`,
         [tenantId, call.id, failed, duration, start, end, err],
       );
       if (upd.rowCount) {
-        if (upd.rows[0].status === 'missed') {
+        if (upd.rows[0].status === 'missed' && upd.rows[0].direction === 'in') {
           await c.query(`UPDATE wa_conversations SET last_message_preview = '📞 Ligação perdida', unread_count = unread_count + 1 WHERE id = $1`, [upd.rows[0].conversation_id]);
         }
         continue;
@@ -171,11 +207,30 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
       // Fim chegou antes do início (ou ligação desconhecida): registra já encerrada
       const exists = (await c.query('SELECT 1 FROM wa_calls WHERE tenant_id = $1 AND wa_call_id = $2', [tenantId, call.id])).rowCount;
       if (exists) continue;
-      const conv = await ensureConversation(c, tenantId, phone, names.get(String(call.from)) || null);
+      const conv = await ensureConversation(c, tenantId, phone, name);
       await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, started_at, ended_at, duration_seconds, error, created_at)
-         VALUES ($1, $2, $3, 'in', $4, $5, $6, $7, $8, $9) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
-        [tenantId, conv.id, call.id, failed ? 'failed' : duration !== null ? 'ended' : 'missed', start, end, duration, err, start ?? at],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
+        [tenantId, conv.id, call.id, outbound ? 'out' : 'in', failed ? 'failed' : duration !== null ? 'ended' : 'missed', start, end, duration, err, start ?? at],
+      );
+    }
+  }
+
+  // Ligação feita pela empresa: o cliente atendeu ou recusou
+  for (const st of Array.isArray(v.statuses) ? v.statuses : []) {
+    if (st?.type !== 'call' || typeof st.id !== 'string') continue;
+    const s = String(st.status ?? '').toUpperCase();
+    if (s === 'ACCEPTED') {
+      await c.query(
+        `UPDATE wa_calls SET status = 'active', started_at = coalesce(started_at, $3), updated_at = now()
+          WHERE tenant_id = $1 AND wa_call_id = $2 AND status = 'calling'`,
+        [tenantId, st.id, unixDate(st.timestamp) ?? new Date()],
+      );
+    } else if (s === 'REJECTED') {
+      await c.query(
+        `UPDATE wa_calls SET status = 'rejected', ended_at = coalesce(ended_at, now()), sdp_answer = NULL, updated_at = now()
+          WHERE tenant_id = $1 AND wa_call_id = $2 AND status = 'calling'`,
+        [tenantId, st.id],
       );
     }
   }
@@ -204,7 +259,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
         for (const m of Array.isArray(v.messages) ? v.messages : []) {
           const phone = canonicalWaPhone(String(m.from ?? ''));
           if (!/^\d{10,15}$/.test(phone) || typeof m.id !== 'string') continue;
-          const type = KNOWN.has(m.type) ? m.type : 'other';
+          const type = isPermissionReply(m) ? 'call_permission' : KNOWN.has(m.type) ? m.type : 'other';
           const body = bodyOf(m);
           const at = m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date();
           const name = names.get(String(m.from)) || null;

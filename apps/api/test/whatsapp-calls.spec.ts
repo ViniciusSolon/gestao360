@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { addMember, call, createLead, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
 import { drainJobs } from '../src/jobs/runner.js';
+import { parseCallPermission } from '../src/messaging/providers.js';
 
 const APP_SECRET = 'meta-app-secret-' + 'c'.repeat(24);
 const VERIFY = 'verifica-' + 'v'.repeat(20);
@@ -16,6 +17,8 @@ beforeEach(async () => {
   t.messaging.sent.length = 0;
   t.messaging.callActions.length = 0;
   t.messaging.calling.clear();
+  t.messaging.callPermissions.clear();
+  t.messaging.callsStarted.length = 0;
 });
 
 let pnSeq = 0;
@@ -253,10 +256,10 @@ describe('Ligações recebidas pelo WhatsApp', () => {
     const s = await signup(t.app);
     const seller = await addMember(t.app, s, 'seller');
     const pn = await connect(s);
-    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: false });
+    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: false, callback: false, displayNumber: '5511900000000' });
     expect((await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true })).statusCode).toBe(200);
     expect(t.messaging.calling.get(pn)).toBe(true);
-    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: true });
+    expect((await call(t.app, s, 'GET', '/api/whatsapp/calling')).json()).toEqual({ enabled: true, callback: true, displayNumber: '5511900000000' });
     expect((await call(t.app, seller, 'PUT', '/api/whatsapp/calling', { enabled: false })).statusCode).toBe(403);
     expect(t.messaging.calling.get(pn)).toBe(true);
   });
@@ -266,5 +269,197 @@ describe('Ligações recebidas pelo WhatsApp', () => {
     const r = await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true });
     expect(r.statusCode).toBe(422);
     expect(r.json().error).toBe('channel_not_configured');
+  });
+});
+
+const textIn = (pn: string, from: string, text: string) => ({
+  object: 'whatsapp_business_account',
+  entry: [{ id: 'WABA', changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: pn }, contacts: [{ wa_id: from, profile: { name: 'Cliente Saída' } }],
+    messages: [{ from, id: `wamid.OUT${++callSeq}`, timestamp: String(now()), type: 'text', text: { body: text } }] } }] }],
+});
+const outConnect = (pn: string, to: string, id: string) => ({
+  object: 'whatsapp_business_account',
+  entry: [{ id: 'WABA', changes: [{ field: 'calls', value: {
+    metadata: { phone_number_id: pn }, contacts: [{ wa_id: to, profile: { name: 'Cliente Saída' } }],
+    calls: [{ id, from: '5511900000000', to, event: 'connect', direction: 'BUSINESS_INITIATED', timestamp: String(now()), session: { sdp_type: 'answer', sdp: ANSWER } }] } }] }],
+});
+const callStatus = (pn: string, id: string, status: string) => ({
+  object: 'whatsapp_business_account',
+  entry: [{ id: 'WABA', changes: [{ field: 'calls', value: { metadata: { phone_number_id: pn }, statuses: [{ id, type: 'call', status, timestamp: String(now()), recipient_id: '5511' }] } }] }],
+});
+const outTerminate = (pn: string, to: string, id: string, extra: Record<string, unknown> = {}) => ({
+  object: 'whatsapp_business_account',
+  entry: [{ id: 'WABA', changes: [{ field: 'calls', value: {
+    metadata: { phone_number_id: pn },
+    calls: [{ id, from: '5511900000000', to, event: 'terminate', direction: 'BUSINESS_INITIATED', status: 'COMPLETED', timestamp: String(now()), ...extra }] } }] }],
+});
+
+/** Empresa com WhatsApp e uma conversa com o cliente (que mandou mensagem há pouco). */
+async function withConversation(phone = '5511988880001') {
+  const s = await signup(t.app);
+  const pn = await connect(s);
+  await deliver(textIn(pn, phone, 'Olá'));
+  const conv = (await t.db.platform.query('SELECT id FROM wa_conversations WHERE tenant_id = $1', [s.tenantId])).rows[0];
+  return { s, pn, convId: conv.id as string, phone };
+}
+
+describe('Ligações feitas pela empresa', () => {
+  it('sem permissão do cliente a Meta recusa: 422 com orientação e nada é gravado', async () => {
+    const { s, convId } = await withConversation();
+    const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER });
+    expect(r.statusCode).toBe(422);
+    expect(r.json().error).toBe('no_call_permission');
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM wa_calls')).rows[0].n).toBe(0);
+  });
+
+  it('com permissão: liga com a oferta do navegador, recebe a resposta da Meta, cliente atende, duração no fim', async () => {
+    const { s, pn, convId, phone } = await withConversation();
+    t.messaging.callPermissions.set(phone, 'temporary');
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/conversations/${convId}/call-permission`)).json()).toMatchObject({ status: 'temporary', canCall: true });
+    const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER });
+    expect(r.statusCode, r.body).toBe(201);
+    const id = r.json().id;
+    const started = t.messaging.callsStarted[0];
+    expect(started).toMatchObject({ to: phone, sdp: OFFER });
+    let k = (await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json();
+    expect(k).toMatchObject({ direction: 'out', status: 'calling', answered_by: s.userId, sdp_answer: null });
+
+    await deliver(outConnect(pn, phone, started.id));
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json().sdp_answer).toBe(ANSWER);
+    await deliver(callStatus(pn, started.id, 'RINGING'));
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json().status).toBe('calling');
+    await deliver(callStatus(pn, started.id, 'ACCEPTED'));
+    k = (await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json();
+    expect(k.status).toBe('active');
+    expect(k.started_at).toBeTruthy();
+    await deliver(outTerminate(pn, phone, started.id, { duration: 61 }));
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json()).toMatchObject({ status: 'ended', duration_seconds: 61, sdp_answer: null });
+    // ligação feita não aparece como "tocando" para ninguém
+    expect(await ringing(s)).toHaveLength(0);
+  });
+
+  it('cliente recusa ou não atende: recusada / não atendida, sem somar não lidas', async () => {
+    const { s, pn, convId, phone } = await withConversation();
+    t.messaging.callPermissions.set(phone, 'permanent');
+    await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/read`);
+    const a = (await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER })).json().id;
+    await deliver(callStatus(pn, t.messaging.callsStarted[0].id, 'REJECTED'));
+    await deliver(outTerminate(pn, phone, t.messaging.callsStarted[0].id));
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${a}`)).json().status).toBe('rejected');
+
+    const b = (await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER })).json().id;
+    await deliver(outTerminate(pn, phone, t.messaging.callsStarted[1].id));
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${b}`)).json().status).toBe('missed');
+    const conv = (await t.db.platform.query('SELECT unread_count FROM wa_conversations WHERE id = $1', [convId])).rows[0];
+    expect(conv.unread_count).toBe(0);
+  });
+
+  it('aviso da Meta chega antes de a API gravar: uma linha só, com quem ligou', async () => {
+    const { s, pn, convId, phone } = await withConversation();
+    t.messaging.callPermissions.set(phone, 'permanent');
+    // simula a corrida: a Meta responde o "connect" antes da gravação da API
+    const realStart = t.messaging.startWhatsAppCall.bind(t.messaging);
+    t.messaging.startWhatsAppCall = async (c, m) => {
+      const r = await realStart(c, m);
+      await deliver(outConnect(pn, phone, r.id));
+      return r;
+    };
+    try {
+      const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER });
+      expect(r.statusCode, r.body).toBe(201);
+      const rows = (await t.db.platform.query('SELECT id, answered_by, sdp_answer, status FROM wa_calls')).rows;
+      expect(rows).toEqual([{ id: r.json().id, answered_by: s.userId, sdp_answer: ANSWER, status: 'calling' }]);
+    } finally {
+      t.messaging.startWhatsAppCall = realStart;
+    }
+  });
+
+  it('quem ligou pode desligar enquanto chama; outra pessoa não', async () => {
+    const { s, convId, phone } = await withConversation();
+    const mgr = await addMember(t.app, s, 'manager');
+    t.messaging.callPermissions.set(phone, 'permanent');
+    const id = (await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER })).json().id;
+    expect((await call(t.app, mgr, 'POST', `/api/whatsapp/calls/${id}/hangup`)).statusCode).toBe(409);
+    expect((await call(t.app, s, 'POST', `/api/whatsapp/calls/${id}/hangup`)).statusCode).toBe(200);
+    expect(t.messaging.callActions.at(-1)).toMatchObject({ action: 'terminate', callId: t.messaging.callsStarted[0].id });
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calls/${id}`)).json().status).toBe('ended');
+  });
+
+  it('vendedor não liga para cliente de conversa de outro vendedor', async () => {
+    const s = await signup(t.app);
+    const sellerA = await addMember(t.app, s, 'seller');
+    const sellerB = await addMember(t.app, s, 'seller');
+    const pn = await connect(s);
+    await createLead(t.app, s, { name: 'Cliente do A', phone: '11977770002', ownerId: sellerA.userId });
+    await deliver(textIn(pn, '5511977770002', 'oi'));
+    const convId = (await t.db.platform.query('SELECT id FROM wa_conversations WHERE tenant_id = $1', [s.tenantId])).rows[0].id;
+    t.messaging.callPermissions.set('5511977770002', 'permanent');
+    expect((await call(t.app, sellerB, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER })).statusCode).toBe(404);
+    expect((await call(t.app, sellerB, 'GET', `/api/whatsapp/conversations/${convId}/call-permission`)).statusCode).toBe(404);
+    expect(t.messaging.callsStarted).toHaveLength(0);
+    expect((await call(t.app, sellerA, 'POST', `/api/whatsapp/conversations/${convId}/call`, { sdp: OFFER })).statusCode).toBe(201);
+  });
+
+  it('pedido de permissão: vai como mensagem interativa e a resposta do cliente aparece na conversa', async () => {
+    const { s, pn, convId, phone } = await withConversation();
+    const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call-permission-request`, {});
+    expect(r.statusCode, r.body).toBe(201);
+    expect(t.messaging.sent.at(-1)?.payload).toMatchObject({ kind: 'call_permission', to: phone });
+    // cliente responde "permitir sempre"
+    await deliver({
+      object: 'whatsapp_business_account',
+      entry: [{ id: 'WABA', changes: [{ field: 'messages', value: { metadata: { phone_number_id: pn }, contacts: [{ wa_id: phone, profile: { name: 'Cliente Saída' } }],
+        messages: [{ from: phone, id: 'wamid.PERM1', timestamp: String(now()), type: 'interactive',
+          interactive: { type: 'call_permission_reply', call_permission_reply: { response: 'accept', is_permanent: true, response_source: 'user_action' } } }] } }] }],
+    });
+    const detail = (await call(t.app, s, 'GET', `/api/whatsapp/conversations/${convId}`)).json();
+    expect(detail.messages.slice(-2).map((m: any) => [m.direction, m.type, m.body])).toEqual([
+      ['out', 'call_permission', 'Podemos te ligar pelo WhatsApp para continuar o seu atendimento?'],
+      ['in', 'call_permission', 'Autorizou ligações da empresa (sempre)'],
+    ]);
+  });
+
+  it('pedido de permissão e botão de ligar só com a conversa aberta (24 h)', async () => {
+    const { s, convId } = await withConversation();
+    await t.db.platform.query(`UPDATE wa_conversations SET last_inbound_at = now() - interval '25 hours' WHERE id = $1`, [convId]);
+    for (const path of ['call-permission-request', 'call-button']) {
+      const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/${path}`, {});
+      expect(r.statusCode).toBe(422);
+      expect(r.json().error).toBe('window_closed');
+    }
+  });
+
+  it('botão "Ligar no WhatsApp" vai com o texto e fica no histórico', async () => {
+    const { s, convId, phone } = await withConversation();
+    const r = await call(t.app, s, 'POST', `/api/whatsapp/conversations/${convId}/call-button`, { text: 'Me liga quando puder' });
+    expect(r.statusCode, r.body).toBe(201);
+    expect(t.messaging.sent.at(-1)?.payload).toMatchObject({ kind: 'call_button', to: phone, text: 'Me liga quando puder', buttonText: 'Ligar no WhatsApp' });
+    const detail = (await call(t.app, s, 'GET', `/api/whatsapp/conversations/${convId}`)).json();
+    expect(detail.messages.at(-1)).toMatchObject({ direction: 'out', type: 'call_button', body: 'Me liga quando puder', status: 'sent' });
+  });
+});
+
+describe('Permissão de ligação (resposta da Meta)', () => {
+  it('lê o formato da Meta: temporária com pedidos esgotados e limite de ligações', () => {
+    const p = parseCallPermission({
+      messaging_product: 'whatsapp',
+      permission: { status: 'temporary', expiration_time: 1745343479 },
+      actions: [
+        { action_name: 'send_call_permission_request', can_perform_action: false,
+          limits: [{ time_period: 'PT24H', max_allowed: 1, current_usage: 1, limit_expiration_time: 1745400000 }, { time_period: 'P7D', max_allowed: 2, current_usage: 1 }] },
+        { action_name: 'start_call', can_perform_action: false, limits: [{ time_period: 'PT24H', max_allowed: 5, current_usage: 5, limit_expiration_time: 1745622600 }] },
+      ],
+    });
+    expect(p).toEqual({
+      status: 'temporary', expiresAt: new Date(1745343479000).toISOString(),
+      canRequest: false, canCall: false, nextRequestAt: new Date(1745400000000).toISOString(),
+    });
+  });
+
+  it('sem permissão nunca pode ligar, mesmo que a ação venha liberada', () => {
+    expect(parseCallPermission({ permission: { status: 'no_permission' }, actions: [{ action_name: 'start_call', can_perform_action: true }] }))
+      .toMatchObject({ status: 'no_permission', canCall: false, canRequest: true });
+    expect(parseCallPermission({})).toMatchObject({ status: 'no_permission', canCall: false });
   });
 });

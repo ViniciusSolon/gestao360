@@ -26,6 +26,7 @@ const templateBody = z.object({
 /** Resposta de conexão (SDP) do navegador. */
 const sdpBody = z.object({ sdp: z.string().min(10).max(20000).refine((s) => s.startsWith('v=0'), 'SDP inválido') });
 const callingBody = z.object({ enabled: z.boolean() });
+const callTextBody = z.object({ text: z.string().trim().min(1).max(1024).optional() });
 const patchBody = z
   .object({ assignedTo: z.string().uuid().optional(), status: z.enum(['open', 'closed']).optional() })
   .refine((b) => b.assignedTo !== undefined || b.status !== undefined, 'Nada para alterar');
@@ -133,11 +134,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
    * Grava a mensagem como "enviando", fala com a Meta FORA da transação e depois
    * grava o resultado (enviada com o id da Meta, ou falha com o motivo).
    */
-  async function send(a: TenantAuth, id: string, kind: 'text' | 'template', build: (conv: any) => { body: string | null; template: string | null }, call: (creds: WhatsAppCreds, to: string, language: string) => Promise<{ id: string }>) {
+  async function send(a: TenantAuth, id: string, kind: 'text' | 'template' | 'call_permission' | 'call_button', build: (conv: any) => { body: string | null; template: string | null }, call: (creds: WhatsAppCreds, to: string, language: string) => Promise<{ id: string }>) {
     const key = requireChannelKey(deps);
     const prep = await db.withAuth(a, async (c) => {
       const conv = await loadConversation(c, id, true);
-      if (kind === 'text' && !windowOpen(conv.last_inbound_at)) {
+      if (kind !== 'template' && !windowOpen(conv.last_inbound_at)) {
         throw unprocessable('Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um modelo aprovado.', 'window_closed');
       }
       const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', key);
@@ -198,7 +199,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       (await c.query(
         `SELECT k.id, k.conversation_id, k.created_at, k.sdp_offer, w.phone, coalesce(l.name, w.contact_name) AS contact_name
            FROM wa_calls k JOIN wa_conversations w ON w.id = k.conversation_id LEFT JOIN leads l ON l.id = w.lead_id
-          WHERE k.status = 'ringing' AND k.created_at > now() - interval '60 seconds'
+          WHERE k.status = 'ringing' AND k.direction = 'in' AND k.created_at > now() - interval '60 seconds'
           ORDER BY k.created_at LIMIT 5`,
       )).rows,
     );
@@ -209,7 +210,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      const k = (await c.query('SELECT id, status, answered_by, started_at, ended_at, duration_seconds FROM wa_calls WHERE id = $1', [id])).rows[0];
+      const k = (await c.query('SELECT id, direction, status, answered_by, started_at, ended_at, duration_seconds, error, sdp_answer FROM wa_calls WHERE id = $1', [id])).rows[0];
       if (!k) throw notFound('Ligação não encontrada');
       return k;
     });
@@ -313,8 +314,8 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const prep = await db.withAuth(a, async (c) => {
       const k = (await c.query(
-        `UPDATE wa_calls SET status = 'ended', ended_at = now(), sdp_offer = NULL, updated_at = now()
-          WHERE id = $1 AND status IN ('answering','active') AND answered_by = $2 RETURNING wa_call_id`,
+        `UPDATE wa_calls SET status = 'ended', ended_at = now(), sdp_offer = NULL, sdp_answer = NULL, updated_at = now()
+          WHERE id = $1 AND status IN ('calling','answering','active') AND answered_by = $2 RETURNING wa_call_id`,
         [id, a.userId],
       )).rows[0];
       if (!k) throw conflict('Esta ligação não está com você', 'call_not_yours');
@@ -327,6 +328,83 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       return reply.status(502).send({ error: 'provider_error', message: error });
     }
     return { ok: true };
+  });
+
+  // ---------------------------------------------------------------------------
+  // Ligações feitas pela empresa. A Meta só deixa ligar para quem autorizou; ela mesma
+  // confere e recusa sem permissão. Aqui: ver a permissão, pedir, mandar botão de
+  // ligar e ligar.
+  // ---------------------------------------------------------------------------
+
+  /** Permissão do cliente desta conversa para a empresa ligar (consulta na Meta). */
+  app.get('/whatsapp/conversations/:id/call-permission', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const prep = await db.withAuth(a, async (c) => ({ phone: (await loadConversation(c, id)).phone as string, creds: await creds(c, a) }));
+    try {
+      return await deps.messaging.getWhatsAppCallPermission(prep.creds, prep.phone);
+    } catch (e) {
+      return reply.status(502).send({ error: 'provider_error', message: e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp' });
+    }
+  });
+
+  /** Pede ao cliente permissão para ligar (mensagem com botões Permitir/Não permitir). Só com a conversa aberta (24 h). */
+  app.post('/whatsapp/conversations/:id/call-permission-request', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { text } = callTextBody.parse(req.body ?? {});
+    const body = text ?? 'Podemos te ligar pelo WhatsApp para continuar o seu atendimento?';
+    const r = await send(a, id, 'call_permission', () => ({ body, template: null }), (cr, to) =>
+      deps.messaging.sendWhatsAppCallMessage(cr, { to, kind: 'call_permission', text: body }),
+    );
+    return reply.status(r.status === 'sent' ? 201 : 502).send(r);
+  });
+
+  /** Manda o botão "Ligar no WhatsApp": o cliente liga para a empresa (sem permissão e sem custo para ele). */
+  app.post('/whatsapp/conversations/:id/call-button', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { text } = callTextBody.parse(req.body ?? {});
+    const body = text ?? 'Se preferir, é só tocar no botão abaixo para falar com a gente por ligação no WhatsApp.';
+    const r = await send(a, id, 'call_button', () => ({ body, template: null }), (cr, to) =>
+      deps.messaging.sendWhatsAppCallMessage(cr, { to, kind: 'call_button', text: body, buttonText: 'Ligar no WhatsApp' }),
+    );
+    return reply.status(r.status === 'sent' ? 201 : 502).send(r);
+  });
+
+  /**
+   * Ligar para o cliente: o navegador manda a oferta de conexão (SDP); a Meta chama o
+   * cliente e devolve a resposta de conexão pelo webhook (GET /whatsapp/calls/:id).
+   */
+  app.post('/whatsapp/conversations/:id/call', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { sdp } = sdpBody.parse(req.body);
+    const prep = await db.withAuth(a, async (c) => ({ phone: (await loadConversation(c, id)).phone as string, creds: await creds(c, a) }));
+    let waCallId: string;
+    try {
+      waCallId = (await deps.messaging.startWhatsAppCall(prep.creds, { to: prep.phone, sdp })).id.slice(0, 200);
+    } catch (e) {
+      const pe = e instanceof ProviderError ? e : null;
+      if (pe?.status === 403) return reply.status(422).send({ error: 'no_call_permission', message: pe.message });
+      return reply.status(502).send({ error: 'provider_error', message: pe?.message ?? 'Falha ao falar com o WhatsApp' });
+    }
+    // O aviso da Meta pode ter chegado antes e criado a linha: só completa quem ligou
+    const row = await db.withAuth(a, async (c) => {
+      const k = (await c.query(
+        `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, answered_by)
+         VALUES ($1, $2, $3, 'out', 'calling', $4)
+         ON CONFLICT (tenant_id, wa_call_id) DO UPDATE SET answered_by = EXCLUDED.answered_by
+         RETURNING id`,
+        [a.tenantId, id, waCallId, a.userId],
+      )).rows[0];
+      await c.query(
+        `UPDATE wa_conversations SET last_outbound_at = now(), last_message_at = now(), last_message_preview = '📞 Ligação feita' WHERE id = $1`,
+        [id],
+      );
+      return k;
+    });
+    return reply.status(201).send({ id: row.id });
   });
 
   /** Ligações ligadas ou não no número (configuração na Meta). Gerente ou acima. */

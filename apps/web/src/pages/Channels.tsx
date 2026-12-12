@@ -170,26 +170,44 @@ function WaReceive() {
 
 /** Ligações pelo WhatsApp: liga/desliga no número da empresa (configuração na Meta). */
 function WaCalling() {
-  const { data, error, reload } = useApi<{ enabled: boolean }>('/whatsapp/calling');
+  const { data, error, reload } = useApi<{ enabled: boolean; callback: boolean; displayNumber: string | null }>('/whatsapp/calling');
+  const [copied, setCopied] = useState(false);
   const toggle = useSubmit(async (enabled: boolean) => {
     await api('/whatsapp/calling', { method: 'PUT', body: { enabled } });
     await reload();
   });
+  const link = data?.displayNumber ? `https://wa.me/call/${data.displayNumber.replace(/\D/g, '')}` : null;
+  const copy = async () => {
+    if (!link) return;
+    try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* sem permissão: o link fica visível para copiar à mão */ }
+  };
   return (
     <div className="cp-receive">
-      <h3>Receber ligações pelo WhatsApp</h3>
+      <h3>Ligações pelo WhatsApp</h3>
       <p className="muted">
         Com as ligações ligadas, o cliente vê o botão de ligar na conversa com a empresa e a ligação toca aqui no sistema,
         para quem cuida da conversa. A Meta só libera ligações em números com limite de mensagens de pelo menos 2.000 clientes por dia (o número de teste não precisa).
         O cliente pode levar algum tempo para ver o botão depois da mudança.
       </p>
+      <p className="muted">
+        Para a empresa ligar para o cliente, ele precisa autorizar antes: na conversa, use “Pedir permissão para ligar”.
+        Com o retorno automático ligado, quem ligou para a empresa e não foi atendido já autoriza o retorno da ligação.
+      </p>
       {error && <p className="error">{error.message}</p>}
       {data && (
-        <div className="row" style={{ gap: '.6rem', alignItems: 'center' }}>
+        <div className="row wrap" style={{ gap: '.6rem', alignItems: 'center' }}>
           <span className={`badge ${data.enabled ? 'active' : ''}`}>{data.enabled ? 'Ligações ligadas' : 'Ligações desligadas'}</span>
+          {data.enabled && <span className={`badge ${data.callback ? 'active' : ''}`}>{data.callback ? 'Retorno automático ligado' : 'Retorno automático desligado'}</span>}
           <button type="button" className="secondary sm" disabled={toggle.busy} onClick={() => toggle.run(!data.enabled)}>
             {toggle.busy ? 'Salvando…' : data.enabled ? 'Desligar ligações' : 'Ligar ligações'}
           </button>
+        </div>
+      )}
+      {data?.enabled && link && (
+        <div className="row wrap" style={{ gap: '.5rem', alignItems: 'center', marginTop: '.6rem' }}>
+          <span className="muted" style={{ fontSize: '.85rem' }}>Link para o cliente ligar (site, e-mail, assinatura):</span>
+          <code style={{ wordBreak: 'break-all' }}>{link}</code>
+          <button type="button" className="secondary sm" onClick={copy}>{copied ? 'Copiado' : 'Copiar link'}</button>
         </div>
       )}
       {toggle.error && <p className="error">{toggle.error}</p>}

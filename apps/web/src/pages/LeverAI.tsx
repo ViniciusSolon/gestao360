@@ -3,11 +3,71 @@ import { api, can, useApi } from '../lib/api';
 import { useSession } from '../lib/session';
 
 /**
- * LeverAI: chat com o assistente que consulta os dados da empresa (só leitura, com as
- * permissões de quem pergunta). A conversa fica só neste navegador (sessionStorage).
+ * LeverAI: chat com o assistente que consulta os dados da empresa, com as permissões de quem
+ * pergunta. Dois modos: Pergunta (só consulta) e Agente (também PROPÕE ações; cada proposta
+ * vira um cartão e só executa quando a pessoa clica em Confirmar). A conversa fica só neste
+ * navegador (sessionStorage).
  */
 interface Attachment { id: string; title: string; columns: { key: string; label: string }[]; rows: Record<string, string | number | null>[]; truncated: boolean }
-interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; attachments?: Attachment[] }
+type ActionStatus = 'pending' | 'done' | 'cancelled' | 'expired';
+interface ActionCard {
+  id: string; kind: string; title: string; columns: { key: string; label: string }[]; rows: Record<string, string | number | null>[];
+  expiresAt: string; status: ActionStatus; result?: { ok: number; falhas: { item: string; motivo: string }[] }; error?: string;
+}
+interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; attachments?: Attachment[]; actions?: ActionCard[] }
+type Mode = 'pergunta' | 'agente';
+const STATUS_PT: Record<ActionStatus, string> = { pending: 'aguardando confirmação', done: 'confirmada e executada', cancelled: 'cancelada', expired: 'vencida, não executada' };
+
+/** Proposta do modo Agente: nada acontece até a pessoa clicar em Confirmar (chamada direta, sem a IA). */
+function ActionCardView({ c, onChange }: { c: ActionCard; onChange: (c: ActionCard) => void }) {
+  const [busy, setBusy] = useState<'' | 'confirm' | 'cancel'>('');
+  const expired = c.status === 'pending' && new Date(c.expiresAt).getTime() < Date.now();
+  async function act(kind: 'confirm' | 'cancel') {
+    setBusy(kind);
+    try {
+      const r = await api<{ status: 'done' | 'cancelled'; result?: ActionCard['result'] }>(`/leverai/actions/${c.id}/${kind}`, { method: 'POST' });
+      onChange({ ...c, status: r.status, result: r.result, error: undefined });
+    } catch (e) {
+      const err = e as Error & { code?: string };
+      const status: ActionStatus = /venceu/.test(err.message) ? 'expired' : /cancelada/.test(err.message) ? 'cancelled' : c.status;
+      onChange({ ...c, status, error: err.message });
+    } finally {
+      setBusy('');
+    }
+  }
+  const pending = c.status === 'pending' && !expired;
+  return (
+    <div className={`ai-action ${c.status}`} role="group" aria-label={`Proposta: ${c.title}`}>
+      <div className="ai-table-head">
+        <div><span className="ai-action-tag">Proposta</span> <b>{c.title}</b></div>
+        <small className={`ai-action-status ${expired ? 'expired' : c.status}`}>{expired ? STATUS_PT.expired : STATUS_PT[c.status]}</small>
+      </div>
+      {c.rows.length > 0 && (
+        <div className="table-scroll">
+          <table>
+            <thead><tr>{c.columns.map((col) => <th key={col.key}>{col.label}</th>)}</tr></thead>
+            <tbody>{c.rows.slice(0, 50).map((r, i) => <tr key={i}>{c.columns.map((col) => <td key={col.key}>{r[col.key] ?? '—'}</td>)}</tr>)}</tbody>
+          </table>
+          {c.rows.length > 50 && <small className="muted">Mostrando 50 de {c.rows.length}. A ação vale para todos os {c.rows.length}.</small>}
+        </div>
+      )}
+      {c.result && (
+        <p className="ai-action-result" role="status">
+          ✓ {c.result.ok} feito(s){c.result.falhas.length ? `; ${c.result.falhas.length} não deu(ram) certo:` : '.'}
+        </p>
+      )}
+      {!!c.result?.falhas.length && <ul className="ai-action-fails">{c.result.falhas.slice(0, 20).map((f, i) => <li key={i}><b>{f.item}</b>: {f.motivo}</li>)}</ul>}
+      {c.error && <p className="ai-action-error" role="alert">{c.error}</p>}
+      {pending && (
+        <div className="row" style={{ gap: '.4rem', marginTop: '.5rem', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => act('confirm')} disabled={!!busy}>{busy === 'confirm' ? 'Executando…' : 'Confirmar'}</button>
+          <button type="button" className="secondary" onClick={() => act('cancel')} disabled={!!busy}>Cancelar</button>
+          <small className="muted" style={{ alignSelf: 'center' }}>Nada foi feito ainda. Para mudar algo, peça ao LeverAI uma nova proposta.</small>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** Célula de CSV segura: aspas e proteção contra fórmula no Excel (=, @, +/- seguidos de texto). */
 function csvCell(v: unknown) {
@@ -100,6 +160,11 @@ export function LeverAI() {
   const [msgs, setMsgs] = useState<Msg[]>(() => {
     try { return JSON.parse(sessionStorage.getItem(key) ?? '[]'); } catch { return []; }
   });
+  const modeKey = `leverai-mode:${me.user.id}`;
+  const [mode, setModeState] = useState<Mode>(() => {
+    try { return sessionStorage.getItem(modeKey) === 'agente' ? 'agente' : 'pergunta'; } catch { return 'pergunta'; }
+  });
+  const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(modeKey, m); } catch { /* só na tela */ } input.current?.focus(); };
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -111,7 +176,10 @@ export function LeverAI() {
   }, [msgs, key, busy]);
 
   const isMgr = can(me.user.role, 'manager');
-  const suggestions = isMgr
+  const agentSuggestions = isMgr
+    ? ['Mova para Negociação os leads em Proposta enviada parados há mais de 15 dias', 'Crie uma ligação amanhã às 10h para cada lead parado há 30 dias', 'Marque como feitas as tarefas atrasadas de hoje', 'Passe o lead mais antigo em Novo lead para o vendedor com menos leads']
+    : ['Mova para Negociação meus leads em Proposta enviada parados há 15 dias', 'Crie uma ligação amanhã às 10h para cada lead meu parado há 30 dias', 'Marque como feitas minhas tarefas atrasadas', 'Atualize a previsão de fechamento do meu maior lead para o fim do mês'];
+  const suggestions = mode === 'agente' ? agentSuggestions : isMgr
     ? ['Como está o faturamento deste mês comparado ao mês passado?', 'Quais produtos mais venderam nos últimos 90 dias e qual a margem?', 'Quais vendedores estão abaixo do ritmo este mês?', 'Quais leads em aberto estão parados há mais de 15 dias?']
     : ['Quais dos meus leads estão parados há mais de 7 dias?', 'Como estão minhas vendas este mês?', 'Quais clientes meus passaram do prazo de recompra?', 'O que tenho na agenda esta semana?'];
 
@@ -124,11 +192,17 @@ export function LeverAI() {
     setBusy(true);
     try {
       // Só as últimas trocas (o servidor aceita até 30 mensagens), começando por uma pergunta
-      let hist = next.slice(-MAX_TURNS).map(({ role, content }) => ({ role, content: content.slice(0, 8000) }));
+      // Das propostas, só o título e a situação voltam como texto (para a IA saber o que já foi feito)
+      let hist = next.slice(-MAX_TURNS).map(({ role, content, actions }) => ({
+        role, content: (content + (actions ?? []).map((x) => `\n[Proposta: ${x.title} — ${STATUS_PT[x.status]}]`).join('')).slice(0, 8000),
+      }));
       while (hist.length && hist[0].role !== 'user') hist = hist.slice(1);
       // Só o texto volta para a IA; as tabelas com dados sensíveis ficam só nesta tela
-      const r = await api<{ reply: string; attachments?: Attachment[] }>('/leverai/chat', { method: 'POST', body: { messages: hist } });
-      setMsgs([...next, { role: 'assistant', content: r.reply, ...(r.attachments?.length ? { attachments: r.attachments } : {}) }]);
+      const r = await api<{ reply: string; attachments?: Attachment[]; actions?: ActionCard[] }>('/leverai/chat', { method: 'POST', body: { mode, messages: hist } });
+      setMsgs([...next, {
+        role: 'assistant', content: r.reply,
+        ...(r.attachments?.length ? { attachments: r.attachments } : {}), ...(r.actions?.length ? { actions: r.actions } : {}),
+      }]);
     } catch (e) {
       setMsgs([...next, { role: 'assistant', content: (e as Error).message || 'Não foi possível responder agora.', error: true }]);
     } finally {
@@ -138,16 +212,29 @@ export function LeverAI() {
   }
 
   const off = status.data && !status.data.enabled;
+  const updateAction = (mi: number, card: ActionCard) =>
+    setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, actions: m.actions?.map((x) => (x.id === card.id ? card : x)) } : m)));
   return (
     <div className="leverai">
       <div className="row between" style={{ flexWrap: 'wrap', gap: '.5rem' }}>
         <div>
           <h1 style={{ marginBottom: '.15rem' }}>LeverAI</h1>
           <small className="muted">
-            Pergunte sobre vendas, leads, clientes, produtos e agenda. Ele só consulta {isMgr ? 'os dados da empresa' : 'os seus dados'} e não altera nada.
+            {mode === 'agente'
+              ? `Peça ações: mover cards, criar tarefas e ligações, atualizar leads. Ele prepara e você confirma cada uma${isMgr ? '' : ' (só nos seus leads)'}.`
+              : `Pergunte sobre vendas, leads, clientes, produtos e agenda. Ele só consulta ${isMgr ? 'os dados da empresa' : 'os seus dados'} e não altera nada.`}
           </small>
         </div>
         {msgs.length > 0 && <button type="button" className="secondary" onClick={() => setMsgs([])} disabled={busy}>Nova conversa</button>}
+      </div>
+
+      <div className="ai-mode" role="radiogroup" aria-label="Modo do LeverAI">
+        <button type="button" role="radio" aria-checked={mode === 'pergunta'} className={mode === 'pergunta' ? 'on' : ''} onClick={() => setMode('pergunta')} disabled={busy}>
+          <b>💬 Pergunta</b><small>Só consulta os dados</small>
+        </button>
+        <button type="button" role="radio" aria-checked={mode === 'agente'} className={mode === 'agente' ? 'on agent' : ''} onClick={() => setMode('agente')} disabled={busy}>
+          <b>⚡ Agente</b><small>Executa ações com a sua confirmação</small>
+        </button>
       </div>
 
       {off && <p className="card muted" role="status">O LeverAI ainda não foi ativado nesta instalação. Fale com o administrador do sistema.</p>}
@@ -167,6 +254,7 @@ export function LeverAI() {
               <span className="ai-who">{m.role === 'user' ? 'Você' : 'LeverAI'}</span>
               <div className="ai-bubble">{m.role === 'assistant' && !m.error ? <Rich text={m.content} /> : <p>{m.content}</p>}</div>
               {m.attachments?.map((a) => <DataTable key={a.id} a={a} />)}
+              {m.actions?.map((c) => <ActionCardView key={c.id} c={c} onChange={(card) => updateAction(i, card)} />)}
             </div>
           ))}
           {busy && <div className="ai-msg assistant"><span className="ai-who">LeverAI</span><div className="ai-bubble muted" role="status">Consultando os dados…</div></div>}
@@ -174,7 +262,8 @@ export function LeverAI() {
         </div>
         <form className="ai-form" onSubmit={(e) => { e.preventDefault(); send(text); }}>
           <textarea
-            ref={input} rows={2} value={text} maxLength={8000} aria-label="Sua pergunta" placeholder="Pergunte algo sobre a empresa…"
+            ref={input} rows={2} value={text} maxLength={8000} aria-label={mode === 'agente' ? 'O que você quer que o LeverAI faça' : 'Sua pergunta'}
+            placeholder={mode === 'agente' ? 'Ex.: mova os leads parados há 30 dias para Perdido…' : 'Pergunte algo sobre a empresa…'}
             disabled={!!off}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
@@ -183,7 +272,7 @@ export function LeverAI() {
         </form>
       </section>
       <p className="muted" style={{ fontSize: '.78rem' }}>
-        O LeverAI pode errar: confira os números importantes nas telas do sistema. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒).
+        O LeverAI pode errar: confira os números importantes nas telas do sistema e a lista de cada proposta antes de confirmar. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒).
       </p>
     </div>
   );

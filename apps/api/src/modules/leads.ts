@@ -50,7 +50,7 @@ const leadBody = leadFields.extend({
  * .default(), o Zod preenche o padrão quando o campo não vem — e a edição apagava
  * o canal e o valor do lead.
  */
-const patchLead = leadFields.omit({ stageId: true }).partial();
+export const patchLead = leadFields.omit({ stageId: true }).partial();
 const moveBody = z.object({ stageId: z.string().uuid(), lostReason: optionalText(300) });
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
@@ -88,6 +88,53 @@ function resolveOwner(a: TenantAuth, requested: string | null | undefined): stri
   if (requested === undefined) return a.userId;
   if (!atLeast(a.role, 'manager') && requested !== a.userId) throw forbidden('Vendedor só pode atribuir leads a si mesmo');
   return requested;
+}
+
+/** Edição parcial do lead (tela e LeverAI). Respeita a visibilidade e a regra de responsável. */
+export async function updateLead(c: Client, a: TenantAuth, id: string, b: z.infer<typeof patchLead>) {
+  const lead = await loadVisibleLead(c, a, id, true);
+  const ownerId = b.ownerId === undefined ? lead.owner_id : resolveOwner(a, b.ownerId);
+  const merged = {
+    name: b.name ?? lead.name,
+    company: b.company !== undefined ? b.company : lead.company,
+    cnpj: b.cnpj !== undefined ? b.cnpj : lead.cnpj,
+    campaign: b.campaign !== undefined ? b.campaign : lead.campaign,
+    email: b.email !== undefined ? b.email : lead.email,
+    phone: b.phone !== undefined ? b.phone : lead.phone,
+    channel: b.channel ?? lead.channel,
+    valueCents: b.valueCents ?? Number(lead.value_cents),
+    expectedCloseDate: b.expectedCloseDate !== undefined ? b.expectedCloseDate : lead.expected_close_date,
+    isRecurring: b.isRecurring ?? lead.is_recurring,
+  };
+  const score = scoreLead(merged);
+  const r = await c.query(
+    `UPDATE leads SET name=$2, company=$3, email=$4, phone=$5, channel=$6, value_cents=$7, expected_close_date=$8,
+            owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, updated_at = now()
+      WHERE id = $1 RETURNING *`,
+    [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring],
+  );
+  await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'updated', $4)`, [a.tenantId, id, a.userId, JSON.stringify(Object.keys(b))]);
+  return r.rows[0];
+}
+
+/** Move o lead de etapa (tela e LeverAI). Etapa de perda exige motivo. */
+export async function moveLead(c: Client, a: TenantAuth, id: string, stageId: string, lostReason: string | null | undefined) {
+  const lead = await loadVisibleLead(c, a, id, true);
+  const stage = (await c.query('SELECT id, name, kind FROM pipeline_stages WHERE id = $1', [stageId])).rows[0];
+  if (!stage) throw unprocessable('Etapa inválida', 'invalid_stage');
+  if (lead.stage_id === stage.id) return lead;
+  const status = stage.kind; // open | won | lost
+  if (status === 'lost' && !lostReason) throw unprocessable('Informe o motivo da perda', 'lost_reason_required');
+  const r = await c.query(
+    `UPDATE leads SET stage_id = $2, status = $3, lost_reason = CASE WHEN $3 = 'lost' THEN $4 ELSE NULL END,
+            closed_at = CASE WHEN $3 = 'open' THEN NULL ELSE now() END, updated_at = now()
+      WHERE id = $1 RETURNING *`,
+    [id, stage.id, status, lostReason ?? null],
+  );
+  await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'stage_changed', $4)`, [
+    a.tenantId, id, a.userId, JSON.stringify({ from: lead.stage_id, to: stage.id, stageName: stage.name }),
+  ]);
+  return r.rows[0];
 }
 
 export async function leadRoutes(app: FastifyInstance, deps: Deps) {
@@ -184,55 +231,14 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = patchLead.parse(req.body);
-    return db.withAuth(a, async (c) => {
-      const lead = await loadVisibleLead(c, a, id, true);
-      const ownerId = b.ownerId === undefined ? lead.owner_id : resolveOwner(a, b.ownerId);
-      const merged = {
-        name: b.name ?? lead.name,
-        company: b.company !== undefined ? b.company : lead.company,
-        cnpj: b.cnpj !== undefined ? b.cnpj : lead.cnpj,
-        campaign: b.campaign !== undefined ? b.campaign : lead.campaign,
-        email: b.email !== undefined ? b.email : lead.email,
-        phone: b.phone !== undefined ? b.phone : lead.phone,
-        channel: b.channel ?? lead.channel,
-        valueCents: b.valueCents ?? Number(lead.value_cents),
-        expectedCloseDate: b.expectedCloseDate !== undefined ? b.expectedCloseDate : lead.expected_close_date,
-        isRecurring: b.isRecurring ?? lead.is_recurring,
-      };
-      const score = scoreLead(merged);
-      const r = await c.query(
-        `UPDATE leads SET name=$2, company=$3, email=$4, phone=$5, channel=$6, value_cents=$7, expected_close_date=$8,
-                owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, updated_at = now()
-          WHERE id = $1 RETURNING *`,
-        [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring],
-      );
-      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'updated', $4)`, [a.tenantId, id, a.userId, JSON.stringify(Object.keys(b))]);
-      return r.rows[0];
-    });
+    return db.withAuth(a, (c) => updateLead(c, a, id, b));
   });
 
   app.post('/leads/:id/move', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = moveBody.parse(req.body);
-    return db.withAuth(a, async (c) => {
-      const lead = await loadVisibleLead(c, a, id, true);
-      const stage = (await c.query('SELECT id, name, kind FROM pipeline_stages WHERE id = $1', [b.stageId])).rows[0];
-      if (!stage) throw unprocessable('Etapa inválida', 'invalid_stage');
-      if (lead.stage_id === stage.id) return lead;
-      const status = stage.kind; // open | won | lost
-      if (status === 'lost' && !b.lostReason) throw unprocessable('Informe o motivo da perda', 'lost_reason_required');
-      const r = await c.query(
-        `UPDATE leads SET stage_id = $2, status = $3, lost_reason = CASE WHEN $3 = 'lost' THEN $4 ELSE NULL END,
-                closed_at = CASE WHEN $3 = 'open' THEN NULL ELSE now() END, updated_at = now()
-          WHERE id = $1 RETURNING *`,
-        [id, stage.id, status, b.lostReason],
-      );
-      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'stage_changed', $4)`, [
-        a.tenantId, id, a.userId, JSON.stringify({ from: lead.stage_id, to: stage.id, stageName: stage.name }),
-      ]);
-      return r.rows[0];
-    });
+    return db.withAuth(a, (c) => moveLead(c, a, id, b.stageId, b.lostReason));
   });
 
   app.delete('/leads/:id', { preHandler: guard(deps, 'manager') }, async (req) => {

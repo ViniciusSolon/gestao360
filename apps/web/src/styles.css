@@ -884,3 +884,23 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .ai-table table { font-size: .85rem; }
 .ai-table td, .ai-table th { white-space: nowrap; }
 .ai-msg.assistant:has(.ai-table) { max-width: 100%; }
+/* LeverAI: seletor de modo e propostas do modo Agente */
+.ai-mode { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-top: .9rem; max-width: 560px; }
+.ai-mode button { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; text-align: left; padding: .6rem .8rem;
+  background: var(--surface); color: var(--text); border: 2px solid var(--border); border-radius: 12px; }
+.ai-mode button small { color: var(--muted); font-size: .75rem; font-weight: 400; }
+.ai-mode button.on { border-color: var(--primary); background: var(--primary-soft); }
+.ai-mode button.on.agent { border-color: var(--warn); background: var(--warn-bg); }
+.ai-mode button.on.agent b, .ai-mode button.on.agent small { color: var(--warn-fg); }
+.ai-action { width: 100%; max-width: min(900px, 100%); background: var(--surface); border: 2px solid var(--warn); border-radius: 12px; padding: .6rem .75rem; margin-top: .35rem; }
+.ai-action.done { border-color: var(--ok); }
+.ai-action.cancelled, .ai-action.expired { border-color: var(--border); opacity: .8; }
+.ai-action table { font-size: .85rem; margin-top: .4rem; }
+.ai-action td, .ai-action th { white-space: nowrap; }
+.ai-action-tag { display: inline-block; font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; padding: .1rem .4rem; border-radius: 6px; background: var(--warn-bg); color: var(--warn-fg); }
+.ai-action-status { font-size: .75rem; color: var(--warn-fg); }
+.ai-action-status.done { color: var(--ok); } .ai-action-status.cancelled, .ai-action-status.expired { color: var(--muted); }
+.ai-action-result { margin: .5rem 0 0; color: var(--ok); font-weight: 600; }
+.ai-action-fails { margin: .25rem 0 0; padding-left: 1.2rem; font-size: .85rem; }
+.ai-action-error { margin: .5rem 0 0; color: var(--danger); font-size: .85rem; }
+.ai-msg.assistant:has(.ai-action) { max-width: 100%; }

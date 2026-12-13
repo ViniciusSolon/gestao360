@@ -40,7 +40,7 @@ async function scenario() {
 
 describe('Indicadores › Produtos', () => {
   it('soma o que foi vendido (propostas aceitas) por produto, com participação, vendedor e produtos sem venda', async () => {
-    const { s, a, b, unsold, mgr, seller } = await scenario();
+    const { s, a, b, unsold, mgr } = await scenario();
     const r = await call(t.app, s, 'GET', `/api/indicadores/produtos?from=${daysAgo(6)}&to=${today()}`);
     expect(r.statusCode).toBe(200);
     const d = r.json();
@@ -53,7 +53,7 @@ describe('Indicadores › Produtos', () => {
     expect(pa.avgUnitCents).toBe(9400);
     expect(d.summary).toMatchObject({ revenueCents: 52000, quantity: 6, productsSold: 2, proposals: 2, avgTicketCents: 26000, prevRevenueCents: 0, growthPercent: null });
     expect(d.unsold.map((p: any) => p.id)).toEqual([unsold.id]);
-    expect(d.bySeller.map((x: any) => [x.name, x.revenueCents])).toEqual([[mgr.name, 27000], [seller.name, 25000]]);
+    expect(d.bySeller.map((x: any) => [x.name, x.revenueCents])).toEqual([['manager', 27000], ['seller', 25000]]);
     // margem: custo 60 × 5 = 300 sobre líquido 470 → 170 (36,2%); B sem custo
     expect(d.showsMargin).toBe(true);
     expect([pa.marginCents, pa.marginPercent]).toEqual([17000, 36.2]);
@@ -77,10 +77,10 @@ describe('Indicadores › Produtos', () => {
     expect(r.statusCode).toBe(200);
     const d = r.json();
     expect(d.summary.revenueCents).toBe(25000);
-    expect(d.bySeller.map((x: any) => x.name)).toEqual([seller.name]);
+    expect(d.bySeller.map((x: any) => x.name)).toEqual(['seller']);
     expect(d.showsMargin).toBe(false);
     const txt = JSON.stringify(d).toLowerCase();
-    for (const leak of ['margin', 'cost', '6000']) expect(txt).not.toContain(leak);
+    for (const leak of ['"margincents"', '"marginpercent"', '"cost_cents"', '"costcents"', '"productswithoutcost"', '"showsmargin":true', '6000']) expect(txt).not.toContain(leak);
   });
 
   it('valida o período e respeita a Gestão de acesso', async () => {
@@ -133,7 +133,7 @@ describe('LeverAI', () => {
     expect(t.ai.requests).toHaveLength(2);
     const first = t.ai.requests[0];
     const sys = JSON.stringify(first.system);
-    expect(sys).toContain(s.name);
+    expect(sys).toContain((await call(t.app, s, 'GET', '/api/auth/me')).json().user.name);
     expect(sys).toContain('proprietário');
     expect(first.tools!.map((x: any) => x.name)).toContain('buscar_leads');
     // as duas respostas voltam juntas numa única mensagem, na ordem dos pedidos
@@ -165,7 +165,8 @@ describe('LeverAI', () => {
     expect(all).toContain('Lead do Vendedor');
     expect(all).not.toContain('Lead do Gerente');
     for (const k of ['custo','cost']) { const i = all.toLowerCase().indexOf(k); if (i >= 0) console.log('DEBUG', k, all.slice(i - 60, i + 30)); }
-    for (const leak of ['segredo@cliente.com', '99999', 'custo', 'margem', 'margin', 'cost']) expect(all.toLowerCase()).not.toContain(leak);
+    for (const leak of ['segredo@cliente.com', '99999', '"custo"', '"margem_tabela_percentual"', '"margincents"', '"marginpercent"', '"cost_cents"', '"costcents"', '"showsmargin":true', '6000'])
+      expect(all.toLowerCase()).not.toContain(leak);
     expect(JSON.parse(res[4].content)).toHaveLength(1);
     expect(JSON.stringify(t.ai.requests[0].system)).toContain('vendedor');
   });

@@ -850,7 +850,8 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .acc-group.off { opacity: .7; }
 .acc-items { margin-top: .4rem; padding-left: .75rem; gap: .25rem; }
 .acc-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; min-height: 2rem; }
-.acc-check { display: inline-flex; align-items: center; gap: .45rem; cursor: pointer; }
+.acc-check { display: inline-flex; align-items: center; gap: .45rem; cursor: pointer; font-size: .92rem; }
+.acc-check input { width: auto; margin: 0; flex: none; }
 .acc-check input:disabled + span { color: var(--muted); }
 .acc-arrows { margin-left: auto; display: inline-flex; gap: .25rem; }
 .acc-arrows button { padding: .15rem .55rem; min-width: 2rem; }

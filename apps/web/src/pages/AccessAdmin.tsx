@@ -41,8 +41,8 @@ export function AccessAdmin() {
     setItems({ ...r.items });
     setGroups(Object.keys(GROUPS).sort((a, b) => pos(a) - pos(b)));
     setSubs(Object.fromEntries(Object.keys(GROUPS).map((g) => [g, Object.keys(ITEMS).filter((k) => ITEMS[k].group === g).sort((a, b) => pos(a) - pos(b))])));
-    setSaved(false);
   }, [data, role]);
+  useEffect(() => { setSaved(false); }, [role]);
 
   const r = data?.roles[role];
   const order = useMemo(() => [...groups, ...groups.flatMap((g) => (subs[g] ?? []).filter((k) => k !== g))], [groups, subs]);
@@ -92,17 +92,23 @@ export function AccessAdmin() {
             {groups.map((g, gi) => {
               const keys = subs[g] ?? [];
               const anyOn = keys.some((k) => items[k]);
+              const leaf = keys.length === 1 && keys[0] === g;
               return (
                 <li key={g} className={`acc-group ${anyOn ? '' : 'off'}`}>
                   <div className="acc-row">
-                    <strong>{GROUPS[g].label}</strong>
+                    {leaf ? (
+                      <label className="acc-check">
+                        <input type="checkbox" checked={!!items[g]} disabled={(items[g] && !r.rules[g].canHide) || (!items[g] && !r.rules[g].canShow)} onChange={(e) => setItems({ ...items, [g]: e.target.checked })} />
+                        <strong>{GROUPS[g].label}</strong>
+                      </label>
+                    ) : <strong>{GROUPS[g].label}</strong>}
                     {!anyOn && <small className="muted">não aparece no menu</small>}
                     <span className="acc-arrows">
                       <button type="button" className="secondary sm" aria-label={`Subir ${GROUPS[g].label}`} disabled={gi === 0} onClick={() => setGroups(move(groups, gi, -1))}>↑</button>
                       <button type="button" className="secondary sm" aria-label={`Descer ${GROUPS[g].label}`} disabled={gi === groups.length - 1} onClick={() => setGroups(move(groups, gi, 1))}>↓</button>
                     </span>
                   </div>
-                  <ul className="acc-items">
+                  {!leaf && <ul className="acc-items">
                     {keys.map((k, ki) => {
                       const rule = r.rules[k];
                       const on = !!items[k];
@@ -126,7 +132,7 @@ export function AccessAdmin() {
                         </li>
                       );
                     })}
-                  </ul>
+                  </ul>}
                 </li>
               );
             })}

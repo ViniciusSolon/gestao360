@@ -106,12 +106,22 @@ async function nextAssignee(c: Client, tenantId: string): Promise<string | null>
   return (await c.query(`SELECT id FROM users WHERE tenant_id = $1 AND role = 'owner' AND active LIMIT 1`, [tenantId])).rows[0]?.id ?? null;
 }
 
-/** Conversa do remetente na empresa (uma por e-mail). Trava a linha contra dois avisos simultâneos. */
-async function ensureConversation(c: Client, tenantId: string, email: string, name: string | null) {
+/**
+ * Conversa do remetente na empresa (uma por e-mail). Trava a linha contra dois avisos simultâneos.
+ * `preferred`: responsável quando o e-mail chegou na caixa própria de alguém (é com ele que o
+ * cliente está falando); sem isso, o dono do lead e depois o rodízio.
+ */
+export async function ensureConversation(c: Client, tenantId: string, email: string, name: string | null, preferred: string | null = null) {
   const found = (await c.query('SELECT * FROM email_conversations WHERE tenant_id = $1 AND email = $2 FOR UPDATE', [tenantId, email])).rows[0];
-  if (found) return found;
+  if (found) {
+    if (!found.assigned_to && preferred) {
+      await c.query('UPDATE email_conversations SET assigned_to = $2 WHERE id = $1', [found.id, preferred]);
+      found.assigned_to = preferred;
+    }
+    return found;
+  }
   const lead = await findLeadByEmail(c, tenantId, email);
-  const assignee = lead?.owner_id ?? (await nextAssignee(c, tenantId));
+  const assignee = preferred ?? lead?.owner_id ?? (await nextAssignee(c, tenantId));
   return (
     await c.query(
       `INSERT INTO email_conversations (tenant_id, email, contact_name, reply_token, lead_id, assigned_to)
@@ -123,7 +133,7 @@ async function ensureConversation(c: Client, tenantId: string, email: string, na
   ).rows[0];
 }
 
-const addrList = (v: unknown) =>
+export const addrList = (v: unknown) =>
   (Array.isArray(v) ? v : []).map(parseAddress).filter((x): x is { email: string; name: string | null } => !!x).map((x) => x.email).slice(0, 50);
 
 /** Job "email.received": e-mail que chegou no domínio de recebimento. */
@@ -163,28 +173,51 @@ export async function processEmailReceived(deps: Deps, payload: any) {
       ? (await c.query('SELECT * FROM email_conversations WHERE id = $1 FOR UPDATE', [route.conversation_id])).rows[0]
       : await ensureConversation(c, route.tenant_id, from.email, from.name);
     if (!conv) return;
-    if (!conv.lead_id) {
-      // Lead criado depois da conversa: liga agora
-      const lead = await findLeadByEmail(c, conv.tenant_id, conv.email);
-      if (lead) await c.query('UPDATE email_conversations SET lead_id = $2, assigned_to = coalesce(assigned_to, $3) WHERE id = $1', [conv.id, lead.id, lead.owner_id]);
-    }
-    const ins = await c.query(
-      `INSERT INTO email_messages (tenant_id, conversation_id, direction, provider_id, message_id, from_email, from_name,
-                                   to_emails, cc_emails, subject, body_text, body_html, attachments, status, created_at)
-       VALUES ($1, $2, 'in', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'received', $13)
-       ON CONFLICT (tenant_id, provider_id) DO NOTHING RETURNING id`,
-      [conv.tenant_id, conv.id, emailId, messageId, from.email, from.name, addrList(e.to), addrList(e.cc), subject, text, html, JSON.stringify(attachments), at],
-    );
-    if (!ins.rowCount) return; // aviso repetido
-    await c.query(
-      `UPDATE email_conversations
-          SET unread_count = unread_count + 1, status = 'open',
-              last_inbound_at = GREATEST(coalesce(last_inbound_at, $2), $2),
-              last_message_at = GREATEST(coalesce(last_message_at, $2), $2),
-              last_message_preview = $3, last_subject = coalesce($4, last_subject),
-              contact_name = coalesce(contact_name, $5)
-        WHERE id = $1`,
-      [conv.id, at, previewOf(text, subject), subject, conv.email === from.email ? from.name : null],
-    );
+    await storeInbound(c, conv, {
+      providerId: emailId, messageId, from, to: addrList(e.to), cc: addrList(e.cc), subject, text, html, attachments, at, mailboxId: null,
+    });
   });
+}
+
+export interface InboundMail {
+  providerId: string; messageId: string | null; from: { email: string; name: string | null };
+  to: string[]; cc: string[]; subject: string | null; text: string | null; html: string | null;
+  attachments: { filename: string; contentType: string; size: number }[]; at: Date; mailboxId: string | null;
+}
+
+/**
+ * Grava um e-mail recebido na conversa (já travada com FOR UPDATE) e atualiza a lista.
+ * Não duplica: mesmo id do provedor, ou o mesmo Message-ID já recebido nesta conversa
+ * (ex.: o cliente mandou para o vendedor com cópia para o marketing). Devolve se gravou.
+ */
+export async function storeInbound(c: Client, conv: any, m: InboundMail): Promise<boolean> {
+  if (!conv.lead_id) {
+    // Lead criado depois da conversa: liga agora
+    const lead = await findLeadByEmail(c, conv.tenant_id, conv.email);
+    if (lead) await c.query('UPDATE email_conversations SET lead_id = $2, assigned_to = coalesce(assigned_to, $3) WHERE id = $1', [conv.id, lead.id, lead.owner_id]);
+  }
+  if (m.messageId) {
+    const dup = await c.query(`SELECT 1 FROM email_messages WHERE conversation_id = $1 AND direction = 'in' AND message_id = $2 LIMIT 1`, [conv.id, m.messageId]);
+    if (dup.rowCount) return false;
+  }
+  const ins = await c.query(
+    `INSERT INTO email_messages (tenant_id, conversation_id, direction, provider_id, message_id, from_email, from_name,
+                                 to_emails, cc_emails, subject, body_text, body_html, attachments, status, created_at, mailbox_id)
+     VALUES ($1, $2, 'in', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'received', $13, $14)
+     ON CONFLICT (tenant_id, provider_id) DO NOTHING RETURNING id`,
+    [conv.tenant_id, conv.id, m.providerId, m.messageId, m.from.email, m.from.name, m.to, m.cc, m.subject, m.text, m.html,
+     JSON.stringify(m.attachments), m.at, m.mailboxId],
+  );
+  if (!ins.rowCount) return false; // aviso repetido
+  await c.query(
+    `UPDATE email_conversations
+        SET unread_count = unread_count + 1, status = 'open',
+            last_inbound_at = GREATEST(coalesce(last_inbound_at, $2), $2),
+            last_message_at = GREATEST(coalesce(last_message_at, $2), $2),
+            last_message_preview = $3, last_subject = coalesce($4, last_subject),
+            contact_name = coalesce(contact_name, $5)
+      WHERE id = $1`,
+    [conv.id, m.at, previewOf(m.text, m.subject), m.subject, conv.email === m.from.email ? m.from.name : null],
+  );
+  return true;
 }

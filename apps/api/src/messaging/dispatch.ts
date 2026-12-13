@@ -2,7 +2,7 @@ import type { Deps } from '../deps.js';
 import { enqueue } from '../jobs/queue.js';
 import { signOptOut } from '../lib/secretbox.js';
 import { loadChannelCreds } from '../modules/channels.js';
-import { ProviderError } from './providers.js';
+import { ProviderError, type EmailCreds } from './providers.js';
 import { renderEmail, renderSms, renderWhatsApp, varsFor, type EmailContent, type SmsContent, type WhatsAppContent } from './render.js';
 
 const BATCH = 25;
@@ -49,6 +49,18 @@ export async function dispatchCampaign(deps: Deps, campaignId: string, run: numb
     [campaignId],
   );
 
+  // E-mail de marketing (migration 029): as respostas da campanha vão para ele (e de lá para o dono
+  // do lead). Se for do mesmo domínio do remetente da conta de envio, a campanha sai com ele.
+  let replyTo: string | undefined;
+  let emailCreds: EmailCreds | null = ch.channel === 'email' ? ch.creds : null;
+  if (emailCreds) {
+    const mk = (await db.platform.query(`SELECT email, display_name FROM user_mailboxes WHERE tenant_id = $1 AND kind = 'marketing'`, [camp.tenant_id])).rows[0];
+    if (mk) {
+      replyTo = mk.email;
+      if (mk.email.split('@')[1] === emailCreds.fromEmail.toLowerCase().split('@')[1]) emailCreds = { ...emailCreds, fromEmail: mk.email, fromName: mk.display_name };
+    }
+  }
+
   const base = deps.config.APP_PUBLIC_URL;
   let processed = 0;
   while (processed < PER_RUN) {
@@ -74,8 +86,8 @@ export async function dispatchCampaign(deps: Deps, campaignId: string, run: numb
           const oneClick = `${base}/api/public/unsubscribe?token=${encodeURIComponent(token)}`;
           const m = renderEmail(camp.content as EmailContent, v, { tenantName: camp.tenant_name, unsubscribeUrl: page });
           res = await deps.messaging.sendEmail(
-            ch.creds,
-            { to: r.address, ...m, headers: { 'List-Unsubscribe': `<${oneClick}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } },
+            emailCreds!,
+            { to: r.address, ...m, replyTo, headers: { 'List-Unsubscribe': `<${oneClick}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } },
             `campaign-recipient-${r.id}`,
           );
         } else if (ch.channel === 'sms') {

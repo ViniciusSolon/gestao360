@@ -10,7 +10,12 @@ import { initials, usePoll, when } from '../lib/inbox';
  * sai pela conta de e-mail da empresa, com o "Responder para" voltando para esta conversa.
  */
 
-interface EmStatus { sendReady: boolean; fromEmail: string | null; receiveReady: boolean }
+interface EmStatus {
+  sendReady: boolean; fromEmail: string | null; receiveReady: boolean;
+  /** E-mail próprio conectado (Meu e-mail): recebe e envia por ele. */
+  mailbox: { email: string; status: 'active' | 'error'; lastError: string | null } | null;
+}
+const isReady = (st: EmStatus | null) => !!st && (st.mailbox?.status === 'active' || (st.sendReady && st.receiveReady));
 interface ConvRow {
   id: string; email: string; contact_name: string | null; lead_id: string | null; lead_name: string | null;
   assigned_to: string | null; assigned_name: string | null; status: 'open' | 'closed'; unread_count: number;
@@ -79,7 +84,11 @@ export function EmailInbox() {
       <aside className="inbox-list">
         <div className="inbox-list-head">
           <h1>Caixa de e-mail</h1>
-          {st && (st.sendReady && st.receiveReady
+          {st && (st.mailbox
+            ? <Link to="/app/atendimento/meu-email" className={`badge ${st.mailbox.status === 'active' ? 'active' : 'lost'}`} title={st.mailbox.lastError ?? st.mailbox.email}>
+                {st.mailbox.status === 'active' ? st.mailbox.email : 'Seu e-mail com erro'}
+              </Link>
+            : isReady(st)
             ? <span className="badge active">Conectada</span>
             : <span className="badge">{st.sendReady ? 'Só envio' : 'Não conectada'}</span>)}
         </div>
@@ -128,7 +137,7 @@ export function EmailInbox() {
 }
 
 function NoThread({ st, admin }: { st: EmStatus | null; admin: boolean }) {
-  const ready = st?.sendReady && st.receiveReady;
+  const ready = isReady(st);
   return (
     <div className="inbox-empty">
       <div className="inbox-icon mail" aria-hidden>✉</div>
@@ -139,12 +148,13 @@ function NoThread({ st, admin }: { st: EmStatus | null; admin: boolean }) {
         <h2>Seus e-mails com clientes, junto do funil</h2>
         <p className="muted">
           {!st ? 'Carregando…'
-            : !st.sendReady ? 'Falta conectar a conta de e-mail da empresa (para enviar as respostas).'
+            : !st.sendReady ? 'Conecte o seu e-mail da empresa: os e-mails de clientes chegam aqui e as respostas saem por ele.'
             : 'O envio está pronto, mas o servidor ainda não recebe e-mails: o suporte precisa configurar o recebimento.'}
         </p>
-        {st && !st.sendReady && (admin
-          ? <Link to="/app/marketing/canais"><button type="button">Conectar e-mail</button></Link>
-          : <p className="muted" style={{ fontSize: '.85rem' }}>Um administrador da sua empresa fará a conexão.</p>)}
+        {st && !st.mailbox && <Link to="/app/atendimento/meu-email"><button type="button">Conectar o meu e-mail</button></Link>}
+        {st && !st.sendReady && !st.mailbox && admin && (
+          <p className="muted" style={{ fontSize: '.85rem' }}>Ou conecte o e-mail geral da empresa em <Link to="/app/marketing/canais">Marketing › Canais</Link>.</p>
+        )}
       </>}
     </div>
   );

@@ -7,10 +7,17 @@
  * "Fake" (desenvolvimento e testes) só registra em memória. É o único mock permitido:
  * serviço externo.
  */
+import type { FetchResult, MailboxConfig, MailboxState, FetchedMail } from './mailbox.js';
+import { FETCH_BATCH, liveFetchMailbox, liveSendMailbox, liveVerifyMailbox, validHost } from './mailbox.js';
+
 export type Channel = 'email' | 'whatsapp' | 'sms';
 
 export interface EmailAttachment { filename: string; contentBase64: string }
-export interface EmailMessage { to: string; subject: string; html: string; text: string; headers: Record<string, string>; attachments?: EmailAttachment[]; replyTo?: string }
+export interface EmailMessage {
+  to: string; subject: string; html: string; text: string; headers: Record<string, string>; attachments?: EmailAttachment[]; replyTo?: string;
+  /** Só caixa própria (SMTP): Message-ID já escolhido (fica gravado para encadear as respostas). */
+  messageId?: string;
+}
 /** E-mail recebido pela Resend (conteúdo buscado depois do aviso do webhook). */
 export interface ReceivedEmail {
   from: string; to: string[]; cc: string[]; subject: string; text: string | null; html: string | null;
@@ -56,6 +63,12 @@ export interface MessagingProviders {
   getWhatsAppCallPermission(c: WhatsAppCreds, to: string): Promise<WhatsAppCallPermission>;
   sendWhatsAppCallMessage(c: WhatsAppCreds, m: WhatsAppCallMessage): Promise<SendResult>;
   setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean): Promise<void>;
+  /** Caixa própria (IMAP/SMTP): testa o login nos dois servidores. */
+  verifyMailbox(c: MailboxConfig): Promise<void>;
+  /** Caixa própria: e-mails novos da INBOX a partir de onde parou. */
+  fetchMailbox(c: MailboxConfig, s: MailboxState): Promise<FetchResult>;
+  /** Caixa própria: envia pelo SMTP. Devolve o Message-ID. */
+  sendMailbox(c: MailboxConfig, m: EmailMessage): Promise<SendResult>;
 }
 
 /** Erro do provedor com mensagem curta e segura para mostrar ao cliente. */
@@ -144,6 +157,10 @@ export function parseReceivedEmail(j: any): ReceivedEmail {
 export class LiveProviders implements MessagingProviders {
   readonly mode = 'live' as const;
   constructor(private readonly graphVersion: string) {}
+
+  verifyMailbox(c: MailboxConfig) { return liveVerifyMailbox(c); }
+  fetchMailbox(c: MailboxConfig, s: MailboxState) { return liveFetchMailbox(c, s); }
+  sendMailbox(c: MailboxConfig, m: EmailMessage) { return liveSendMailbox(c, m); }
 
   async sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string) {
     const r = await postJson(
@@ -354,5 +371,52 @@ export class FakeProviders implements MessagingProviders {
   }
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
     this.calling.set(c.phoneNumberId, enabled);
+  }
+
+  /**
+   * Servidores de e-mail simulados, por endereço da caixa. Senha com "errada" = login recusado;
+   * servidor com "falha" = não conecta. Os testes colocam e-mails na INBOX com deliver().
+   */
+  mailServers = new Map<string, { uidValidity: string; nextUid: number; inbox: FetchedMail[] }>();
+  mailboxSent: { from: string; message: EmailMessage; id: string }[] = [];
+  private checkMailbox(c: MailboxConfig) {
+    for (const h of [c.imap.host, c.smtp.host]) {
+      if (!validHost(h)) throw new ProviderError('Servidor inválido. Use o nome (ex.: imap.hostinger.com).', 400);
+      if (h.includes('falha')) throw new ProviderError('IMAP: não foi possível conectar ao servidor. Confira o servidor e a porta.', 502);
+    }
+    if (c.password.includes('errada')) throw new ProviderError('IMAP: usuário ou senha recusados. No Google/Microsoft use uma "senha de app".', 401);
+  }
+  private server(email: string) {
+    let s = this.mailServers.get(email);
+    if (!s) { s = { uidValidity: '1', nextUid: 1, inbox: [] }; this.mailServers.set(email, s); }
+    return s;
+  }
+  /** Coloca um e-mail na INBOX simulada da caixa. */
+  deliver(mailbox: string, m: Partial<FetchedMail> & { from: string }) {
+    const s = this.server(mailbox);
+    const mail: FetchedMail = {
+      uid: s.nextUid++, to: [mailbox], cc: [], subject: '', text: null, html: null, messageId: null, inReplyTo: null,
+      date: new Date(), automated: false, attachments: [], truncated: false, ...m,
+    };
+    s.inbox.push(mail);
+    return mail;
+  }
+  async verifyMailbox(c: MailboxConfig) {
+    this.checkMailbox(c);
+  }
+  async fetchMailbox(c: MailboxConfig, st: MailboxState): Promise<FetchResult> {
+    this.checkMailbox(c);
+    const s = this.server(c.email);
+    const top = s.nextUid - 1;
+    if (st.uidValidity !== s.uidValidity) return { uidValidity: s.uidValidity, lastUid: top, messages: [] };
+    const messages = s.inbox.filter((m) => m.uid > st.lastUid).sort((a, b) => a.uid - b.uid).slice(0, FETCH_BATCH);
+    return { uidValidity: s.uidValidity, lastUid: messages.length ? messages[messages.length - 1].uid : st.lastUid, messages };
+  }
+  async sendMailbox(c: MailboxConfig, m: EmailMessage) {
+    this.checkMailbox(c);
+    this.maybeFail(m.to);
+    const id = m.messageId ?? `<fake-${this.nextId()}@${c.email.split('@')[1]}>`;
+    this.mailboxSent.push({ from: c.email, message: m, id });
+    return { id };
   }
 }

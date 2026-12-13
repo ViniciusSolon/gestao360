@@ -1,0 +1,133 @@
+import type { Deps } from '../deps.js';
+import { openSecret } from '../lib/secretbox.js';
+import { ProviderError } from './providers.js';
+import { addrList, ensureConversation, htmlToText, MAX_HTML, MAX_TEXT, parseAddress, storeInbound } from './email-inbox.js';
+import type { FetchedMail, MailboxConfig } from './mailbox.js';
+
+/**
+ * Leitura das caixas próprias (migration 029). Roda no worker (papel da plataforma).
+ *
+ *  - Reserva até N caixas com FOR UPDATE SKIP LOCKED + sync_locked_until: dois workers
+ *    nunca leem a mesma caixa ao mesmo tempo, e uma leitura que travou libera em 5 min.
+ *  - Caixa ok: lê a cada ~1 min. Caixa com erro (senha trocada etc.): tenta a cada 15 min.
+ *  - Cada e-mail é gravado na sua própria transação; o ponto de leitura (último UID) só
+ *    avança até o último e-mail gravado com sucesso.
+ *  - Não vira conversa: e-mail da própria caixa, de colegas da empresa, listas/newsletters
+ *    e respostas automáticas.
+ *  - Caixa do vendedor: a conversa nova fica com ele. Caixa de marketing: dono do lead,
+ *    senão o rodízio do Atendimento.
+ */
+
+export interface MailboxRow {
+  id: string; tenant_id: string; kind: 'seller' | 'marketing'; user_id: string | null; email: string; display_name: string;
+  imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; secret_enc: string;
+  uid_validity: string | null; last_uid: string | number;
+}
+
+export function mailboxConfigOf(row: MailboxRow, key: string): MailboxConfig {
+  return {
+    email: row.email, displayName: row.display_name, username: row.username, password: openSecret(row.secret_enc, key),
+    imap: { host: row.imap_host, port: row.imap_port }, smtp: { host: row.smtp_host, port: row.smtp_port },
+  };
+}
+
+const TRUNCATED_NOTE = '(E-mail grande demais para mostrar aqui. Abra no seu e-mail para ver o conteúdo completo.)';
+
+export async function syncMailboxes(deps: Deps, limit = 20): Promise<{ mailboxes: number; imported: number }> {
+  const key = deps.config.CHANNEL_SECRETS_KEY;
+  if (!key) return { mailboxes: 0, imported: 0 };
+  const claimed = (
+    await deps.db.platform.query<MailboxRow>(
+      `UPDATE user_mailboxes SET sync_locked_until = now() + interval '5 minutes'
+        WHERE id IN (
+          SELECT m.id FROM user_mailboxes m
+            JOIN tenants t ON t.id = m.tenant_id
+            LEFT JOIN users u ON u.id = m.user_id
+           WHERE t.status IN ('active','past_due','trialing')
+             AND (m.user_id IS NULL OR u.active)
+             AND (m.sync_locked_until IS NULL OR m.sync_locked_until < now())
+             AND (m.last_sync_at IS NULL
+                  OR (m.status = 'active' AND m.last_sync_at < now() - interval '50 seconds')
+                  OR (m.status = 'error' AND m.last_sync_at < now() - interval '15 minutes'))
+           ORDER BY m.last_sync_at NULLS FIRST
+           LIMIT $1
+           FOR UPDATE OF m SKIP LOCKED)
+        RETURNING *`,
+      [limit],
+    )
+  ).rows;
+  // Caixas pessoais antes da de marketing: se o cliente escreveu para o vendedor com cópia
+  // para o marketing, a conversa fica com o vendedor (e não com o rodízio).
+  let imported = 0;
+  for (const group of [claimed.filter((m) => m.kind === 'seller'), claimed.filter((m) => m.kind === 'marketing')]) {
+    for (let i = 0; i < group.length; i += 5) {
+      const n = await Promise.all(group.slice(i, i + 5).map((mb) => syncOne(deps, mb, key)));
+      imported += n.reduce((x, y) => x + y, 0);
+    }
+  }
+  return { mailboxes: claimed.length, imported };
+}
+
+/** Lê uma caixa já reservada. Devolve quantos e-mails viraram mensagem. */
+export async function syncOne(deps: Deps, mb: MailboxRow, key: string): Promise<number> {
+  const lastUid = Number(mb.last_uid);
+  let res;
+  try {
+    res = await deps.messaging.fetchMailbox(mailboxConfigOf(mb, key), { uidValidity: mb.uid_validity, lastUid });
+  } catch (e) {
+    const msg = e instanceof ProviderError ? e.message : 'Falha ao ler a caixa de e-mail';
+    await deps.db.platform.query(
+      `UPDATE user_mailboxes SET status = 'error', last_error = $2, last_sync_at = now(), sync_locked_until = NULL WHERE id = $1`,
+      [mb.id, msg.slice(0, 500)],
+    );
+    return 0;
+  }
+  // UIDVALIDITY mudou (ou primeira leitura): os UIDs antigos não valem mais; recomeça do ponto atual
+  let reached = res.uidValidity === mb.uid_validity ? lastUid : res.lastUid;
+  let imported = 0;
+  if (res.uidValidity === mb.uid_validity) {
+    for (const m of res.messages) {
+      try {
+        if (await importMail(deps, mb, res.uidValidity, m)) imported++;
+      } catch (e) {
+        console.error('[mailbox] falha ao gravar e-mail', mb.id, m.uid, (e as Error).message);
+        break; // tenta de novo na próxima rodada a partir daqui
+      }
+      reached = m.uid;
+    }
+  }
+  await deps.db.platform.query(
+    `UPDATE user_mailboxes SET uid_validity = $2, last_uid = GREATEST($3, 0), last_sync_at = now(), status = 'active',
+            last_error = NULL, sync_locked_until = NULL WHERE id = $1`,
+    [mb.id, res.uidValidity, reached],
+  );
+  return imported;
+}
+
+async function importMail(deps: Deps, mb: MailboxRow, uidValidity: string, m: FetchedMail): Promise<boolean> {
+  const from = parseAddress(m.from);
+  if (!from || from.email === mb.email || m.automated) return false;
+  const text = m.truncated
+    ? TRUNCATED_NOTE
+    : (m.text?.trim() ? m.text : m.html ? htmlToText(m.html) : '').slice(0, MAX_TEXT) || null;
+  const html = !m.truncated && m.html && m.html.length <= MAX_HTML ? m.html : null;
+  const subject = (m.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 998) || null;
+  const at = m.date && !Number.isNaN(m.date.getTime()) && m.date.getTime() <= Date.now() + 5 * 60_000 ? m.date : new Date();
+  return deps.db.withPlatform(async (c) => {
+    // Colega da empresa (ou outra caixa da empresa) não vira conversa com cliente
+    const internal = await c.query(
+      `SELECT 1 FROM users WHERE tenant_id = $1 AND lower(email) = $2
+       UNION ALL SELECT 1 FROM user_mailboxes WHERE tenant_id = $1 AND email = $2 LIMIT 1`,
+      [mb.tenant_id, from.email],
+    );
+    if (internal.rowCount) return false;
+    const conv = await ensureConversation(c, mb.tenant_id, from.email, from.name, mb.kind === 'seller' ? mb.user_id : null);
+    return storeInbound(c, conv, {
+      providerId: `imap:${mb.id}:${uidValidity}:${m.uid}`,
+      messageId: m.messageId?.slice(0, 998) ?? null,
+      from, to: addrList(m.to), cc: addrList(m.cc), subject, text, html,
+      attachments: m.attachments.slice(0, 50).map((a) => ({ filename: (a.filename ?? 'anexo').slice(0, 200), contentType: a.contentType.slice(0, 100), size: a.size })),
+      at, mailboxId: mb.id,
+    });
+  });
+}

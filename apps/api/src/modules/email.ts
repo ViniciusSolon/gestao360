@@ -10,6 +10,8 @@ import { newToken, previewOf } from '../messaging/email-inbox.js';
 import { guard, idParam, params } from './common.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
+import { mailboxConfigOf, type MailboxRow } from '../messaging/mailbox-sync.js';
+import { newMessageId, type MailboxConfig } from '../messaging/mailbox.js';
 
 /**
  * Caixa de e-mail do Atendimento (migration 025): conversas por e-mail com os clientes.
@@ -52,8 +54,14 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
   /** Situação da caixa (sem nenhum segredo). */
   app.get('/email/status', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
-    const ch = await db.withAuth(a, async (c) => (await c.query(`SELECT settings FROM tenant_channels WHERE channel = 'email'`)).rows[0]);
-    return { sendReady: !!ch, fromEmail: ch?.settings?.fromEmail ?? null, receiveReady, webhookPath: '/api/webhooks/email' };
+    const [ch, mb] = await db.withAuth(a, async (c) => [
+      (await c.query(`SELECT settings FROM tenant_channels WHERE channel = 'email'`)).rows[0],
+      (await c.query(`SELECT email, status, last_error FROM user_mailboxes WHERE kind = 'seller' AND user_id = $1`, [a.userId])).rows[0] ?? null,
+    ]);
+    return {
+      sendReady: !!ch || !!mb, fromEmail: mb?.email ?? ch?.settings?.fromEmail ?? null, receiveReady, webhookPath: '/api/webhooks/email',
+      mailbox: mb ? { email: mb.email, status: mb.status, lastError: mb.last_error } : null,
+    };
   });
 
   /** Endereço de encaminhamento da empresa (criado na primeira consulta). Gerente ou acima. */
@@ -149,8 +157,10 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
     const key = requireChannelKey(deps);
     const prep = await db.withAuth(a, async (c) => {
       const conv = await loadConversation(c, id, true);
-      const ch = await loadChannelCreds(c, a.tenantId, 'email', key);
-      if (!ch || ch.channel !== 'email') throw unprocessable('Conecte o e-mail em Organização › Canais', 'channel_not_configured');
+      // Caixa própria de quem responde (migration 029): sai pelo SMTP dela e a resposta volta para ela.
+      const mb = (await c.query(`SELECT * FROM user_mailboxes WHERE kind = 'seller' AND user_id = $1`, [a.userId])).rows[0] as MailboxRow | undefined;
+      const ch = mb ? null : await loadChannelCreds(c, a.tenantId, 'email', key);
+      if (!mb && (!ch || ch.channel !== 'email')) throw unprocessable('Conecte o seu e-mail (Meu e-mail) ou o e-mail da empresa em Organização › Canais', 'channel_not_configured');
       const thread = (await c.query(
         `SELECT direction, message_id FROM email_messages WHERE conversation_id = $1 AND message_id IS NOT NULL ORDER BY id DESC LIMIT 10`, [id],
       )).rows;
@@ -161,29 +171,40 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
         headers.References = thread.map((m) => m.message_id).reverse().join(' ').slice(0, 2000);
       }
       const subject = b.subject?.trim() || replySubject(conv.last_subject);
-      // Remetente: o e-mail do próprio vendedor (mesmo domínio da empresa) ou o da empresa
-      const me = (await c.query('SELECT name, email FROM users WHERE id = $1', [a.userId])).rows[0] ?? null;
-      const company = ch.creds as EmailCreds;
-      const creds: EmailCreds = { ...company, ...senderFor(company, me, (await loadAttendanceSettings(c, a.tenantId)).emailPerSeller) };
+      let via: { kind: 'mailbox'; cfg: MailboxConfig; messageId: string } | { kind: 'resend'; creds: EmailCreds };
+      let fromEmail: string, fromName: string;
+      if (mb) {
+        const cfg = mailboxConfigOf(mb, key);
+        via = { kind: 'mailbox', cfg, messageId: newMessageId(cfg.email) };
+        fromEmail = cfg.email; fromName = cfg.displayName;
+      } else {
+        // Remetente: o e-mail do próprio vendedor (mesmo domínio da empresa) ou o da empresa
+        const me = (await c.query('SELECT name, email FROM users WHERE id = $1', [a.userId])).rows[0] ?? null;
+        const company = ch!.creds as EmailCreds;
+        const creds: EmailCreds = { ...company, ...senderFor(company, me, (await loadAttendanceSettings(c, a.tenantId)).emailPerSeller) };
+        via = { kind: 'resend', creds };
+        fromEmail = creds.fromEmail; fromName = creds.fromName;
+      }
       const msg = (await c.query(
-        `INSERT INTO email_messages (tenant_id, conversation_id, direction, from_email, from_name, to_emails, subject, body_text, status, sent_by)
-         VALUES ($1, $2, 'out', $3, $4, $5, $6, $7, 'sending', $8) RETURNING id, created_at`,
-        [a.tenantId, id, creds.fromEmail, creds.fromName, [conv.email], subject, b.text, a.userId],
+        `INSERT INTO email_messages (tenant_id, conversation_id, direction, from_email, from_name, to_emails, subject, body_text, status, sent_by,
+                                     mailbox_id, message_id)
+         VALUES ($1, $2, 'out', $3, $4, $5, $6, $7, 'sending', $8, $9, $10) RETURNING id, created_at`,
+        [a.tenantId, id, fromEmail, fromName, [conv.email], subject, b.text, a.userId,
+         mb?.id ?? null, via.kind === 'mailbox' ? via.messageId : null],
       )).rows[0];
       await c.query(
         `UPDATE email_conversations SET last_outbound_at = $2, last_message_at = $2, last_message_preview = $3, last_subject = $4, unread_count = 0 WHERE id = $1`,
         [id, msg.created_at, previewOf(b.text, subject), subject],
       );
-      return { msgId: String(msg.id), to: conv.email as string, token: conv.reply_token as string, creds, subject, headers };
+      return { msgId: String(msg.id), to: conv.email as string, token: conv.reply_token as string, via, subject, headers };
     });
     let result: { status: 'sent' | 'failed'; providerId: string | null; error: string | null };
     try {
-      const r = await deps.messaging.sendEmail(
-        prep.creds,
-        { to: prep.to, subject: prep.subject, text: b.text, html: textToHtml(b.text), headers: prep.headers, replyTo: replyTo(prep.token) },
-        `email-msg-${prep.msgId}`,
-      );
-      result = { status: 'sent', providerId: r.id.slice(0, 200), error: null };
+      const m = { to: prep.to, subject: prep.subject, text: b.text, html: textToHtml(b.text), headers: prep.headers };
+      const r = prep.via.kind === 'mailbox'
+        ? await deps.messaging.sendMailbox(prep.via.cfg, { ...m, messageId: prep.via.messageId })
+        : await deps.messaging.sendEmail(prep.via.creds, { ...m, replyTo: replyTo(prep.token) }, `email-msg-${prep.msgId}`);
+      result = { status: 'sent', providerId: prep.via.kind === 'mailbox' ? null : r.id.slice(0, 200), error: null };
     } catch (e) {
       result = { status: 'failed', providerId: null, error: (e instanceof ProviderError ? e.message : 'Falha ao enviar').slice(0, 500) };
     }

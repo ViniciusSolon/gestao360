@@ -1,0 +1,250 @@
+import { useState, type FormEvent } from 'react';
+import { api, can, dateTimeBR, useApi, useSubmit } from '../lib/api';
+import { useSession } from '../lib/session';
+
+/**
+ * Caixas de e-mail próprias (IMAP + SMTP):
+ *  - "Meu e-mail": cada pessoa conecta o próprio e-mail da empresa; os e-mails de clientes
+ *    aparecem na Caixa de e-mail e as respostas saem por ele.
+ *  - "E-mail de marketing": um por empresa, só para campanhas (respostas vão para o dono do lead).
+ * A senha é testada antes de salvar, fica cifrada e nunca volta para a tela.
+ */
+
+export interface MailboxInfo {
+  id: string; kind: 'seller' | 'marketing'; email: string; display_name: string;
+  imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string;
+  secret_hint: string | null; status: 'active' | 'error'; last_error: string | null; last_sync_at: string | null;
+}
+interface TeamRow { user_id: string; name: string; login_email: string; role: string; email: string | null; status: string | null; last_error: string | null; last_sync_at: string | null }
+interface MailboxesResp { mine: MailboxInfo | null; marketing: MailboxInfo | null; team: TeamRow[] | null }
+
+type PresetKey = 'hostinger' | 'google' | 'microsoft' | 'outro';
+const PRESETS: Record<PresetKey, { label: string; imapHost: string; smtpHost: string; smtpPort: 465 | 587; help: string }> = {
+  hostinger: { label: 'Hostinger', imapHost: 'imap.hostinger.com', smtpHost: 'smtp.hostinger.com', smtpPort: 465, help: 'Use a mesma senha do Webmail da Hostinger.' },
+  google: {
+    label: 'Google Workspace / Gmail', imapHost: 'imap.gmail.com', smtpHost: 'smtp.gmail.com', smtpPort: 465,
+    help: 'O Google não aceita a senha normal: ative a verificação em duas etapas e crie uma "senha de app" (Conta Google › Segurança › Senhas de app). Cole aqui os 16 caracteres.',
+  },
+  microsoft: {
+    label: 'Microsoft 365 / Outlook', imapHost: 'outlook.office365.com', smtpHost: 'smtp.office365.com', smtpPort: 587,
+    help: 'Muitas empresas têm o acesso por senha bloqueado no Microsoft 365. Se der erro de senha, o administrador precisa liberar IMAP/SMTP para esta caixa, ou aguarde o botão "Entrar com Microsoft" (próxima fase).',
+  },
+  outro: { label: 'Outro provedor', imapHost: '', smtpHost: '', smtpPort: 465, help: 'Pegue os dados de IMAP e SMTP no painel do seu provedor de e-mail.' },
+};
+const guessPreset = (m: MailboxInfo | null): PresetKey =>
+  !m ? 'hostinger'
+    : (Object.keys(PRESETS) as PresetKey[]).find((k) => k !== 'outro' && PRESETS[k].imapHost === m.imap_host) ?? 'outro';
+
+function statusBadge(m: { status: string | null; last_error?: string | null } | null) {
+  if (!m?.status) return <span className="badge">Não conectado</span>;
+  return m.status === 'active' ? <span className="badge active">Conectado</span> : <span className="badge lost">Com erro</span>;
+}
+
+/** Formulário de conexão (meu e-mail, de alguém da equipe, ou o de marketing). */
+export function MailboxForm({ path, current, defaultName, onSaved, onCancel }: {
+  path: string; current: MailboxInfo | null; defaultName: string; onSaved: () => void; onCancel?: () => void;
+}) {
+  const [preset, setPreset] = useState<PresetKey>(guessPreset(current));
+  const [email, setEmail] = useState(current?.email ?? '');
+  const [displayName, setDisplayName] = useState(current?.display_name ?? defaultName);
+  const [username, setUsername] = useState(current && current.username !== current.email ? current.username : '');
+  const [password, setPassword] = useState('');
+  const [imapHost, setImapHost] = useState(current?.imap_host ?? PRESETS.hostinger.imapHost);
+  const [smtpHost, setSmtpHost] = useState(current?.smtp_host ?? PRESETS.hostinger.smtpHost);
+  const [smtpPort, setSmtpPort] = useState<465 | 587>((current?.smtp_port as 465 | 587) ?? 465);
+  const [advanced, setAdvanced] = useState(preset === 'outro' || !!username);
+  const pick = (k: PresetKey) => {
+    setPreset(k);
+    if (k !== 'outro') { setImapHost(PRESETS[k].imapHost); setSmtpHost(PRESETS[k].smtpHost); setSmtpPort(PRESETS[k].smtpPort); }
+    else setAdvanced(true);
+  };
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api(path, {
+      method: 'PUT',
+      body: {
+        email, displayName, imapHost, imapPort: 993, smtpHost, smtpPort,
+        ...(username.trim() ? { username: username.trim() } : {}),
+        ...(password ? { password } : {}),
+      },
+    });
+    setPassword('');
+    onSaved();
+  });
+  return (
+    <form className="stack" onSubmit={save.run} autoComplete="off">
+      <label>Provedor
+        <select value={preset} onChange={(e) => pick(e.target.value as PresetKey)}>
+          {(Object.keys(PRESETS) as PresetKey[]).map((k) => <option key={k} value={k}>{PRESETS[k].label}</option>)}
+        </select>
+      </label>
+      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>{PRESETS[preset].help}</p>
+      <div className="grid two">
+        <label>E-mail
+          <input type="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@suaempresa.com.br" />
+        </label>
+        <label>Nome que o cliente vê
+          <input required maxLength={80} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+        </label>
+      </div>
+      <label>Senha da caixa {current?.secret_hint && <small className="muted">(salva: {current.secret_hint}; deixe em branco para manter)</small>}
+        <input type="password" autoComplete="new-password" maxLength={500} required={!current} value={password} onChange={(e) => setPassword(e.target.value)} />
+      </label>
+      <button type="button" className="secondary sm" style={{ justifySelf: 'start' }} onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>
+        {advanced ? 'Ocultar servidores' : 'Mostrar servidores (avançado)'}
+      </button>
+      {advanced && (
+        <div className="stack" style={{ gap: '.6rem' }}>
+          <div className="grid two">
+            <label>Servidor de entrada (IMAP)
+              <input required value={imapHost} onChange={(e) => { setImapHost(e.target.value.trim().toLowerCase()); setPreset('outro'); }} placeholder="imap.seuprovedor.com" />
+            </label>
+            <label>Porta IMAP
+              <input value="993 (SSL)" disabled />
+            </label>
+          </div>
+          <div className="grid two">
+            <label>Servidor de saída (SMTP)
+              <input required value={smtpHost} onChange={(e) => { setSmtpHost(e.target.value.trim().toLowerCase()); setPreset('outro'); }} placeholder="smtp.seuprovedor.com" />
+            </label>
+            <label>Porta SMTP
+              <select value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value) as 465 | 587)}>
+                <option value={465}>465 (SSL)</option>
+                <option value={587}>587 (STARTTLS)</option>
+              </select>
+            </label>
+          </div>
+          <label>Usuário <small className="muted">(só se for diferente do e-mail)</small>
+            <input maxLength={254} value={username} onChange={(e) => setUsername(e.target.value)} />
+          </label>
+        </div>
+      )}
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+      <div className="row end" style={{ gap: '.5rem' }}>
+        {onCancel && <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>}
+        <button type="submit" disabled={save.busy}>{save.busy ? 'Testando conexão…' : current ? 'Testar e salvar' : 'Testar e conectar'}</button>
+      </div>
+    </form>
+  );
+}
+
+/** Situação de uma caixa conectada + ações. */
+function MailboxSummary({ m, onEdit, onRemove, busy }: { m: MailboxInfo; onEdit: () => void; onRemove: () => void; busy: boolean }) {
+  return (
+    <div className="stack" style={{ gap: '.5rem' }}>
+      <div className="row between wrap" style={{ gap: '.5rem' }}>
+        <div>
+          <strong>{m.display_name}</strong> <span className="muted">&lt;{m.email}&gt;</span>
+        </div>
+        {statusBadge(m)}
+      </div>
+      {m.status === 'error' && m.last_error && <p className="error" style={{ margin: 0 }}>{m.last_error}</p>}
+      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>
+        {m.imap_host} · {m.smtp_host}:{m.smtp_port}
+        {' · '}{m.last_sync_at ? `lido em ${dateTimeBR(m.last_sync_at)}` : 'primeira leitura em até 1 minuto'}
+      </p>
+      <div className="row" style={{ gap: '.5rem' }}>
+        <button type="button" className="secondary sm" onClick={onEdit}>Alterar</button>
+        <button type="button" className="secondary sm" disabled={busy} onClick={onRemove}>Desconectar</button>
+      </div>
+    </div>
+  );
+}
+
+/** Cartão de uma caixa (conectada → resumo; senão → formulário). */
+export function MailboxCard({ title, intro, path, current, defaultName, onChanged, confirmText }: {
+  title: string; intro: string; path: string; current: MailboxInfo | null; defaultName: string; onChanged: () => void; confirmText: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const remove = useSubmit(async () => {
+    if (!window.confirm(confirmText)) return;
+    await api(path, { method: 'DELETE' });
+    onChanged();
+  });
+  return (
+    <section className="card stack" aria-label={title}>
+      <h2 style={{ margin: 0 }}>{title}</h2>
+      <p className="muted" style={{ margin: 0 }}>{intro}</p>
+      {current && !editing
+        ? <MailboxSummary m={current} onEdit={() => setEditing(true)} onRemove={() => remove.run()} busy={remove.busy} />
+        : <MailboxForm path={path} current={current} defaultName={defaultName}
+            onSaved={() => { setEditing(false); onChanged(); }} onCancel={current ? () => setEditing(false) : undefined} />}
+      {remove.error && <p className="error">{remove.error}</p>}
+    </section>
+  );
+}
+
+/** Página "Meu e-mail" (Atendimento). Gerente também vê a equipe e conecta por alguém. */
+export function MyMailbox() {
+  const { me } = useSession();
+  const { data, error, reload } = useApi<MailboxesResp>('/mailboxes');
+  const isMgr = can(me.user.role, 'manager');
+  const [forUser, setForUser] = useState<TeamRow | null>(null);
+  return (
+    <div className="cp">
+      <h1>Meu e-mail</h1>
+      <p className="muted">
+        Conecte o seu e-mail da empresa. Os e-mails de clientes que chegarem nele aparecem na Caixa de e-mail do sistema
+        (ligados ao lead), e as suas respostas saem por ele, com a cópia na pasta Enviados. O sistema só lê a Caixa de entrada,
+        a partir de agora (não importa e-mails antigos), e ignora newsletters, respostas automáticas e e-mails de colegas.
+      </p>
+      {error && <p className="error">{error.message}</p>}
+      {data && (
+        <MailboxCard
+          title="Minha caixa" path="/mailboxes/me" current={data.mine} defaultName={me.user.name} onChanged={reload}
+          intro="Só você vê esta caixa. A senha é testada antes de salvar e fica guardada cifrada."
+          confirmText="Desconectar o seu e-mail? As conversas já recebidas continuam no sistema; e-mails novos param de chegar e as respostas voltam a sair pelo e-mail da empresa."
+        />
+      )}
+      {isMgr && data?.team && (
+        <section className="card stack" aria-label="E-mail da equipe" style={{ marginTop: '1rem' }}>
+          <h2 style={{ margin: 0 }}>E-mail da equipe</h2>
+          <p className="muted" style={{ margin: 0 }}>Quem já conectou o próprio e-mail. Você pode conectar por alguém (vai precisar da senha da caixa).</p>
+          <div className="table-scroll">
+            <table>
+              <thead><tr><th>Pessoa</th><th>E-mail conectado</th><th>Situação</th><th /></tr></thead>
+              <tbody>
+                {data.team.map((u) => (
+                  <tr key={u.user_id}>
+                    <td>{u.name}</td>
+                    <td>{u.email ?? <span className="muted">—</span>}{u.status === 'error' && u.last_error && <div className="error" style={{ fontSize: '.8rem' }}>{u.last_error}</div>}</td>
+                    <td>{statusBadge(u)}</td>
+                    <td>{u.user_id !== me.user.id && <button type="button" className="secondary sm" onClick={() => setForUser(u)}>{u.email ? 'Alterar' : 'Conectar'}</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {forUser && (
+        <div className="modal-bg" role="dialog" aria-modal="true" aria-label={`E-mail de ${forUser.name}`} onClick={() => setForUser(null)}>
+          <div className="card modal stack" onClick={(e) => e.stopPropagation()}>
+            <strong>E-mail de {forUser.name}</strong>
+            <MailboxForm path={`/mailboxes/users/${forUser.user_id}`} current={null} defaultName={forUser.name}
+              onSaved={() => { setForUser(null); reload(); }} onCancel={() => setForUser(null)} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Cartão do e-mail de marketing (Marketing › Canais). */
+export function MarketingMailbox() {
+  const { me } = useSession();
+  const { data, error, reload } = useApi<MailboxesResp>('/mailboxes');
+  if (!can(me.user.role, 'manager')) return null;
+  return (
+    <div style={{ marginTop: '1rem' }}>
+      {error && <p className="error">{error.message}</p>}
+      {data && (
+        <MailboxCard
+          title="E-mail de marketing" path="/mailboxes/marketing" current={data.marketing} defaultName="Marketing" onChanged={reload}
+          intro="Caixa usada só pelas campanhas (ex.: marketing@suaempresa.com.br). As respostas dos clientes caem nela e vão para o dono do lead (ou para o rodízio, se não for lead). Se for do mesmo domínio do e-mail da Resend acima, as campanhas saem com este endereço."
+          confirmText="Desconectar o e-mail de marketing? As respostas das próximas campanhas voltam para o e-mail da empresa."
+        />
+      )}
+    </div>
+  );
+}

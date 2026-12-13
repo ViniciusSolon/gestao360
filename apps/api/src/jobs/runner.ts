@@ -5,6 +5,7 @@ import { dispatchCampaign } from '../messaging/dispatch.js';
 import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
+import { syncMailboxes } from '../messaging/mailbox-sync.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -83,6 +84,7 @@ export async function purgeExpired(deps: Deps) {
 }
 
 const PURGE_EVERY_MS = 60 * 60 * 1000;
+const MAILBOX_EVERY_MS = 20 * 1000; // cada caixa é lida no máximo a cada ~1 min (regra no banco)
 
 export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
   let stopped = false;
@@ -102,6 +104,18 @@ export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
     if (!stopped) setTimeout(tick, intervalMs);
   };
   setTimeout(tick, intervalMs);
+
+  // Caixas de e-mail próprias (IMAP): laço separado, para uma caixa lenta não atrasar a fila de jobs
+  const mailTick = async () => {
+    if (stopped) return;
+    try {
+      await syncMailboxes(deps);
+    } catch (e) {
+      console.error('[worker] caixas de e-mail', (e as Error).message);
+    }
+    if (!stopped) setTimeout(mailTick, MAILBOX_EVERY_MS);
+  };
+  setTimeout(mailTick, intervalMs);
   return () => {
     stopped = true;
   };

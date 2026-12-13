@@ -16,12 +16,17 @@
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.0",
     "fastify": "^5.12.8",
+    "imapflow": "^1.7.8",
+    "mailparser": "^3.15.4",
+    "nodemailer": "^6.10.1",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/mailparser": "^3.9.0",
     "@types/node": "^26.6.6",
+    "@types/nodemailer": "^6.4.24",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",

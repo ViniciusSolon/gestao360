@@ -544,8 +544,10 @@ function ImportCsv({ onDone }: { onDone: () => void }) {
   const [csv, setCsv] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [res, setRes] = useState<any>(null);
-  const run = useSubmit(async (dryRun: boolean) => {
-    const r = await api('/carteira/import', { method: 'POST', body: { csv, dryRun } });
+  // O texto vai como argumento: logo depois do setCsv o estado ainda não mudou
+  const run = useSubmit(async (dryRun: boolean, text: string | null) => {
+    if (!text) return;
+    const r = await api('/carteira/import', { method: 'POST', body: { csv: text, dryRun } });
     setRes(r);
     if (!dryRun) { setCsv(null); onDone(); }
   });
@@ -562,13 +564,13 @@ function ImportCsv({ onDone }: { onDone: () => void }) {
         let text = new TextDecoder('utf-8').decode(buf);
         if (text.includes('�')) text = new TextDecoder('windows-1252').decode(buf); // Excel em português
         setCsv(text); setName(file.name);
-        run.run(true);
+        run.run(true, text);
       }} />
       {res && (
         <div className="cart-import">
           <p><b>{res.dryRun ? `Simulação de ${name}` : 'Importado'}:</b> {res.inserted} compra(s) {res.dryRun ? 'a importar' : 'importada(s)'}, {res.duplicates} já existiam, {res.createdCustomers} cliente(s) novo(s), {res.errorCount} linha(s) com erro.</p>
           {res.errors.length > 0 && <ul className="error">{res.errors.slice(0, 15).map((e: any) => <li key={`${e.line}-${e.error}`}>Linha {e.line}: {e.error}</li>)}</ul>}
-          {res.dryRun && csv && res.inserted > 0 && <button disabled={run.busy} onClick={() => run.run(false)}>Confirmar importação</button>}
+          {res.dryRun && csv && res.inserted > 0 && <button disabled={run.busy} onClick={() => run.run(false, csv)}>Confirmar importação</button>}
         </div>
       )}
       {run.error && <p className="error">{run.error}</p>}

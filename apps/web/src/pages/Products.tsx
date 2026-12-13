@@ -166,7 +166,7 @@ function CostCell({ p, onChanged }: { p: Product; onChanged: () => void }) {
   const margin = cost !== null && price > 0 ? (price - cost) / price : null;
   return (
     <button type="button" className="link-btn cost-btn" onClick={() => { setV(cost === null ? '' : (cost / 100).toFixed(2).replace('.', ',')); setEditing(true); }}>
-      {cost === null ? 'cadastrar custo' : <>{brl(cost)}{margin !== null && <small className={`cell-sub ${margin < 0 ? 'error' : 'muted'}`}>margem {Math.round(margin * 1000) / 10}%</small>}</>}
+      {cost === null ? 'cadastrar custo' : <>{brl(cost)}{margin !== null && <small className={`cell-sub ${margin < 0 ? 'error' : 'muted'}`}>margem {(Math.round(margin * 1000) / 10).toLocaleString('pt-BR')}%</small>}</>}
     </button>
   );
 }

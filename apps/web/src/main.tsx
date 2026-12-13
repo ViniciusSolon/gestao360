@@ -16,6 +16,8 @@ import { GoalsAdmin } from './pages/Metas';
 import { CarteiraDetail, CarteiraHealth, CarteiraList } from './pages/Carteira';
 import { AdminOnly, AppIndex, GroupIndex, ManagerOnly, OrgIndex, RequireFeature } from './pages/Guards';
 import { AccessAdmin } from './pages/AccessAdmin';
+import { LeverAI } from './pages/LeverAI';
+import { ProductMetrics } from './pages/ProductMetrics';
 import { Atendimento } from './pages/Atendimento';
 import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
@@ -54,7 +56,9 @@ createRoot(document.getElementById('root')!).render(
           <Route path="atendimento/whatsapp" element={<RequireFeature k="atendimento.whatsapp"><Atendimento channel="whatsapp" /></RequireFeature>} />
           <Route path="atendimento/email" element={<RequireFeature k="atendimento.email"><Atendimento channel="email" /></RequireFeature>} />
           <Route path="atendimento/meu-email" element={<Navigate to="/app/atendimento/email" replace />} />
+          <Route path="leverai" element={<RequireFeature k="leverai"><LeverAI /></RequireFeature>} />
           <Route path="indicadores" element={<IndicadoresIndex />} />
+          <Route path="indicadores/produtos" element={<RequireFeature k="indicadores.produtos"><ProductMetrics /></RequireFeature>} />
           <Route path="indicadores/pessoal" element={<RequireFeature k="indicadores.pessoal"><Pessoal /></RequireFeature>} />
           <Route path="indicadores/gestao" element={<RequireFeature k="indicadores.gestao"><Gestao /></RequireFeature>}>
             <Route index element={<Navigate to="/app/indicadores/gestao/comercial" replace />} />

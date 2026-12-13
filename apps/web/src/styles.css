@@ -855,3 +855,26 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .acc-check input:disabled + span { color: var(--muted); }
 .acc-arrows { margin-left: auto; display: inline-flex; gap: .25rem; }
 .acc-arrows button { padding: .15rem .55rem; min-width: 2rem; }
+
+/* Indicadores › Produtos */
+.pm-table th, .pm-table td { white-space: nowrap; }
+.pm-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.pm small.up { color: var(--ok-fg, #16a34a); }
+.pm small.down { color: var(--danger, #dc2626); }
+
+/* LeverAI */
+.ai-chat { display: flex; flex-direction: column; gap: .75rem; padding: 0; overflow: hidden; margin-top: 1rem; }
+.ai-log { display: flex; flex-direction: column; gap: .75rem; padding: 1rem; min-height: 320px; max-height: calc(100vh - 330px); overflow-y: auto; }
+.ai-empty p { margin: 0 0 .75rem; }
+.ai-suggest { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .5rem; }
+.ai-suggest button { text-align: left; white-space: normal; line-height: 1.3; }
+.ai-msg { display: flex; flex-direction: column; gap: .2rem; max-width: min(760px, 92%); }
+.ai-msg.user { align-self: flex-end; align-items: flex-end; }
+.ai-who { font-size: .72rem; color: var(--muted); }
+.ai-bubble { padding: .6rem .85rem; border-radius: 12px; background: var(--border); line-height: 1.5; overflow-wrap: anywhere; }
+.ai-msg.user .ai-bubble { background: var(--primary); color: var(--on-primary); }
+.ai-msg.err .ai-bubble { background: var(--warn-bg); color: var(--warn-fg); }
+.ai-bubble p { margin: 0 0 .5rem; } .ai-bubble p:last-child { margin-bottom: 0; }
+.ai-bubble ul, .ai-bubble ol { margin: .25rem 0 .5rem; padding-left: 1.2rem; }
+.ai-form { display: flex; gap: .5rem; align-items: flex-end; padding: .75rem; border-top: 1px solid var(--border); }
+.ai-form textarea { resize: vertical; min-height: 2.6rem; max-height: 10rem; }

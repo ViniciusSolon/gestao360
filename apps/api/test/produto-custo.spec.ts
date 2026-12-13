@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createProduct, createTestApp, resetDb, signup, type TestCtx } from './helpers.js';
+import { randomUUID } from 'node:crypto';
+import { addMember, call, createLead, createProduct, createTestApp, resetDb, signup, type TestCtx } from './helpers.js';
 
 let t: TestCtx;
 beforeAll(async () => { t = await createTestApp(); });
@@ -43,5 +44,30 @@ describe('Custo do produto', () => {
     const other = await signup(t.app);
     expect((await asRole(other.tenantId, other.userId, 'owner', 'SELECT cost_cents FROM product_costs')).rows).toEqual([]);
     expect((await asRole(s.tenantId, s.userId, 'owner', 'SELECT cost_cents FROM product_costs')).rows).toEqual([{ cost_cents: '4200' }]);
+  });
+
+  it('custo e margem nunca vão para a proposta: tela, lista, textos de envio e dados do PDF/link do cliente', async () => {
+    const s = await signup(t.app);
+    const prod = await createProduct(t.app, s, { priceCents: 10000, costCents: 6543 });
+    const lead = await createLead(t.app, s, { phone: '+5521969252843', email: 'cliente@exemplo.com' });
+    const created = await call(t.app, s, 'POST', '/api/proposals', { leadId: lead.id, items: [{ productId: prod.id, quantity: 2 }] }, { 'idempotency-key': randomUUID() });
+    expect(created.statusCode).toBe(201);
+    const p = created.json();
+    const outputs: unknown[] = [
+      p,
+      (await call(t.app, s, 'GET', `/api/proposals/${p.id}`)).json(),
+      (await call(t.app, s, 'GET', '/api/proposals')).json(),
+      (await call(t.app, s, 'POST', `/api/proposals/${p.id}/share/link`)).json(),
+    ];
+    const wa = await call(t.app, s, 'POST', `/api/proposals/${p.id}/share/whatsapp`);
+    outputs.push(wa.json());
+    const token = String(wa.json().url).split('/').pop();
+    // exatamente o que o PDF do cliente recebe para desenhar
+    outputs.push((await t.db.withAnon((c) => c.query('SELECT proposal_by_share_token($1) AS d', [token]))).rows[0].d);
+    const pdf = await call(t.app, s, 'GET', `/api/proposals/${p.id}/pdf`);
+    expect(pdf.statusCode).toBe(200);
+    const all = JSON.stringify(outputs);
+    expect(all).toContain('10000'); // o preço está lá
+    for (const leak of ['6543', '65,43', '65.43', '3457', '34,57', 'cost', 'custo', 'margin', 'margem']) expect(all.toLowerCase()).not.toContain(leak);
   });
 });

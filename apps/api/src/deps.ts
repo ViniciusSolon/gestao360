@@ -3,6 +3,7 @@ import type { Db } from './db/db.js';
 import type { BillingGateway } from './billing/gateway.js';
 import type { EmailSender } from './email/email.js';
 import type { MessagingProviders } from './messaging/providers.js';
+import type { AiModel } from './ai/model.js';
 
 /** Dependências injetadas (facilita trocar serviços externos nos testes). */
 export interface Deps {
@@ -12,4 +13,6 @@ export interface Deps {
   email: EmailSender;
   /** Envio das campanhas (contas de cada empresa) */
   messaging: MessagingProviders;
+  /** LeverAI (null = sem chave configurada) */
+  ai?: AiModel | null;
 }

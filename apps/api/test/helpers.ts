@@ -10,6 +10,21 @@ import type { EmailMessage, EmailSender } from '../src/email/email.js';
 import type { Deps } from '../src/deps.js';
 import { provisionTenant } from '../src/lib/tenants.js';
 import { FakeProviders } from '../src/messaging/providers.js';
+import type { AiMessage, AiModel, AiRequest } from '../src/ai/model.js';
+
+/** Modelo do LeverAI roteirizado: o único dublê é o serviço externo; banco e regras são reais. */
+export class ScriptedAi implements AiModel {
+  readonly model = 'modelo-de-teste';
+  requests: AiRequest[] = [];
+  script: ((req: AiRequest, n: number) => Partial<AiMessage>)[] = [];
+  async create(req: AiRequest): Promise<AiMessage> {
+    // guarda uma cópia: o servidor continua acrescentando mensagens ao mesmo array
+    this.requests.push(structuredClone(req));
+    const step = this.script.shift();
+    if (!step) throw new Error('roteiro do modelo acabou');
+    return { id: `msg_${this.requests.length}`, type: 'message', role: 'assistant', model: this.model, stop_reason: 'end_turn', content: [], ...step(req, this.requests.length) } as AiMessage;
+  }
+}
 
 export const WEBHOOK_SECRET = 'whsec_test_' + 'x'.repeat(32);
 export const ORIGIN = 'http://localhost:5173';
@@ -34,6 +49,7 @@ export interface TestCtx {
   email: RecordingEmail;
   db: Db;
   messaging: FakeProviders;
+  ai: ScriptedAi;
 }
 
 export async function createTestApp(env: Record<string, string | undefined> = {}): Promise<TestCtx> {
@@ -56,9 +72,10 @@ export async function createTestApp(env: Record<string, string | undefined> = {}
   const gateway = new FakeGateway();
   const email = new RecordingEmail();
   const messaging = new FakeProviders();
-  const deps: Deps = { config, db, gateway, email, messaging };
+  const ai = new ScriptedAi();
+  const deps: Deps = { config, db, gateway, email, messaging, ai };
   const app = await buildApp(deps);
-  const ctx = { app, deps, gateway, email, db, messaging };
+  const ctx = { app, deps, gateway, email, db, messaging, ai };
   ctxByApp.set(app, ctx);
   return ctx;
 }

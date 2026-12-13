@@ -16,6 +16,7 @@ export const GROUPS: Record<string, { label: string; base: string }> = {
   cadastros: { label: 'Cadastros', base: '/app/cadastros' },
   agenda: { label: 'Agenda', base: '/app/agenda' },
   propostas: { label: 'Propostas', base: '/app/propostas' },
+  leverai: { label: 'LeverAI', base: '/app/leverai' },
 };
 
 export const ITEMS: Record<string, { group: string; label: string; to: string }> = {
@@ -25,6 +26,7 @@ export const ITEMS: Record<string, { group: string; label: string; to: string }>
   'carteira.saude': { group: 'carteira', label: 'Saúde da carteira', to: '/app/carteira-saude' },
   'indicadores.gestao': { group: 'indicadores', label: 'Gestão', to: '/app/indicadores/gestao' },
   'indicadores.pessoal': { group: 'indicadores', label: 'Pessoal', to: '/app/indicadores/pessoal' },
+  'indicadores.produtos': { group: 'indicadores', label: 'Produtos', to: '/app/indicadores/produtos' },
   'marketing.campanhas': { group: 'marketing', label: 'Campanhas', to: '/app/marketing/campanhas' },
   'marketing.canais': { group: 'marketing', label: 'Canais', to: '/app/marketing/canais' },
   'organizacao.usuarios': { group: 'organizacao', label: 'Usuários', to: '/app/organizacao/usuarios' },
@@ -35,6 +37,7 @@ export const ITEMS: Record<string, { group: string; label: string; to: string }>
   'cadastros.leads': { group: 'cadastros', label: 'Cadastro de Leads', to: '/app/cadastros/leads' },
   agenda: { group: 'agenda', label: 'Agenda', to: '/app/agenda' },
   propostas: { group: 'propostas', label: 'Propostas', to: '/app/propostas' },
+  leverai: { group: 'leverai', label: 'LeverAI', to: '/app/leverai' },
 };
 
 /** Menu do cargo: grupos na ordem, cada um com as abas visíveis na ordem. Grupo sem aba visível some. */

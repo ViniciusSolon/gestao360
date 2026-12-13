@@ -14,7 +14,8 @@ import { LeadDetail } from './pages/LeadDetail';
 import { Agenda } from './pages/Agenda';
 import { GoalsAdmin } from './pages/Metas';
 import { CarteiraDetail, CarteiraHealth, CarteiraList } from './pages/Carteira';
-import { AdminOnly, ManagerOnly, OrgIndex } from './pages/Guards';
+import { AdminOnly, AppIndex, GroupIndex, ManagerOnly, OrgIndex, RequireFeature } from './pages/Guards';
+import { AccessAdmin } from './pages/AccessAdmin';
 import { Atendimento } from './pages/Atendimento';
 import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
@@ -48,14 +49,14 @@ createRoot(document.getElementById('root')!).render(
         </Route>
         <Route path="/app" element={<SessionProvider><AppLayout /></SessionProvider>}>
           {/* Atendimento é o primeiro item do menu; o app abre nele */}
-          <Route index element={<Navigate to="/app/atendimento/whatsapp" replace />} />
-          <Route path="atendimento" element={<Navigate to="/app/atendimento/whatsapp" replace />} />
-          <Route path="atendimento/whatsapp" element={<Atendimento channel="whatsapp" />} />
-          <Route path="atendimento/email" element={<Atendimento channel="email" />} />
+          <Route index element={<AppIndex />} />
+          <Route path="atendimento" element={<GroupIndex group="atendimento" />} />
+          <Route path="atendimento/whatsapp" element={<RequireFeature k="atendimento.whatsapp"><Atendimento channel="whatsapp" /></RequireFeature>} />
+          <Route path="atendimento/email" element={<RequireFeature k="atendimento.email"><Atendimento channel="email" /></RequireFeature>} />
           <Route path="atendimento/meu-email" element={<Navigate to="/app/atendimento/email" replace />} />
           <Route path="indicadores" element={<IndicadoresIndex />} />
-          <Route path="indicadores/pessoal" element={<Pessoal />} />
-          <Route path="indicadores/gestao" element={<Gestao />}>
+          <Route path="indicadores/pessoal" element={<RequireFeature k="indicadores.pessoal"><Pessoal /></RequireFeature>} />
+          <Route path="indicadores/gestao" element={<RequireFeature k="indicadores.gestao"><Gestao /></RequireFeature>}>
             <Route index element={<Navigate to="/app/indicadores/gestao/comercial" replace />} />
             <Route path="comercial" element={<Dashboard />} />
             <Route path="marketing" element={<Marketing />} />
@@ -63,32 +64,33 @@ createRoot(document.getElementById('root')!).render(
           {/* endereços antigos */}
           <Route path="indicadores/marketing" element={<Navigate to="/app/indicadores/gestao/marketing" replace />} />
           <Route path="indicadores/comercial" element={<Navigate to="/app/indicadores/gestao/comercial" replace />} />
-          <Route path="marketing" element={<Navigate to="/app/marketing/campanhas" replace />} />
-          <Route path="marketing/campanhas" element={<CampaignsHome />} />
-          <Route path="marketing/campanhas/nova" element={<CampaignEditor />} />
-          <Route path="marketing/campanhas/:id" element={<CampaignView />} />
-          <Route path="marketing/campanhas/:id/editar" element={<CampaignEditor />} />
-          <Route path="marketing/canais" element={<Channels />} />
-          <Route path="funil" element={<KanbanIndex />} />
-          <Route path="funil/:pipelineId" element={<Kanban />} />
+          <Route path="marketing" element={<GroupIndex group="marketing" />} />
+          <Route path="marketing/campanhas" element={<RequireFeature k="marketing.campanhas"><CampaignsHome /></RequireFeature>} />
+          <Route path="marketing/campanhas/nova" element={<RequireFeature k="marketing.campanhas"><CampaignEditor /></RequireFeature>} />
+          <Route path="marketing/campanhas/:id" element={<RequireFeature k="marketing.campanhas"><CampaignView /></RequireFeature>} />
+          <Route path="marketing/campanhas/:id/editar" element={<RequireFeature k="marketing.campanhas"><CampaignEditor /></RequireFeature>} />
+          <Route path="marketing/canais" element={<RequireFeature k="marketing.canais"><Channels /></RequireFeature>} />
+          <Route path="funil" element={<RequireFeature k="funil"><KanbanIndex /></RequireFeature>} />
+          <Route path="funil/:pipelineId" element={<RequireFeature k="funil"><Kanban /></RequireFeature>} />
           <Route path="leads/:id" element={<LeadDetail />} />
-          <Route path="agenda" element={<Agenda />} />
-          <Route path="carteira" element={<CarteiraList />} />
-          <Route path="carteira/:id" element={<CarteiraDetail />} />
-          <Route path="carteira-saude" element={<ManagerOnly><CarteiraHealth /></ManagerOnly>} />
+          <Route path="agenda" element={<RequireFeature k="agenda"><Agenda /></RequireFeature>} />
+          <Route path="carteira" element={<RequireFeature k="carteira.clientes"><CarteiraList /></RequireFeature>} />
+          <Route path="carteira/:id" element={<RequireFeature k="carteira.clientes"><CarteiraDetail /></RequireFeature>} />
+          <Route path="carteira-saude" element={<RequireFeature k="carteira.saude"><CarteiraHealth /></RequireFeature>} />
           <Route path="produtos" element={<Navigate to="/app/cadastros/produtos" replace />} />
-          <Route path="cadastros" element={<Navigate to="/app/cadastros/produtos" replace />} />
-          <Route path="cadastros/produtos" element={<Products />} />
-          <Route path="cadastros/leads" element={<LeadsRegistry />} />
-          <Route path="propostas" element={<Proposals />} />
-          <Route path="propostas/nova" element={<ProposalNew />} />
-          <Route path="propostas/:id" element={<ProposalView />} />
+          <Route path="cadastros" element={<GroupIndex group="cadastros" />} />
+          <Route path="cadastros/produtos" element={<RequireFeature k="cadastros.produtos"><Products /></RequireFeature>} />
+          <Route path="cadastros/leads" element={<RequireFeature k="cadastros.leads"><LeadsRegistry /></RequireFeature>} />
+          <Route path="propostas" element={<RequireFeature k="propostas"><Proposals /></RequireFeature>} />
+          <Route path="propostas/nova" element={<RequireFeature k="propostas"><ProposalNew /></RequireFeature>} />
+          <Route path="propostas/:id" element={<RequireFeature k="propostas"><ProposalView /></RequireFeature>} />
           <Route path="equipe" element={<Navigate to="/app/organizacao/usuarios" replace />} />
           <Route path="organizacao" element={<OrgIndex />} />
-          <Route path="organizacao/metas" element={<ManagerOnly><GoalsAdmin /></ManagerOnly>} />
-          <Route path="organizacao/usuarios" element={<AdminOnly><Users /></AdminOnly>} />
-          <Route path="organizacao/usuarios/novo" element={<AdminOnly><UserForm /></AdminOnly>} />
-          <Route path="organizacao/usuarios/:id" element={<AdminOnly><UserForm /></AdminOnly>} />
+          <Route path="organizacao/acesso" element={<AdminOnly><RequireFeature k="organizacao.acesso"><AccessAdmin /></RequireFeature></AdminOnly>} />
+          <Route path="organizacao/metas" element={<ManagerOnly><RequireFeature k="organizacao.metas"><GoalsAdmin /></RequireFeature></ManagerOnly>} />
+          <Route path="organizacao/usuarios" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><Users /></RequireFeature></AdminOnly>} />
+          <Route path="organizacao/usuarios/novo" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />
+          <Route path="organizacao/usuarios/:id" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />
           {/* Assinatura saiu do app dos clientes: links antigos voltam para o início */}
           <Route path="assinatura/*" element={<Navigate to="/app" replace />} />
         </Route>

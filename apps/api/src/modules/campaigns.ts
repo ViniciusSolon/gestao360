@@ -13,7 +13,7 @@ import { enqueue } from '../jobs/queue.js';
 import { smsSegments } from '../messaging/render.js';
 import type { Channel } from '../messaging/providers.js';
 import { CHANNELS, requireChannelKey } from './channels.js';
-import { guard, idParam, params } from './common.js';
+import { featureGuard, guard, idParam, params } from './common.js';
 
 /** Máximo de destinatários por campanha no MVP (proteção contra disparo acidental gigante). */
 export const MAX_RECIPIENTS = 20000;
@@ -108,7 +108,9 @@ const emptyStats = () => ({ total: 0, pending: 0, sending: 0, sent: 0, failed: 0
 
 export async function campaignRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
-  const pre = { preHandler: guard(deps, 'manager') };
+  const pre = { preHandler: featureGuard(deps, 'marketing.campanhas') };
+  /** Lista de descadastro: gestão da empresa toda, segue só para gerente ou acima. */
+  const mgr = { preHandler: guard(deps, 'manager') };
 
   app.get('/campaigns', pre, async (req) => {
     const a = authOf(req);
@@ -270,14 +272,14 @@ export async function campaignRoutes(app: FastifyInstance, deps: Deps) {
     return p;
   };
 
-  app.get('/opt-outs', pre, async (req) => {
+  app.get('/opt-outs', mgr, async (req) => {
     const a = authOf(req);
     return db.withAuth(a, async (c) =>
       (await c.query('SELECT channel, address, source, created_at FROM contact_opt_outs ORDER BY created_at DESC LIMIT 1000')).rows,
     );
   });
 
-  app.post('/opt-outs', pre, async (req, reply) => {
+  app.post('/opt-outs', mgr, async (req, reply) => {
     const a = authOf(req);
     const b = optOutBody.parse(req.body);
     const address = normalizeAddress(b.channel, b.address);
@@ -287,7 +289,7 @@ export async function campaignRoutes(app: FastifyInstance, deps: Deps) {
     return reply.status(201).send({ channel: b.channel, address });
   });
 
-  app.delete('/opt-outs', pre, async (req) => {
+  app.delete('/opt-outs', mgr, async (req) => {
     const a = authOf(req);
     const b = optOutBody.parse(req.query);
     const address = normalizeAddress(b.channel, b.address);

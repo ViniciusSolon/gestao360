@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState, type FormEvent } from 'react';
 import { Navigate } from 'react-router-dom';
 import { api, brl, can, dateBR, LEGACY_SOURCES, SOURCES, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
-import { indicatorTabs } from './Layout';
+import { firstOf } from '../lib/access';
 
 // ---------------------------------------------------------------------------
 // Tipos da resposta de GET /api/marketing
@@ -23,7 +23,7 @@ interface MarketingData {
 /** /app e /app/indicadores abrem a primeira aba permitida (Marketing para gerente+). */
 export function IndicadoresIndex() {
   const { me } = useSession();
-  return <Navigate to={indicatorTabs(me.user.role)[0].to} replace />;
+  return <Navigate to={firstOf(me.access, 'indicadores') ?? '/app'} replace />;
 }
 
 const LABEL: Record<MetricKey, string> = { cost: 'Cost', leads: 'Leads', deals: 'Deals', gains: 'Gains', cpl: 'CPL', cpd: 'CPD', cac: 'CAC', roi: 'ROI' };
@@ -69,7 +69,7 @@ export function Marketing() {
   const [goalFor, setGoalFor] = useState<Kpi | null>(null);
   const editable = can(me.user.role, 'manager');
 
-  if (!can(me.user.role, 'manager')) return <Navigate to="/app/indicadores/comercial" replace />;
+  if (!me.access.items['indicadores.gestao']) return <Navigate to="/app/indicadores/pessoal" replace />;
   return (
     <div>
       <div className="mk-head">

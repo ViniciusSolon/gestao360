@@ -453,9 +453,12 @@ function History({ cust }: { cust: any }) {
 const pct = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`);
 
 export function CarteiraHealth() {
+  const { me } = useSession();
+  // Tela pode ser liberada para vendedor (Gestão de acesso): ele vê a própria carteira; as ações de gestão ficam com o gerente
+  const isMgr = can(me.user.role, 'manager');
   const [month, setMonth] = useState(todayISO().slice(0, 7));
   const { data: h, reload } = useApi<any>(`/carteira/health?month=${month}`);
-  const users = useApi<any[]>('/users');
+  const users = useApi<any[]>(isMgr ? '/users' : null);
   const nav = useNavigate();
   const t = h?.totals;
   const delta = t && t.ticketCents !== null && t.ticketPrevCents ? (t.ticketCents - t.ticketPrevCents) / t.ticketPrevCents : null;
@@ -523,12 +526,14 @@ export function CarteiraHealth() {
             </section>
           </div>
 
-          <h2 style={{ marginTop: '1.5rem' }}>Montar e manter a carteira</h2>
-          <div className="cart-cols">
-            <ImportCsv onDone={reload} />
-            <WonLeads users={users.data ?? []} onDone={reload} />
-            <TransferAll users={users.data ?? []} onDone={reload} />
-          </div>
+          {isMgr && <>
+            <h2 style={{ marginTop: '1.5rem' }}>Montar e manter a carteira</h2>
+            <div className="cart-cols">
+              <ImportCsv onDone={reload} />
+              <WonLeads users={users.data ?? []} onDone={reload} />
+              <TransferAll users={users.data ?? []} onDone={reload} />
+            </div>
+          </>}
         </>
       )}
     </div>

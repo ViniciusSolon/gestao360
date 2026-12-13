@@ -5,48 +5,7 @@ import { useSession } from '../lib/session';
 import { createPipelineInteractive, usePipelines } from '../lib/pipelines';
 import { ThemeToggle } from '../lib/theme';
 import { CallDock } from '../lib/calls';
-
-/** Abas de Indicadores. A primeira é Marketing (gerente para cima). */
-export function indicatorTabs(role: Parameters<typeof can>[0]) {
-  return [
-    ...(can(role, 'manager') ? [{ to: '/app/indicadores/gestao', label: 'Gestão' }] : []),
-    { to: '/app/indicadores/pessoal', label: 'Pessoal' },
-  ];
-}
-
-/** Atendimento: primeiro item do menu. */
-export const atendimentoTabs = [
-  { to: '/app/atendimento/whatsapp', label: 'WhatsApp' },
-  { to: '/app/atendimento/email', label: 'Caixa de e-mail' },
-];
-
-/** Carteira (recompra): clientes de todos; saúde da carteira só gerente para cima. */
-export function carteiraTabs(role: Parameters<typeof can>[0]) {
-  return [
-    { to: '/app/carteira', label: 'Clientes' },
-    ...(can(role, 'manager') ? [{ to: '/app/carteira-saude', label: 'Saúde da carteira' }] : []),
-  ];
-}
-
-/** Abas de Marketing (gerente para cima). */
-export const marketingTabs = [
-  { to: '/app/marketing/campanhas', label: 'Campanhas' },
-  { to: '/app/marketing/canais', label: 'Canais' },
-];
-
-/** Cadastros: Produtos e Cadastro de Leads. */
-export const cadastroTabs = [
-  { to: '/app/cadastros/produtos', label: 'Produtos' },
-  { to: '/app/cadastros/leads', label: 'Cadastro de Leads' },
-];
-
-/** Abas de Organização (administrador para cima). */
-export function orgTabs(role: Parameters<typeof can>[0]) {
-  return [
-    ...(can(role, 'admin') ? [{ to: '/app/organizacao/usuarios', label: 'Usuários' }] : []),
-    { to: '/app/organizacao/metas', label: 'Gestão de metas' },
-  ];
-}
+import { menuOf } from '../lib/access';
 
 /** Grupo expansível do menu: clicar abre as abas e já leva para a primeira. */
 function NavGroup({ id, label, base, tabs, alsoActive, extra }: { id: string; label: string; base: string; tabs: { to: string; label: string }[]; alsoActive?: boolean; extra?: ReactNode }) {
@@ -93,23 +52,24 @@ export function AppLayout() {
       <nav className="side">
         <div className="brand">Lever 360</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
-        <NavGroup id="nav-atendimento" label="Atendimento" base="/app/atendimento" tabs={atendimentoTabs} />
-        <NavGroup id="nav-carteira" label="Carteira" base="/app/carteira" tabs={carteiraTabs(me.user.role)} />
-        <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" tabs={indicatorTabs(me.user.role)} />
-        {can(me.user.role, 'manager') && <NavGroup id="nav-marketing" label="Marketing" base="/app/marketing" tabs={marketingTabs} />}
-        {can(me.user.role, 'manager') && <NavGroup id="nav-org" label="Organização" base="/app/organizacao" tabs={orgTabs(me.user.role)} />}
-        <NavGroup
-          id="nav-funis" label="Funil (Kanban)" base="/app/funil"
-          tabs={(pipelines.data ?? []).map((p) => ({ to: `/app/funil/${p.id}`, label: p.name }))}
-          extra={can(me.user.role, 'admin') && (
-            <button type="button" className="nav-add" onClick={async () => {
-              try { const p = await createPipelineInteractive(); if (p) nav(`/app/funil/${p.id}`); } catch (e) { alert((e as Error).message); }
-            }}>+ Novo funil</button>
-          )}
-        />
-        <NavGroup id="nav-cadastros" label="Cadastros" base="/app/cadastros" tabs={cadastroTabs} />
-        <NavLink to="/app/agenda">Agenda</NavLink>
-        <NavLink to="/app/propostas">Propostas</NavLink>
+        {/* Menu montado pela Gestão de acesso: o que o cargo vê e em que ordem */}
+        {menuOf(me.access).map((g) => {
+          if (g.key === 'funil') {
+            return (
+              <NavGroup
+                key={g.key} id="nav-funis" label={g.label} base={g.base}
+                tabs={(pipelines.data ?? []).map((p) => ({ to: `/app/funil/${p.id}`, label: p.name }))}
+                extra={can(me.user.role, 'admin') && (
+                  <button type="button" className="nav-add" onClick={async () => {
+                    try { const p = await createPipelineInteractive(); if (p) nav(`/app/funil/${p.id}`); } catch (e) { alert((e as Error).message); }
+                  }}>+ Novo funil</button>
+                )}
+              />
+            );
+          }
+          if (g.tabs.length === 1 && g.tabs[0].key === g.key) return <NavLink key={g.key} to={g.tabs[0].to}>{g.label}</NavLink>;
+          return <NavGroup key={g.key} id={`nav-${g.key}`} label={g.label} base={g.base} tabs={g.tabs} />;
+        })}
         <div className="spacer" />
         <ThemeToggle />
         <button className="secondary" onClick={logout}>Sair</button>

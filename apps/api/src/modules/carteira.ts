@@ -11,7 +11,7 @@ import {
   DELAY_REASONS, RISCO_GESTOR_DIAS, addDays, cycleOf, nineAmSP, parsePurchasesCsv, posVendaKey, suggestedCycle, todaySP,
   type CycleInfo,
 } from '../lib/carteira.js';
-import { guard, idParam, optionalText, params } from './common.js';
+import { featureGuard, guard, idParam, optionalText, params } from './common.js';
 
 const cnpjField = z
   .string()
@@ -504,7 +504,7 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** Saúde da carteira (gestor): indicadores do mês, faixas por vendedor e alertas. */
-  app.get('/carteira/health', { preHandler: guard(deps, 'manager') }, async (req) => {
+  app.get('/carteira/health', { preHandler: featureGuard(deps, 'carteira.saude') }, async (req) => {
     const a = authOf(req);
     const q = monthQuery.parse(req.query);
     const today = todaySP();

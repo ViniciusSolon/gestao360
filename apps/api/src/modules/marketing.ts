@@ -6,7 +6,7 @@ import { authOf } from '../auth/guards.js';
 import { notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { SOURCES, SOURCE_KEYS, SOURCE_LABEL } from '../lib/sources.js';
-import { guard, idParam, optionalText, params } from './common.js';
+import { featureGuard, guard, idParam, optionalText, params } from './common.js';
 
 /**
  * Painel de Marketing (gerente para cima).
@@ -121,9 +121,11 @@ function sum(list: Iterable<Counts>): Counts {
 
 export async function marketingRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
-  const pre = { preHandler: guard(deps, 'manager') };
+  const pre = { preHandler: featureGuard(deps, 'indicadores.gestao', 'manager') };
+  /** Leitura do painel: quem tem Indicadores › Gestão (pode ser liberado para vendedor). */
+  const view = { preHandler: featureGuard(deps, 'indicadores.gestao') };
 
-  app.get('/marketing', pre, async (req) => {
+  app.get('/marketing', view, async (req) => {
     const a = authOf(req);
     const q = dashQuery.parse(req.query);
     const to = q.to ?? todaySP();
@@ -217,7 +219,7 @@ export async function marketingRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
 
-  app.get('/marketing/spend', pre, async (req) => {
+  app.get('/marketing/spend', view, async (req) => {
     const a = authOf(req);
     const q = z.object({ from: dateStr, to: dateStr }).parse(req.query);
     return db.withAuth(a, async (c) =>

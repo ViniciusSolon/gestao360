@@ -8,7 +8,7 @@ import { audit } from '../lib/limits.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
 import { ProviderError, type Channel, type EmailCreds, type SmsCreds, type WhatsAppCreds } from '../messaging/providers.js';
-import { guard } from './common.js';
+import { featureGuard, guard } from './common.js';
 
 export const CHANNELS = ['email', 'whatsapp', 'sms'] as const;
 const PROVIDER: Record<Channel, 'resend' | 'meta' | 'zenvia'> = { email: 'resend', whatsapp: 'meta', sms: 'zenvia' };
@@ -62,7 +62,7 @@ export async function channelRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
 
   /** Situação dos 3 canais. Nunca devolve o token, só a dica (••••1a2b). */
-  app.get('/channels', { preHandler: guard(deps, 'manager') }, async (req) => {
+  app.get('/channels', { preHandler: featureGuard(deps, ['marketing.canais', 'marketing.campanhas']) }, async (req) => {
     const a = authOf(req);
     const rows = await db.withAuth(a, async (c) =>
       (await c.query('SELECT channel, provider, settings, secret_hint, updated_at FROM tenant_channels')).rows,

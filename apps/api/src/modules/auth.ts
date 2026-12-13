@@ -1,3 +1,4 @@
+import { loadAccess } from '../lib/access.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
@@ -86,7 +87,10 @@ export async function authRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/auth/me', { preHandler: sessionOnly(deps) }, async (req) => {
     const a = authOf(req);
     const usable = tenantIsUsable(a);
+    // Menu do cargo (Gestão de acesso): itens visíveis e ordem
+    const access = await db.withAuth(a, (c) => loadAccess(c, a.tenantId, a.role));
     return {
+      access,
       user: { id: a.userId, name: a.name, email: a.email, role: a.role },
       tenant: {
         id: a.tenantId,

@@ -22,6 +22,7 @@ import { whatsappRoutes } from './modules/whatsapp.js';
 import { carteiraRoutes } from './modules/carteira.js';
 import { emailRoutes } from './modules/email.js';
 import { mailboxRoutes } from './modules/mailboxes.js';
+import { accessRoutes } from './modules/access.js';
 import { billingRoutes } from './modules/billing.js';
 import { webhookRoutes } from './modules/webhooks.js';
 import { platformRoutes } from './modules/platform.js';
@@ -98,6 +99,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await whatsappRoutes(api, deps);
         await emailRoutes(api, deps);
         await mailboxRoutes(api, deps);
+        await accessRoutes(api, deps);
         await carteiraRoutes(api, deps);
         await billingRoutes(api, deps);
       },

@@ -19,8 +19,8 @@ const INACT_LABEL = { attention: 'Atenção', risk: 'Em risco', critical: 'Crít
 /** Indicadores → Gestão: Comercial e Marketing em abas (gerente para cima). */
 export function Gestao() {
   const { me } = useSession();
-  // Gestão é de gerente para cima; vendedor vai para o painel Pessoal
-  if (!can(me.user.role, 'manager')) return <Navigate to="/app/indicadores/pessoal" replace />;
+  // Gestão: padrão de gerente para cima; a Gestão de acesso pode liberar para vendedor
+  if (!me.access.items['indicadores.gestao']) return <Navigate to="/app/indicadores/pessoal" replace />;
   return (
     <div>
       <div className="page-tabs" role="tablist" aria-label="Indicadores de gestão">

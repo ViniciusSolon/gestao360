@@ -3,6 +3,8 @@ import { Navigate } from 'react-router-dom';
 import { useApi, type Role } from './api';
 
 export interface Me {
+  /** Gestão de acesso: o que o cargo vê no menu e em que ordem */
+  access: { items: Record<string, boolean>; order: string[] };
   user: { id: string; name: string; email: string; role: Role };
   tenant: { id: string; name: string; status: string; trialEndsAt: string; usable: boolean; blockedReason: string | null };
 }

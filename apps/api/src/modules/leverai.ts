@@ -8,7 +8,7 @@ import { AppError } from '../lib/errors.js';
 import { throttle } from '../lib/throttle.js';
 import { featureGuard } from './common.js';
 import { productSales } from './product-metrics.js';
-import type { AiBlock, AiMessage, AiMessageParam, AiTool, AiToolResult } from '../ai/model.js';
+import { AiProviderError, type AiBlock, type AiMessage, type AiMessageParam, type AiTool, type AiToolResult } from '../ai/model.js';
 
 /**
  * LeverAI: assistente que responde perguntas sobre a empresa usando os dados do CRM
@@ -380,8 +380,17 @@ export async function leverAiRoutes(app: FastifyInstance, deps: Deps) {
       return await runLeverAi(deps, a, b.messages);
     } catch (e) {
       if (e instanceof AppError) throw e;
-      req.log.error({ err: (e as Error)?.message }, 'leverai falhou');
-      throw new AppError(502, 'leverai_unavailable', 'O LeverAI está indisponível agora. Tente de novo em instantes.');
+      const pe = e instanceof AiProviderError ? e : null;
+      // só o motivo técnico vai para o log (nunca a conversa nem a chave)
+      req.log.error({ kind: pe?.kind ?? 'unknown', status: pe?.status, detail: pe?.detail ?? (e as Error)?.message, model: deps.ai.model }, 'leverai falhou');
+      const msg: Record<string, string> = {
+        auth: 'A chave da OpenAI foi recusada (inválida ou sem permissão). O administrador precisa conferir a OPENAI_API_KEY.',
+        quota: 'A conta da OpenAI está sem créditos ou passou do limite de gastos. O administrador precisa adicionar créditos em platform.openai.com.',
+        rate_limit: 'A OpenAI está limitando as requisições agora. Tente de novo em um minuto.',
+        model: `O modelo configurado (${deps.ai.model}) não está disponível para esta conta da OpenAI.`,
+        network: 'O servidor não conseguiu falar com a OpenAI. Tente de novo em instantes.',
+      };
+      throw new AppError(502, 'leverai_unavailable', (pe && msg[pe.kind]) || 'O LeverAI está indisponível agora. Tente de novo em instantes.');
     }
   });
 }

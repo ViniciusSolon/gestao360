@@ -230,3 +230,15 @@ describe('LeverAI', () => {
     expect(r.json().error).toBe('leverai_unavailable');
   });
 });
+
+describe('LeverAI: mensagem de falha do provedor', () => {
+  it('mostra o motivo (ex.: sem créditos) em vez de só "indisponível"', async () => {
+    const { AiProviderError } = await import('../src/ai/model.js');
+    const s = await signup(t.app);
+    t.ai.script = [() => { throw new AiProviderError('quota', 429, '429 | insufficient_quota'); }];
+    const r = await ask(s, 'oi');
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toMatchObject({ error: 'leverai_unavailable' });
+    expect(r.json().message).toContain('sem créditos');
+  });
+});

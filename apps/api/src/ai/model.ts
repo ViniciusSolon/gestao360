@@ -15,6 +15,26 @@ export interface AiTool { name: string; description: string; input_schema: Recor
 export interface AiRequest { system: string; messages: AiMessageParam[]; tools: AiTool[]; max_tokens: number }
 export interface AiMessage { stop_reason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal'; content: AiBlock[] }
 
+/** Falha do provedor, já classificada (sem conteúdo da conversa). */
+export type AiErrorKind = 'auth' | 'quota' | 'rate_limit' | 'model' | 'bad_request' | 'network' | 'provider';
+export class AiProviderError extends Error {
+  constructor(readonly kind: AiErrorKind, readonly status: number | undefined, readonly detail: string) { super(detail); }
+}
+
+export function classifyOpenAiError(e: unknown): AiProviderError {
+  if (e instanceof OpenAI.APIConnectionError) return new AiProviderError('network', undefined, e.message);
+  if (e instanceof OpenAI.APIError) {
+    const detail = [e.status, e.type, e.code, e.param, e.message].filter(Boolean).join(' | ').replace(/sk-[A-Za-z0-9_*-]+/g, 'sk-***');
+    const kind: AiErrorKind = e.status === 401 || e.status === 403 ? 'auth'
+      : e.status === 429 && (e.code === 'insufficient_quota' || e.type === 'insufficient_quota') ? 'quota'
+      : e.status === 429 ? 'rate_limit'
+      : e.status === 404 || e.code === 'model_not_found' ? 'model'
+      : e.status === 400 ? 'bad_request' : 'provider';
+    return new AiProviderError(kind, e.status, detail);
+  }
+  return new AiProviderError('provider', undefined, e instanceof Error ? e.message : String(e));
+}
+
 export interface AiModel {
   readonly model: string;
   create(req: AiRequest): Promise<AiMessage>;
@@ -68,7 +88,9 @@ export class OpenAiModel implements AiModel {
     this.client = new OpenAI({ apiKey, timeout: 120_000, maxRetries: 2 });
   }
   async create(req: AiRequest): Promise<AiMessage> {
-    const res = await this.client.chat.completions.create({
+    let res: OpenAI.Chat.ChatCompletion;
+    try {
+      res = await this.client.chat.completions.create({
       model: this.model,
       messages: toOpenAiMessages(req),
       tools: req.tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.input_schema } })),
@@ -77,7 +99,10 @@ export class OpenAiModel implements AiModel {
       ...(this.reasoning ? { reasoning_effort: this.reasoning } : {}),
       // não guardar as conversas no painel da OpenAI
       store: false,
-    });
+      });
+    } catch (e) {
+      throw classifyOpenAiError(e);
+    }
     return fromOpenAi(res);
   }
 }

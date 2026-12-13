@@ -44,3 +44,20 @@ describe('LeverAI ↔ OpenAI', () => {
     expect(fromOpenAi(res({}, 'content_filter')).stop_reason).toBe('refusal');
   });
 });
+
+import OpenAI from 'openai';
+import { classifyOpenAiError } from '../src/ai/model.js';
+
+describe('LeverAI: falhas da OpenAI', () => {
+  const gen = (status: number, body: Record<string, unknown>) => OpenAI.APIError.generate(status, { error: body }, undefined, new Headers());
+  it('classifica chave, crédito, limite, modelo e rede, sem expor a chave', () => {
+    const auth = classifyOpenAiError(gen(401, { message: 'Incorrect API key provided: sk-proj-abc123XYZ', type: 'invalid_request_error', code: 'invalid_api_key' }));
+    expect(auth.kind).toBe('auth');
+    expect(auth.detail).not.toContain('abc123XYZ');
+    expect(classifyOpenAiError(gen(429, { message: 'You exceeded your current quota', type: 'insufficient_quota', code: 'insufficient_quota' })).kind).toBe('quota');
+    expect(classifyOpenAiError(gen(429, { message: 'Rate limit reached', type: 'requests', code: 'rate_limit_exceeded' })).kind).toBe('rate_limit');
+    expect(classifyOpenAiError(gen(404, { message: 'The model does not exist', code: 'model_not_found' })).kind).toBe('model');
+    expect(classifyOpenAiError(gen(400, { message: "Unsupported value: 'reasoning_effort'", param: 'reasoning_effort' }))).toMatchObject({ kind: 'bad_request', status: 400 });
+    expect(classifyOpenAiError(new OpenAI.APIConnectionError({ message: 'Connection error.' })).kind).toBe('network');
+  });
+});

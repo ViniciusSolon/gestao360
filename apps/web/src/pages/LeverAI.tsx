@@ -13,7 +13,9 @@ type ActionStatus = 'pending' | 'done' | 'cancelled' | 'expired';
 interface ActionCard {
   id: string; kind: string; title: string; columns: { key: string; label: string }[]; rows: Record<string, string | number | null>[];
   expiresAt: string; status: ActionStatus; result?: { ok: number; falhas: { item: string; motivo: string }[] }; error?: string;
+  message?: { label: string; text: string };
 }
+const SENDS = new Set(['send_whatsapp', 'send_email']);
 interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; attachments?: Attachment[]; actions?: ActionCard[] }
 type Mode = 'pergunta' | 'agente';
 const STATUS_PT: Record<ActionStatus, string> = { pending: 'aguardando confirmação', done: 'confirmada e executada', cancelled: 'cancelada', expired: 'vencida, não executada' };
@@ -42,6 +44,12 @@ function ActionCardView({ c, onChange }: { c: ActionCard; onChange: (c: ActionCa
         <div><span className="ai-action-tag">Proposta</span> <b>{c.title}</b></div>
         <small className={`ai-action-status ${expired ? 'expired' : c.status}`}>{expired ? STATUS_PT.expired : STATUS_PT[c.status]}</small>
       </div>
+      {c.message && (
+        <div className="ai-action-msg">
+          <small className="muted">{c.message.label}</small>
+          <p>{c.message.text}</p>
+        </div>
+      )}
       {c.rows.length > 0 && (
         <div className="table-scroll">
           <table>
@@ -53,14 +61,15 @@ function ActionCardView({ c, onChange }: { c: ActionCard; onChange: (c: ActionCa
       )}
       {c.result && (
         <p className="ai-action-result" role="status">
-          ✓ {c.result.ok} feito(s){c.result.falhas.length ? `; ${c.result.falhas.length} não deu(ram) certo:` : '.'}
+          ✓ {SENDS.has(c.kind) ? `${c.result.ok} mensagem(ns) na fila de envio. Acompanhe a entrega no Atendimento` : `${c.result.ok} feito(s)`}
+          {c.result.falhas.length ? `; ${c.result.falhas.length} não deu(ram) certo:` : '.'}
         </p>
       )}
       {!!c.result?.falhas.length && <ul className="ai-action-fails">{c.result.falhas.slice(0, 20).map((f, i) => <li key={i}><b>{f.item}</b>: {f.motivo}</li>)}</ul>}
       {c.error && <p className="ai-action-error" role="alert">{c.error}</p>}
       {pending && (
         <div className="row" style={{ gap: '.4rem', marginTop: '.5rem', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => act('confirm')} disabled={!!busy}>{busy === 'confirm' ? 'Executando…' : 'Confirmar'}</button>
+          <button type="button" onClick={() => act('confirm')} disabled={!!busy}>{busy === 'confirm' ? 'Executando…' : SENDS.has(c.kind) ? 'Confirmar envio' : 'Confirmar'}</button>
           <button type="button" className="secondary" onClick={() => act('cancel')} disabled={!!busy}>Cancelar</button>
           <small className="muted" style={{ alignSelf: 'center' }}>Nada foi feito ainda. Para mudar algo, peça ao LeverAI uma nova proposta.</small>
         </div>
@@ -177,8 +186,8 @@ export function LeverAI() {
 
   const isMgr = can(me.user.role, 'manager');
   const agentSuggestions = isMgr
-    ? ['Mova para Negociação os leads em Proposta enviada parados há mais de 15 dias', 'Crie uma ligação amanhã às 10h para cada lead parado há 30 dias', 'Marque como feitas as tarefas atrasadas de hoje', 'Passe o lead mais antigo em Novo lead para o vendedor com menos leads']
-    : ['Mova para Negociação meus leads em Proposta enviada parados há 15 dias', 'Crie uma ligação amanhã às 10h para cada lead meu parado há 30 dias', 'Marque como feitas minhas tarefas atrasadas', 'Atualize a previsão de fechamento do meu maior lead para o fim do mês'];
+    ? ['Mande WhatsApp para os leads sem resposta há 30 dias', 'Mova para Negociação os leads em Proposta enviada parados há mais de 15 dias', 'Crie uma ligação amanhã às 10h para cada lead parado há 30 dias', 'Marque como feitas as tarefas atrasadas de hoje']
+    : ['Mande WhatsApp para os meus leads sem resposta há 30 dias', 'Mova para Negociação meus leads em Proposta enviada parados há 15 dias', 'Crie uma ligação amanhã às 10h para cada lead meu parado há 30 dias', 'Marque como feitas minhas tarefas atrasadas'];
   const suggestions = mode === 'agente' ? agentSuggestions : isMgr
     ? ['Como está o faturamento deste mês comparado ao mês passado?', 'Quais produtos mais venderam nos últimos 90 dias e qual a margem?', 'Quais vendedores estão abaixo do ritmo este mês?', 'Quais leads em aberto estão parados há mais de 15 dias?']
     : ['Quais dos meus leads estão parados há mais de 7 dias?', 'Como estão minhas vendas este mês?', 'Quais clientes meus passaram do prazo de recompra?', 'O que tenho na agenda esta semana?'];
@@ -221,7 +230,7 @@ export function LeverAI() {
           <h1 style={{ marginBottom: '.15rem' }}>LeverAI</h1>
           <small className="muted">
             {mode === 'agente'
-              ? `Peça ações: mover cards, criar tarefas e ligações, atualizar leads. Ele prepara e você confirma cada uma${isMgr ? '' : ' (só nos seus leads)'}.`
+              ? `Peça ações: mandar WhatsApp e e-mail, mover cards, criar tarefas, atualizar leads. Ele prepara e você confirma cada uma${isMgr ? '' : ' (só nos seus leads)'}.`
               : `Pergunte sobre vendas, leads, clientes, produtos e agenda. Ele só consulta ${isMgr ? 'os dados da empresa' : 'os seus dados'} e não altera nada.`}
           </small>
         </div>

@@ -46,10 +46,16 @@ async function loadConversation(c: Client, id: string, lock = false) {
   return r.rows[0];
 }
 
+/** Endereço de resposta da conversa (as respostas voltam para o Atendimento), se o recebimento está configurado. */
+export function inboundReplyTo(config: Deps['config'], token: string) {
+  const receiveReady = !!(config.EMAIL_INBOUND_DOMAIN && config.EMAIL_INBOUND_API_KEY && config.EMAIL_WEBHOOK_SECRET);
+  return receiveReady ? `c-${token}@${config.EMAIL_INBOUND_DOMAIN}` : undefined;
+}
+
 export async function emailRoutes(app: FastifyInstance, deps: Deps) {
   const { db, config } = deps;
   const receiveReady = !!(config.EMAIL_INBOUND_DOMAIN && config.EMAIL_INBOUND_API_KEY && config.EMAIL_WEBHOOK_SECRET);
-  const replyTo = (token: string) => (receiveReady ? `c-${token}@${config.EMAIL_INBOUND_DOMAIN}` : undefined);
+  const replyTo = (token: string) => inboundReplyTo(config, token);
 
   /** Situação da caixa (sem nenhum segredo). */
   app.get('/email/status', { preHandler: guard(deps) }, async (req) => {

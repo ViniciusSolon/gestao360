@@ -107,6 +107,8 @@ const schema = z
     /** Perguntas por pessoa por hora e por empresa por dia (controle de custo) */
     LEVERAI_USER_PER_HOUR: z.coerce.number().int().min(1).default(40),
     LEVERAI_TENANT_PER_DAY: z.coerce.number().int().min(1).default(600),
+    /** Mensagens (WhatsApp + e-mail) que cada pessoa pode mandar pelo LeverAI em 24 h. */
+    LEVERAI_MSG_PER_USER_DAY: z.coerce.number().int().min(1).default(300),
   })
   .superRefine((cfg, ctx) => {
     if (cfg.MESSAGING_MODE === 'fake' && cfg.NODE_ENV !== 'development' && cfg.NODE_ENV !== 'test') {

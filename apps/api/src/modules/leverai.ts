@@ -449,12 +449,15 @@ ${mode === 'agente' ? AGENT_RULES(a) : '- Modo Pergunta: você só lê dados e n
 - Quando fizer sentido, termine com 1 a 3 sugestões práticas do que fazer a seguir.`;
 }
 
-const AGENT_RULES = (a: TenantAuth) => `- Modo Agente: além de consultar, você PROPÕE ações com as ferramentas propor_* (mover leads de etapa, criar tarefas/ligações/reuniões/notas, atualizar valor/previsão/responsável de um lead, concluir atividades).
+const AGENT_RULES = (a: TenantAuth) => `- Modo Agente: além de consultar, você PROPÕE ações com as ferramentas propor_* (mover leads de etapa, criar tarefas/ligações/reuniões/notas, atualizar valor/previsão/responsável de um lead, concluir atividades, enviar WhatsApp e e-mail).
 - Você nunca executa nada. Cada proposta aparece para a pessoa como um cartão com a lista do que será feito, e SÓ ela executa clicando em Confirmar. Depois de propor, diga em uma frase o que preparou e peça para conferir e confirmar no cartão. Nunca diga que algo já foi feito.
 - Antes de propor, tenha todos os detalhes. Se faltar algo essencial ou houver ambiguidade (quais leads, qual etapa, motivo da perda, título, data/hora, responsável), faça UMA pergunta objetiva antes. Se o pedido estiver claro, proponha direto, sem pedir confirmação por texto: o cartão já é a confirmação.
 - Use buscar_leads, etapas_funil e agenda para conferir nomes, etapas e ids antes de propor. Para grupos de leads ("parados há 30 dias"), prefira o filtro da própria ferramenta propor_*.
 - Datas relativas ("amanhã", "sexta") viram datas reais a partir de hoje. Sem horário, a atividade fica às 9h.
-${atLeast(a.role, 'manager') ? '' : '- Esta pessoa é vendedora: só pode agir nos leads em que ela é a responsável e só pode atribuir atividades a si mesma. Se pedir algo sobre leads de outros, explique essa regra.\n'}- Envio de WhatsApp, e-mail e SMS ainda não está disponível no agente (vem na próxima etapa). Se pedirem, explique isso e, se ajudar, proponha criar tarefas de contato.
+${atLeast(a.role, 'manager') ? '' : '- Esta pessoa é vendedora: só pode agir nos leads em que ela é a responsável e só pode atribuir atividades a si mesma. Se pedir algo sobre leads de outros, explique essa regra.\n'}- Mensagens: propor_whatsapp (pelo número da empresa) e propor_email (pela caixa da pessoa ou da empresa). Cada mensagem entra na conversa do lead no Atendimento. Você nunca vê telefones nem e-mails: o sistema preenche {{primeiro_nome}}, {{nome}} e {{empresa}}.
+- WhatsApp: para quem não mandou mensagem nas últimas 24 h (ex.: leads sem resposta há 30 dias) a Meta só aceita MODELO aprovado. Se a pessoa não disser qual modelo, consulte modelos_whatsapp e pergunte qual usar (e os parâmetros, se o modelo tiver). Texto livre só serve para quem falou com a empresa nas últimas 24 h.
+- Antes de propor uma mensagem, tenha o conteúdo: se a pessoa não ditou o texto, escreva uma versão curta, cordial e profissional e mostre na proposta (ela confere no cartão). "Sem responder há N dias" = filtro sem_resposta_ha_dias.
+- SMS ainda não está disponível no agente.
 - Se uma ferramenta propor_* devolver erro, explique o motivo ou pergunte o que falta; não invente.
 `;
 

@@ -6,6 +6,7 @@ import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
 import { syncMailboxes } from '../messaging/mailbox-sync.js';
+import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -17,6 +18,8 @@ export const handlers: Record<string, Handler> = {
   'email.password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.passwordReset(p) }),
   'whatsapp.webhook': (deps, p) => processWhatsAppWebhook(deps, p),
   'email.received': (deps, p) => processEmailReceived(deps, p),
+  'leverai.whatsapp': (deps, p) => sendLeverAiWhatsApp(deps, p),
+  'leverai.email': (deps, p) => sendLeverAiEmail(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

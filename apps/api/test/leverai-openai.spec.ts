@@ -61,3 +61,51 @@ describe('LeverAI: falhas da OpenAI', () => {
     expect(classifyOpenAiError(new OpenAI.APIConnectionError({ message: 'Connection error.' })).kind).toBe('network');
   });
 });
+
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { OpenAiModel } from '../src/ai/model.js';
+
+describe('LeverAI: escolha do modelo', () => {
+  it('pula modelo que a conta não tem, lembra o que funcionou e só manda raciocínio para modelos GPT-5', async () => {
+    const seen: { model: string; reasoning?: string; store?: boolean }[] = [];
+    const available = new Set(['gpt-4.1-nano']);
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const b = JSON.parse(body);
+        seen.push({ model: b.model, reasoning: b.reasoning_effort, store: b.store });
+        res.setHeader('content-type', 'application/json');
+        if (!available.has(b.model)) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: { message: `The model \`${b.model}\` does not exist or you do not have access to it.`, type: 'invalid_request_error', code: 'model_not_found' } }));
+          return;
+        }
+        res.end(JSON.stringify({ id: 'c', object: 'chat.completion', created: 0, model: b.model, choices: [{ index: 0, finish_reason: 'stop', logprobs: null, message: { role: 'assistant', content: 'ok', refusal: null } }] }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    try {
+      const port = (srv.address() as AddressInfo).port;
+      const m = new OpenAiModel('sk-teste-0000000000000000', ['gpt-5.4-nano', 'gpt-5-nano', 'gpt-4.1-nano'], 'low', { baseURL: `http://127.0.0.1:${port}/v1`, maxRetries: 0 });
+      const req = { system: 's', max_tokens: 100, tools: [], messages: [{ role: 'user' as const, content: 'oi' }] };
+      expect(await m.create(req)).toEqual({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] });
+      expect(seen).toEqual([
+        { model: 'gpt-5.4-nano', reasoning: 'low', store: false },
+        { model: 'gpt-5-nano', reasoning: 'low', store: false },
+        { model: 'gpt-4.1-nano', reasoning: undefined, store: false },
+      ]);
+      expect(m.model).toBe('gpt-4.1-nano');
+      await m.create(req);
+      expect(seen.slice(3).map((x) => x.model)).toEqual(['gpt-4.1-nano']);
+      // nenhum disponível: erro de modelo com a lista tentada
+      available.clear();
+      const none = new OpenAiModel('sk-teste-0000000000000000', ['a-1', 'b-2'], 'low', { baseURL: `http://127.0.0.1:${port}/v1`, maxRetries: 0 });
+      await expect(none.create(req)).rejects.toMatchObject({ kind: 'model', status: 404 });
+      expect(none.tried).toBe('a-1, b-2');
+    } finally {
+      srv.close();
+    }
+  });
+});

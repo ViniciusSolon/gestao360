@@ -65,7 +65,7 @@ services:
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
       # LeverAI (assistente). Vazia = aba mostra "ainda não ativado". Chave só no .env da VPS.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      LEVERAI_MODEL: ${LEVERAI_MODEL:-gpt-5-nano}
+      LEVERAI_MODEL: ${LEVERAI_MODEL:-gpt-5.4-nano,gpt-5-nano,gpt-4.1-nano}
       LEVERAI_REASONING: ${LEVERAI_REASONING-low}
       EMAIL_INBOUND_DOMAIN: ${EMAIL_INBOUND_DOMAIN:-}
       EMAIL_INBOUND_API_KEY: ${EMAIL_INBOUND_API_KEY:-}

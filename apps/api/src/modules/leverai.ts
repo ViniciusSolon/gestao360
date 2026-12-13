@@ -387,7 +387,7 @@ export async function leverAiRoutes(app: FastifyInstance, deps: Deps) {
         auth: 'A chave da OpenAI foi recusada (inválida ou sem permissão). O administrador precisa conferir a OPENAI_API_KEY.',
         quota: 'A conta da OpenAI está sem créditos ou passou do limite de gastos. O administrador precisa adicionar créditos em platform.openai.com.',
         rate_limit: 'A OpenAI está limitando as requisições agora. Tente de novo em um minuto.',
-        model: `O modelo configurado (${deps.ai.model}) não está disponível para esta conta da OpenAI.`,
+        model: `Nenhum dos modelos configurados (${deps.ai.tried ?? deps.ai.model}) está disponível para esta conta da OpenAI. Confira em platform.openai.com › Settings › Project › Limits quais modelos o projeto pode usar.`,
         network: 'O servidor não conseguiu falar com a OpenAI. Tente de novo em instantes.',
       };
       throw new AppError(502, 'leverai_unavailable', (pe && msg[pe.kind]) || 'O LeverAI está indisponível agora. Tente de novo em instantes.');

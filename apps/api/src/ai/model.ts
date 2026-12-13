@@ -25,10 +25,11 @@ export function classifyOpenAiError(e: unknown): AiProviderError {
   if (e instanceof OpenAI.APIConnectionError) return new AiProviderError('network', undefined, e.message);
   if (e instanceof OpenAI.APIError) {
     const detail = [e.status, e.type, e.code, e.param, e.message].filter(Boolean).join(' | ').replace(/sk-[A-Za-z0-9_*-]+/g, 'sk-***');
-    const kind: AiErrorKind = e.status === 401 || e.status === 403 ? 'auth'
+    const modelIssue = e.code === 'model_not_found' || /model/i.test(String(e.param ?? '')) || (e.status === 403 && /model/i.test(e.message));
+    const kind: AiErrorKind = modelIssue || e.status === 404 ? 'model'
+      : e.status === 401 || e.status === 403 ? 'auth'
       : e.status === 429 && (e.code === 'insufficient_quota' || e.type === 'insufficient_quota') ? 'quota'
       : e.status === 429 ? 'rate_limit'
-      : e.status === 404 || e.code === 'model_not_found' ? 'model'
       : e.status === 400 ? 'bad_request' : 'provider';
     return new AiProviderError(kind, e.status, detail);
   }
@@ -37,6 +38,8 @@ export function classifyOpenAiError(e: unknown): AiProviderError {
 
 export interface AiModel {
   readonly model: string;
+  /** Modelos que podem ser tentados (para a mensagem de erro) */
+  readonly tried?: string;
   create(req: AiRequest): Promise<AiMessage>;
 }
 
@@ -82,31 +85,46 @@ export function fromOpenAi(res: OpenAI.Chat.ChatCompletion): AiMessage {
   return { stop_reason: stop, content };
 }
 
+/** Modelos de raciocínio aceitam reasoning_effort; os outros (ex.: gpt-4.1-nano) recusam o parâmetro. */
+const isReasoningModel = (m: string) => /^(gpt-5|o\d)/.test(m);
+
+/**
+ * Tenta os modelos na ordem configurada; se a conta não tiver acesso a um (404/403 de modelo),
+ * passa para o próximo e lembra o primeiro que funcionou.
+ */
 export class OpenAiModel implements AiModel {
   private client: OpenAI;
-  constructor(apiKey: string, readonly model: string, private reasoning: OpenAI.ReasoningEffort | undefined) {
-    this.client = new OpenAI({ apiKey, timeout: 120_000, maxRetries: 2 });
+  private current = 0;
+  constructor(apiKey: string, private models: string[], private reasoning: OpenAI.ReasoningEffort | undefined, opts: { baseURL?: string; maxRetries?: number } = {}) {
+    this.client = new OpenAI({ apiKey, timeout: 120_000, maxRetries: opts.maxRetries ?? 2, ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) });
   }
+  get model() { return this.models[this.current]; }
+  get tried() { return this.models.join(', '); }
   async create(req: AiRequest): Promise<AiMessage> {
-    let res: OpenAI.Chat.ChatCompletion;
-    try {
-      res = await this.client.chat.completions.create({
-      model: this.model,
-      messages: toOpenAiMessages(req),
-      tools: req.tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.input_schema } })),
-      tool_choice: 'auto',
-      max_completion_tokens: req.max_tokens,
-      ...(this.reasoning ? { reasoning_effort: this.reasoning } : {}),
-      // não guardar as conversas no painel da OpenAI
-      store: false,
-      });
-    } catch (e) {
-      throw classifyOpenAiError(e);
+    for (;;) {
+      const model = this.models[this.current];
+      try {
+        const res = await this.client.chat.completions.create({
+          model,
+          messages: toOpenAiMessages(req),
+          tools: req.tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.input_schema } })),
+          tool_choice: 'auto',
+          max_completion_tokens: req.max_tokens,
+          ...(this.reasoning && isReasoningModel(model) ? { reasoning_effort: this.reasoning } : {}),
+          // não guardar as conversas no painel da OpenAI
+          store: false,
+        });
+        return fromOpenAi(res);
+      } catch (e) {
+        const err = classifyOpenAiError(e);
+        if (err.kind === 'model' && this.current < this.models.length - 1) { this.current++; continue; }
+        throw err;
+      }
     }
-    return fromOpenAi(res);
   }
 }
 
 export function createAiModel(config: Config): AiModel | null {
-  return config.OPENAI_API_KEY ? new OpenAiModel(config.OPENAI_API_KEY, config.LEVERAI_MODEL, config.LEVERAI_REASONING || undefined) : null;
+  const models = config.LEVERAI_MODEL.split(',').map((m) => m.trim()).filter(Boolean);
+  return config.OPENAI_API_KEY ? new OpenAiModel(config.OPENAI_API_KEY, models, config.LEVERAI_REASONING || undefined) : null;
 }

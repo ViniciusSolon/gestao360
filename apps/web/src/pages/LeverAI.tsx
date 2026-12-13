@@ -131,7 +131,7 @@ export function LeverAI() {
         </form>
       </section>
       <p className="muted" style={{ fontSize: '.78rem' }}>
-        O LeverAI pode errar: confira os números importantes nas telas do sistema. As perguntas e os dados consultados são enviados ao provedor de IA (Anthropic) para gerar a resposta; e-mails, telefones e documentos não são enviados.
+        O LeverAI pode errar: confira os números importantes nas telas do sistema. As perguntas e os dados consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta; e-mails, telefones e documentos não são enviados.
       </p>
     </div>
   );

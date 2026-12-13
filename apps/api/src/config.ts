@@ -98,9 +98,12 @@ const schema = z
         return v;
       }),
     APP_PUBLIC_URL: z.string().url().default('http://localhost:5173'),
-    /** LeverAI: sem chave, a aba mostra "ainda não configurado" (a chave fica só no .env da VPS) */
-    ANTHROPIC_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(20).optional()),
-    LEVERAI_MODEL: z.string().regex(/^claude-[a-z0-9-]+$/).default('claude-opus-5-5'),
+    /** LeverAI (OpenAI): sem chave, a aba mostra "ainda não ativado" (a chave fica só no .env da VPS) */
+    OPENAI_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(20).optional()),
+    /** Modelo mais barato com ferramentas; dá para trocar no .env sem mexer no código */
+    LEVERAI_MODEL: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,60}$/).default('gpt-5-nano'),
+    /** Esforço de raciocínio (modelos GPT-5); vazio = não envia (modelos sem raciocínio, ex.: gpt-4.1-nano) */
+    LEVERAI_REASONING: z.preprocess((v) => (v === undefined ? 'low' : v), z.enum(['', 'minimal', 'low', 'medium', 'high'])),
     /** Perguntas por pessoa por hora e por empresa por dia (controle de custo) */
     LEVERAI_USER_PER_HOUR: z.coerce.number().int().min(1).default(40),
     LEVERAI_TENANT_PER_DAY: z.coerce.number().int().min(1).default(600),

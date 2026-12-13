@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
@@ -9,10 +8,11 @@ import { AppError } from '../lib/errors.js';
 import { throttle } from '../lib/throttle.js';
 import { featureGuard } from './common.js';
 import { productSales } from './product-metrics.js';
-import type { AiMessage } from '../ai/model.js';
+import type { AiBlock, AiMessage, AiMessageParam, AiTool, AiToolResult } from '../ai/model.js';
 
 /**
- * LeverAI: assistente que responde perguntas sobre a empresa usando os dados do CRM.
+ * LeverAI: assistente que responde perguntas sobre a empresa usando os dados do CRM
+ * (modelo da OpenAI, configurável em LEVERAI_MODEL).
  *
  * Segurança:
  *  - As ferramentas SÓ LEEM, e cada consulta roda com a sessão da própria pessoa
@@ -45,7 +45,7 @@ const limit = (def: number, max: number) => z.number().int().min(1).max(max).def
 // Ferramentas (somente leitura)
 // ---------------------------------------------------------------------------
 interface ToolDef {
-  tool: Anthropic.Beta.BetaTool;
+  tool: AiTool;
   input: z.ZodTypeAny;
   run: (c: Client, a: TenantAuth, input: any) => Promise<unknown>;
 }
@@ -321,29 +321,24 @@ Como trabalhar:
 export async function runLeverAi(deps: Deps, a: TenantAuth, history: { role: 'user' | 'assistant'; content: string }[]) {
   const ai = deps.ai!;
   // Histórico entre perguntas: só texto (sem blocos de raciocínio), como o próprio navegador guarda
-  const messages: Anthropic.Beta.BetaMessageParam[] = history.map((m) => ({ role: m.role, content: m.content }));
+  const messages: AiMessageParam[] = history.map((m) => ({ role: m.role, content: m.content }));
   const used: string[] = [];
   let last: AiMessage | null = null;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     last = await ai.create({
-      model: ai.model,
       max_tokens: 16000,
-      system: [{ type: 'text', text: systemPrompt(a), cache_control: { type: 'ephemeral' } }],
+      system: systemPrompt(a),
       tools: TOOLS.map((t) => t.tool),
-      thinking: { type: 'adaptive' },
-      output_config: { effort: 'medium' },
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
       messages,
     });
     if (last.stop_reason === 'refusal') {
       return { reply: 'Não consigo ajudar com esse pedido. Tente perguntar de outro jeito sobre os dados comerciais da empresa.', tools: used };
     }
-    const calls = last.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
+    const calls = last.content.filter((b): b is Extract<AiBlock, { type: 'tool_use' }> => b.type === 'tool_use');
     if (last.stop_reason !== 'tool_use' || calls.length === 0 || round === MAX_TOOL_ROUNDS) break;
     // Dentro da mesma pergunta o histórico só cresce (append-only), com o conteúdo completo da resposta
     messages.push({ role: 'assistant', content: last.content });
-    const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+    const results: AiToolResult[] = [];
     for (const call of calls) {
       const def = BY_NAME.get(call.name);
       used.push(call.name);
@@ -365,7 +360,7 @@ export async function runLeverAi(deps: Deps, a: TenantAuth, history: { role: 'us
     }
     messages.push({ role: 'user', content: results });
   }
-  const text = (last?.content ?? []).filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === 'text').map((b) => b.text).join('\n').trim();
+  const text = (last?.content ?? []).filter((b): b is Extract<AiBlock, { type: 'text' }> => b.type === 'text').map((b) => b.text).join('\n').trim();
   const cut = last?.stop_reason === 'max_tokens' ? '\n\n(Resposta cortada por tamanho. Peça um resumo menor.)' : '';
   return { reply: (text || 'Não consegui concluir a análise. Tente uma pergunta mais específica.') + cut, tools: used };
 }

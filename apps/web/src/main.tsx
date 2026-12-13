@@ -25,7 +25,6 @@ import { IndicadoresIndex, Marketing } from './pages/Marketing';
 import { UserForm, Users } from './pages/Users';
 import { CampaignEditor, CampaignsHome, CampaignView, Unsubscribe } from './pages/Campaigns';
 import { Channels } from './pages/Channels';
-import { MyMailbox } from './pages/Mailboxes';
 import { AdminLayout, AdminLogin } from './admin/AdminLayout';
 import { AdminTenants } from './admin/AdminTenants';
 import { AdminTenant } from './admin/AdminTenant';
@@ -53,7 +52,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="atendimento" element={<Navigate to="/app/atendimento/whatsapp" replace />} />
           <Route path="atendimento/whatsapp" element={<Atendimento channel="whatsapp" />} />
           <Route path="atendimento/email" element={<Atendimento channel="email" />} />
-          <Route path="atendimento/meu-email" element={<MyMailbox />} />
+          <Route path="atendimento/meu-email" element={<Navigate to="/app/atendimento/email" replace />} />
           <Route path="indicadores" element={<IndicadoresIndex />} />
           <Route path="indicadores/pessoal" element={<Pessoal />} />
           <Route path="indicadores/gestao" element={<Gestao />}>

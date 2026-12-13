@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, brl, can, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { initials, usePoll, when } from '../lib/inbox';
+import { MailAccount, MailLogin, type MailboxInfo } from './Mailboxes';
 
 /**
  * Caixa de e-mail do Atendimento: os e-mails dos clientes chegam pelo endereço de
@@ -51,6 +52,9 @@ export function EmailInbox() {
   const { me } = useSession();
   const isMgr = can(me.user.role, 'manager');
   const status = useApi<EmStatus>('/email/status');
+  const account = useApi<{ mine: MailboxInfo | null }>('/mailboxes');
+  const [skipLogin, setSkipLogin] = useState(false);
+  const accountChanged = () => { account.reload(); status.reload(); };
   const [filter, setFilter] = useState<'all' | 'unread' | 'mine'>(isMgr ? 'all' : 'mine');
   const [closed, setClosed] = useState(false);
   const [q, setQ] = useState('');
@@ -79,19 +83,22 @@ export function EmailInbox() {
   const st = status.data;
   const unread = (list ?? []).reduce((s, c) => s + (c.unread_count > 0 ? 1 : 0), 0);
 
+  // Sem o próprio e-mail conectado: a caixa abre como "login" (gerente pode seguir sem conectar)
+  if (account.data && !account.data.mine && !skipLogin) {
+    return <MailLogin onConnected={accountChanged} onSkip={isMgr ? () => setSkipLogin(true) : undefined} />;
+  }
+  const mine = account.data?.mine ?? null;
+
   return (
     <div className={`inbox ${openId ? 'has-open' : ''}`}>
       <aside className="inbox-list">
         <div className="inbox-list-head">
           <h1>Caixa de e-mail</h1>
-          {st && (st.mailbox
-            ? <Link to="/app/atendimento/meu-email" className={`badge ${st.mailbox.status === 'active' ? 'active' : 'lost'}`} title={st.mailbox.lastError ?? st.mailbox.email}>
-                {st.mailbox.status === 'active' ? st.mailbox.email : 'Seu e-mail com erro'}
-              </Link>
-            : isReady(st)
-            ? <span className="badge active">Conectada</span>
-            : <span className="badge">{st.sendReady ? 'Só envio' : 'Não conectada'}</span>)}
+          {mine
+            ? null
+            : st && <button type="button" className="badge" onClick={() => setSkipLogin(false)} title="Entrar com o seu e-mail">Entrar com meu e-mail</button>}
         </div>
+        {mine && <MailAccount mine={mine} onChanged={accountChanged} />}
         <input type="search" placeholder="Buscar nome, e-mail ou assunto" aria-label="Buscar conversa" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="row between wrap" style={{ gap: '.4rem' }}>
           <div className="seg inbox-filters" role="group" aria-label="Filtro">
@@ -131,12 +138,12 @@ export function EmailInbox() {
 
       {openId
         ? <Thread key={openId} id={openId} isMgr={isMgr} canSend={!!st?.sendReady} onBack={() => setOpenId(null)} onChanged={loadList} />
-        : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
+        : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} onLogin={() => setSkipLogin(false)} /></section>}
     </div>
   );
 }
 
-function NoThread({ st, admin }: { st: EmStatus | null; admin: boolean }) {
+function NoThread({ st, admin, onLogin }: { st: EmStatus | null; admin: boolean; onLogin: () => void }) {
   const ready = isReady(st);
   return (
     <div className="inbox-empty">
@@ -151,7 +158,7 @@ function NoThread({ st, admin }: { st: EmStatus | null; admin: boolean }) {
             : !st.sendReady ? 'Conecte o seu e-mail da empresa: os e-mails de clientes chegam aqui e as respostas saem por ele.'
             : 'O envio está pronto, mas o servidor ainda não recebe e-mails: o suporte precisa configurar o recebimento.'}
         </p>
-        {st && !st.mailbox && <Link to="/app/atendimento/meu-email"><button type="button">Conectar o meu e-mail</button></Link>}
+        {st && !st.mailbox && <button type="button" onClick={onLogin}>Entrar com o meu e-mail</button>}
         {st && !st.sendReady && !st.mailbox && admin && (
           <p className="muted" style={{ fontSize: '.85rem' }}>Ou conecte o e-mail geral da empresa em <Link to="/app/marketing/canais">Marketing › Canais</Link>.</p>
         )}

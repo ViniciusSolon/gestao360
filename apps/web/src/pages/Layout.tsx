@@ -18,7 +18,6 @@ export function indicatorTabs(role: Parameters<typeof can>[0]) {
 export const atendimentoTabs = [
   { to: '/app/atendimento/whatsapp', label: 'WhatsApp' },
   { to: '/app/atendimento/email', label: 'Caixa de e-mail' },
-  { to: '/app/atendimento/meu-email', label: 'Meu e-mail' },
 ];
 
 /** Carteira (recompra): clientes de todos; saúde da carteira só gerente para cima. */

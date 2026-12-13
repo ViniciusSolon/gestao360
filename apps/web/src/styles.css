@@ -835,3 +835,11 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .cost-edit { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .cost-edit input { width: 7.5rem; }
 .cost-btn { text-align: right; text-decoration: none; }
+
+/* Caixa de e-mail: "login" com o e-mail da empresa e conta conectada */
+.mail-login { display: grid; place-items: start center; padding: 2rem 1rem; }
+.mail-login-card { width: 100%; max-width: 560px; }
+.mail-login-card .inbox-icon { margin: 0 auto; }
+.mail-login-card h1 { text-align: center; font-size: 1.3rem; }
+.mail-account { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.mail-account-email { border: 0; cursor: pointer; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

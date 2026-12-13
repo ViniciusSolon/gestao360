@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, can, dateTimeBR, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CHANNEL_INFO, type Channel, type ChannelInfo } from './Campaigns';
-import { MarketingMailbox } from './Mailboxes';
+import { MarketingMailbox, TeamMailboxes } from './Mailboxes';
 
 /**
  * Canais: cada empresa conecta as PRÓPRIAS contas (Resend, WhatsApp da Meta, Zenvia).
@@ -29,6 +29,7 @@ export function Channels() {
         {data?.map((c) => <ChannelCard key={c.channel} info={c} editable={isAdmin && c.serverReady} onChanged={reload} />)}
       </div>
       <MarketingMailbox />
+      <TeamMailboxes />
       <AttendanceSettings canEdit={can(me.user.role, 'manager')} emailDomain={data?.find((c) => c.channel === 'email')?.settings?.fromEmail?.split('@')[1] ?? null} />
     </div>
   );

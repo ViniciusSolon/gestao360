@@ -222,48 +222,91 @@ export function MailboxCard({ title, intro, path, current, defaultName, onChange
   );
 }
 
-/** Página "Meu e-mail" (Atendimento). Gerente também vê a equipe e conecta por alguém. */
-export function MyMailbox() {
+/**
+ * "Login" da Caixa de e-mail: quem ainda não conectou o próprio e-mail vê esta tela no lugar
+ * da caixa. Gerente pode seguir sem conectar (para acompanhar as conversas da equipe).
+ */
+export function MailLogin({ onConnected, onSkip }: { onConnected: () => void; onSkip?: () => void }) {
   const { me } = useSession();
-  const { data, error, reload } = useApi<MailboxesResp>('/mailboxes');
-  const isMgr = can(me.user.role, 'manager');
-  const [forUser, setForUser] = useState<TeamRow | null>(null);
   return (
-    <div className="cp">
-      <h1>Meu e-mail</h1>
-      <p className="muted">
-        Conecte o seu e-mail da empresa. Os e-mails de clientes que chegarem nele aparecem na Caixa de e-mail do sistema
-        (ligados ao lead), e as suas respostas saem por ele, com a cópia na pasta Enviados. O sistema só lê a Caixa de entrada,
-        a partir de agora (não importa e-mails antigos), e ignora newsletters, respostas automáticas e e-mails de colegas.
-      </p>
-      {error && <p className="error">{error.message}</p>}
-      {data && (
-        <MailboxCard
-          title="Minha caixa" path="/mailboxes/me" current={data.mine} defaultName={me.user.name} onChanged={reload}
-          intro="Só você vê esta caixa. A senha é testada antes de salvar e fica guardada cifrada."
-          confirmText="Desconectar o seu e-mail? As conversas já recebidas continuam no sistema; e-mails novos param de chegar e as respostas voltam a sair pelo e-mail da empresa."
-        />
-      )}
-      {isMgr && data?.team && (
-        <section className="card stack" aria-label="E-mail da equipe" style={{ marginTop: '1rem' }}>
-          <h2 style={{ margin: 0 }}>E-mail da equipe</h2>
-          <p className="muted" style={{ margin: 0 }}>Quem já conectou o próprio e-mail. Você pode conectar por alguém (vai precisar da senha da caixa).</p>
-          <div className="table-scroll">
-            <table>
-              <thead><tr><th>Pessoa</th><th>E-mail conectado</th><th>Situação</th><th /></tr></thead>
-              <tbody>
-                {data.team.map((u) => (
-                  <tr key={u.user_id}>
-                    <td>{u.name}</td>
-                    <td>{u.email ?? <span className="muted">—</span>}{u.status === 'error' && u.last_error && <div className="error" style={{ fontSize: '.8rem' }}>{u.last_error}</div>}</td>
-                    <td>{statusBadge(u)}</td>
-                    <td>{u.user_id !== me.user.id && <button type="button" className="secondary sm" onClick={() => setForUser(u)}>{u.email ? 'Alterar' : 'Conectar'}</button>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+    <div className="mail-login">
+      <div className="card stack mail-login-card">
+        <div className="inbox-icon mail" aria-hidden>✉</div>
+        <h1 style={{ margin: 0 }}>Entre com o seu e-mail da empresa</h1>
+        <p className="muted" style={{ margin: 0 }}>
+          Os e-mails de clientes que chegarem nele aparecem aqui, ligados ao lead, e as suas respostas saem por ele
+          (com cópia na pasta Enviados). Só você vê a sua caixa; a senha é testada e guardada cifrada.
+        </p>
+        <MailboxForm path="/mailboxes/me" current={null} defaultName={me.user.name} onSaved={onConnected} />
+        {onSkip && (
+          <button type="button" className="secondary sm" style={{ justifySelf: 'center' }} onClick={onSkip}>
+            Ver as conversas da equipe sem conectar
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Conta conectada (cabeçalho da Caixa de e-mail): e-mail, "Sair" e os detalhes (ler agora, alterar senha). */
+export function MailAccount({ mine, onChanged }: { mine: MailboxInfo; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const logout = useSubmit(async () => {
+    if (!window.confirm(`Sair do e-mail ${mine.email}? As conversas já recebidas continuam aqui; e-mails novos param de chegar até você entrar de novo.`)) return;
+    await api('/mailboxes/me', { method: 'DELETE' });
+    onChanged();
+  });
+  return (
+    <div className="mail-account">
+      <button type="button" className={`badge ${mine.status === 'active' ? 'active' : 'lost'} mail-account-email`} onClick={() => setOpen(true)}
+        title={mine.status === 'active' ? 'Detalhes da conta' : mine.last_error ?? 'Com erro'}>
+        {mine.status === 'active' ? mine.email : `${mine.email} · com erro`}
+      </button>
+      <button type="button" className="secondary sm" disabled={logout.busy} onClick={() => logout.run()}>Sair do e-mail</button>
+      {logout.error && <span className="error">{logout.error}</span>}
+      {open && (
+        <div className="modal-bg" role="dialog" aria-modal="true" aria-label="Minha conta de e-mail" onClick={() => setOpen(false)}>
+          <div className="card modal stack" onClick={(e) => e.stopPropagation()}>
+            <div className="row between"><strong>Minha conta de e-mail</strong><button type="button" className="secondary sm" onClick={() => setOpen(false)}>Fechar</button></div>
+            <MailboxCard
+              title="Minha caixa" path="/mailboxes/me" current={mine} defaultName={mine.display_name} onChanged={() => { onChanged(); }}
+              intro="Só você vê esta caixa. O sistema lê a Caixa de entrada a cada minuto e ignora newsletters, respostas automáticas e colegas."
+              confirmText="Sair do seu e-mail? As conversas já recebidas continuam aqui."
+            />
           </div>
-        </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** E-mail da equipe (gerente): quem já entrou com o próprio e-mail; dá para conectar por alguém. */
+export function TeamMailboxes() {
+  const { me } = useSession();
+  const { data, error, reload } = useApi<MailboxesResp>(can(me.user.role, 'manager') ? '/mailboxes' : null);
+  const [forUser, setForUser] = useState<TeamRow | null>(null);
+  if (!can(me.user.role, 'manager')) return null;
+  return (
+    <section className="card stack" aria-label="E-mail da equipe" style={{ marginTop: '1rem' }}>
+      <h2 style={{ margin: 0 }}>E-mail da equipe</h2>
+      <p className="muted" style={{ margin: 0 }}>Cada pessoa entra com o próprio e-mail na Caixa de e-mail. Aqui você vê quem já entrou e pode conectar por alguém (vai precisar da senha da caixa).</p>
+      {error && <p className="error">{error.message}</p>}
+      {data?.team && (
+        <div className="table-scroll">
+          <table>
+            <thead><tr><th>Pessoa</th><th>E-mail conectado</th><th>Situação</th><th /></tr></thead>
+            <tbody>
+              {data.team.map((u) => (
+                <tr key={u.user_id}>
+                  <td>{u.name}</td>
+                  <td>{u.email ?? <span className="muted">—</span>}{u.status === 'error' && u.last_error && <div className="error" style={{ fontSize: '.8rem' }}>{u.last_error}</div>}</td>
+                  <td>{statusBadge(u)}</td>
+                  <td>{u.user_id !== me.user.id && <button type="button" className="secondary sm" onClick={() => setForUser(u)}>{u.email ? 'Alterar' : 'Conectar'}</button>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       {forUser && (
         <div className="modal-bg" role="dialog" aria-modal="true" aria-label={`E-mail de ${forUser.name}`} onClick={() => setForUser(null)}>
@@ -274,7 +317,7 @@ export function MyMailbox() {
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

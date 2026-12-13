@@ -284,6 +284,8 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'proposal_accepted',$4)`, [
         a.tenantId, p.lead_id, a.userId, JSON.stringify({ proposalId: p.id, number: p.number }),
       ]);
+      // Carteira: a proposta aceita vira compra do cliente (cria o cliente na carteira de quem vendeu)
+      await c.query('SELECT carteira_register_sale($1)', [p.id]);
     }),
   );
 

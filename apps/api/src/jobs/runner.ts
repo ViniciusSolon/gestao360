@@ -4,6 +4,7 @@ import { templates } from '../email/email.js';
 import { dispatchCampaign } from '../messaging/dispatch.js';
 import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
+import { runCarteiraAutomations } from './carteira.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -93,6 +94,7 @@ export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
       if (Date.now() - lastPurge > PURGE_EVERY_MS) {
         lastPurge = Date.now();
         await purgeExpired(deps);
+        await runCarteiraAutomations(deps).catch((e) => console.error('[worker] carteira', (e as Error).message));
       }
     } catch (e) {
       console.error('[worker]', (e as Error).message);

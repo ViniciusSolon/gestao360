@@ -10,6 +10,7 @@ import { loadVisibleLead } from './leads.js';
 
 const activityBody = z.object({
   leadId: z.string().uuid().optional().nullable(),
+  customerId: z.string().uuid().optional().nullable(),
   type: z.enum(['task', 'call', 'meeting', 'email', 'note', 'visit']),
   title: z.string().trim().min(1).max(200),
   notes: optionalText(5000),
@@ -17,12 +18,13 @@ const activityBody = z.object({
   assignedTo: z.string().uuid().optional(),
   meetingUrl: z.string().url().max(500).regex(/^https:\/\//, 'Use um link https').optional().nullable(),
 });
-const patchActivity = activityBody.omit({ leadId: true }).partial();
+const patchActivity = activityBody.omit({ leadId: true, customerId: true }).partial();
 const listQuery = z.object({
   from: z.string().datetime({ offset: true }).optional(),
   to: z.string().datetime({ offset: true }).optional(),
   open: z.enum(['true', 'false']).optional(),
   leadId: z.string().uuid().optional(),
+  customerId: z.string().uuid().optional(),
   mine: z.enum(['true', 'false']).optional(),
 });
 
@@ -58,11 +60,13 @@ export async function activityRoutes(app: FastifyInstance, deps: Deps) {
       if (f.open === 'true') where.push('act.done_at IS NULL');
       if (f.open === 'false') where.push('act.done_at IS NOT NULL');
       if (f.leadId) { p.push(f.leadId); where.push(`act.lead_id = $${p.length}`); }
+      if (f.customerId) { p.push(f.customerId); where.push(`act.customer_id = $${p.length}`); }
       const r = await c.query(
-        `SELECT act.id, act.lead_id, l.name AS lead_name, act.type, act.title, act.notes, act.due_at, act.done_at,
+        `SELECT act.id, act.lead_id, l.name AS lead_name, act.customer_id, cu.name AS customer_name, act.type, act.title, act.notes, act.due_at, act.done_at,
                 act.assigned_to, u.name AS assigned_name, act.meeting_url, act.created_at
            FROM activities act
            LEFT JOIN leads l ON l.id = act.lead_id
+           LEFT JOIN customers cu ON cu.id = act.customer_id
            LEFT JOIN users u ON u.id = act.assigned_to
           WHERE ${where.join(' AND ')}
           ORDER BY act.done_at NULLS FIRST, act.due_at NULLS LAST LIMIT 500`,
@@ -78,11 +82,18 @@ export async function activityRoutes(app: FastifyInstance, deps: Deps) {
     const assignedTo = resolveAssignee(a, b.assignedTo);
     const row = await db.withAuth(a, async (c) => {
       if (b.leadId) await loadVisibleLead(c, a, b.leadId);
+      // Cliente da carteira: o RLS já esconde do vendedor os clientes de outros
+      if (b.customerId && !(await c.query('SELECT 1 FROM customers WHERE id = $1', [b.customerId])).rowCount) throw notFound('Cliente não encontrado');
       const r = await c.query(
-        `INSERT INTO activities (tenant_id, lead_id, type, title, notes, due_at, assigned_to, meeting_url, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [a.tenantId, b.leadId ?? null, b.type, b.title, b.notes, b.dueAt ?? null, assignedTo, b.meetingUrl ?? null, a.userId],
+        `INSERT INTO activities (tenant_id, lead_id, customer_id, type, title, notes, due_at, assigned_to, meeting_url, created_by)
+         VALUES ($1,$2,$10,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [a.tenantId, b.leadId ?? null, b.type, b.title, b.notes, b.dueAt ?? null, assignedTo, b.meetingUrl ?? null, a.userId, b.customerId ?? null],
       );
+      if (b.customerId) {
+        await c.query(`INSERT INTO customer_events (tenant_id, customer_id, user_id, type, data) VALUES ($1,$2,$3,'activity_created',$4)`, [
+          a.tenantId, b.customerId, a.userId, JSON.stringify({ activityId: r.rows[0].id, type: b.type, title: b.title }),
+        ]);
+      }
       if (b.leadId) {
         await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'activity_created',$4)`, [
           a.tenantId, b.leadId, a.userId, JSON.stringify({ activityId: r.rows[0].id, type: b.type, title: b.title }),

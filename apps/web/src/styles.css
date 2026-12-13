@@ -784,3 +784,52 @@ button.call-accept { background: var(--ok); color: var(--bg, #fff); }
 .cp-toggle { display: flex; gap: .7rem; align-items: flex-start; cursor: pointer; }
 .cp-toggle input { margin-top: .25rem; width: auto; }
 .cp-toggle span { display: grid; gap: .2rem; }
+
+/* ---------- Carteira (recompra) ---------- */
+.cart-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1rem 0 .4rem; }
+.cart-chips button { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: .3rem .75rem; font-size: .85rem; font-weight: 500; }
+.cart-chips button.on { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.cart-chips .n { display: inline-block; min-width: 1.4em; padding: 0 .35em; margin-left: .2rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: .75rem; text-align: center; }
+.cart-chips button.on .n { background: rgb(255 255 255 / .25); color: inherit; }
+.cart-help { margin: 0 0 .8rem; font-size: .88rem; }
+.badge.cart-em_dia { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.cart-a_vencer { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.cart-atrasado { background: var(--bad-bg); color: var(--bad-fg); }
+.badge.cart-inativo, .badge.cart-nunca_comprou { background: var(--neutral-bg); color: var(--neutral-fg); }
+.abc { display: inline-grid; place-items: center; width: 1.6rem; height: 1.6rem; border-radius: 6px; font-weight: 700; font-size: .85rem; vertical-align: middle; }
+.abc-A { background: var(--ok-bg); color: var(--ok-fg); }
+.abc-B { background: var(--primary-soft); color: var(--primary); }
+.abc-C { background: var(--neutral-bg); color: var(--neutral-fg); }
+.cart-noaction { color: var(--bad-fg); font-size: .85rem; }
+.cart-warn { color: var(--bad-fg); font-weight: 700; }
+.cart-kpis { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-top: 1rem; }
+.cart-cols { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; margin-top: 1rem; }
+.cart-actions { list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .5rem; }
+.cart-actions li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: .5rem; }
+.cart-actions .badge { margin-left: .4rem; }
+.cart-form { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0 .8rem; }
+.cart-form input, .cart-form select { width: auto; flex: 1 1 130px; }
+.cart-form input[aria-label="O que fazer"] { flex: 3 1 220px; }
+.cart-scripts { display: grid; gap: .8rem; }
+.cart-script { border: 1px solid var(--border); border-radius: 10px; padding: .7rem .8rem; }
+.cart-script p { margin: .35rem 0 .6rem; white-space: pre-wrap; }
+.btn-wa.small { display: inline-flex; align-items: center; padding: .35rem .8rem; border-radius: 8px; font-size: .88rem; text-decoration: none; }
+.cart-history, .cart-alerts, .cart-reasons { list-style: none; padding: 0; margin: 0; display: grid; gap: .45rem; }
+.cart-history li { display: grid; gap: .1rem; border-bottom: 1px solid var(--border); padding-bottom: .4rem; }
+.cart-alerts li { border-left: 3px solid var(--border); padding-left: .6rem; }
+.cart-alerts li.al-d60, .cart-alerts li.al-risco { border-left-color: var(--bad-fg); }
+.cart-alerts li.al-sem_acao { border-left-color: var(--warn-fg); }
+.cart-reasons li { display: flex; justify-content: space-between; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
+.cart-conflict { display: grid; gap: .3rem; margin-bottom: .6rem; }
+.cart-import ul { padding-left: 1.1rem; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--primary-soft); }
+@media (max-width: 640px) {
+  .cart-cols { grid-template-columns: 1fr; }
+  .cart-form > * { flex: 1 1 100%; }
+}
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.row.end { justify-content: flex-end; }
+.cost-edit { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.cost-edit input { width: 7.5rem; }
+.cost-btn { text-align: right; text-decoration: none; }

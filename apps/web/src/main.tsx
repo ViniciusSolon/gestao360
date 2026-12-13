@@ -13,6 +13,7 @@ import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
 import { Agenda } from './pages/Agenda';
 import { GoalsAdmin } from './pages/Metas';
+import { CarteiraDetail, CarteiraHealth, CarteiraList } from './pages/Carteira';
 import { AdminOnly, ManagerOnly, OrgIndex } from './pages/Guards';
 import { Atendimento } from './pages/Atendimento';
 import { Gestao, Pessoal } from './pages/Pessoal';
@@ -71,6 +72,9 @@ createRoot(document.getElementById('root')!).render(
           <Route path="funil/:pipelineId" element={<Kanban />} />
           <Route path="leads/:id" element={<LeadDetail />} />
           <Route path="agenda" element={<Agenda />} />
+          <Route path="carteira" element={<CarteiraList />} />
+          <Route path="carteira/:id" element={<CarteiraDetail />} />
+          <Route path="carteira-saude" element={<ManagerOnly><CarteiraHealth /></ManagerOnly>} />
           <Route path="produtos" element={<Navigate to="/app/cadastros/produtos" replace />} />
           <Route path="cadastros" element={<Navigate to="/app/cadastros/produtos" replace />} />
           <Route path="cadastros/produtos" element={<Products />} />

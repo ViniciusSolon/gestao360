@@ -5,6 +5,8 @@ import { useSession } from '../lib/session';
 interface Product {
   id: string; sku: string; name: string; ncm: string | null; price_cents: string; tax_rate_bp: number;
   photo_url: string | null; image_updated_at: string | null; active: boolean;
+  /** Só vem para gerente/administrador/proprietário (o servidor nem manda para vendedor). */
+  cost_cents?: number | null;
 }
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -52,7 +54,7 @@ const imageSrc = (p: Product) =>
 export function Products() {
   const { me } = useSession();
   const { data, reload } = useApi<Product[]>('/products');
-  const empty = { sku: '', name: '', price: '', ncm: '', taxPercent: '0' };
+  const empty = { sku: '', name: '', price: '', ncm: '', taxPercent: '0', cost: '' };
   const [f, setF] = useState(empty);
   const [newFile, setNewFile] = useState<File | null>(null);
   const [newPreview, setNewPreview] = useState<string | null>(null);
@@ -72,7 +74,7 @@ export function Products() {
     e.preventDefault();
     const p = await api<Product>('/products', {
       method: 'POST',
-      body: { sku: f.sku, name: f.name, priceCents: toCents(f.price), ncm: f.ncm || null, taxRateBp: Math.round(Number(f.taxPercent.replace(',', '.')) * 100) },
+      body: { sku: f.sku, name: f.name, priceCents: toCents(f.price), ncm: f.ncm || null, taxRateBp: Math.round(Number(f.taxPercent.replace(',', '.')) * 100), ...(f.cost.trim() ? { costCents: toCents(f.cost) } : {}) },
     });
     setF(empty);
     try {
@@ -110,6 +112,7 @@ export function Products() {
           <label>Preço (R$)<input required inputMode="decimal" value={f.price} onChange={set('price')} /></label>
           <label>NCM<input pattern="[0-9]{8}" value={f.ncm} onChange={set('ncm')} placeholder="8 dígitos" /></label>
           <label>Tributos estimados (%)<input inputMode="decimal" value={f.taxPercent} onChange={set('taxPercent')} /></label>
+          <label title="Só gerentes, administradores e o proprietário veem o custo">Custo (R$) <small className="muted">· não aparece para vendedores</small><input inputMode="decimal" value={f.cost} onChange={set('cost')} placeholder="opcional" /></label>
           <div className="row" style={{ alignSelf: 'end' }}><button disabled={submit.busy}>{submit.busy ? 'Salvando…' : 'Adicionar'}</button></div>
           {submit.error && <div className="error">{submit.error}</div>}
         </form>
@@ -119,20 +122,52 @@ export function Products() {
         {data && <span className="muted">{visible.length === data.length ? `${data.length} produtos` : `${visible.length} de ${data.length} produtos`}</span>}
       </div>
       <table>
-        <thead><tr><th>Foto</th><th>SKU</th><th>Produto</th><th>NCM</th><th className="num">Preço</th><th className="num">Tributos</th><th>Status</th></tr></thead>
+        <thead><tr><th>Foto</th><th>SKU</th><th>Produto</th><th>NCM</th><th className="num">Preço</th><th className="num">Tributos</th>{editable && <th className="num" title="Visível só para gerentes, administradores e o proprietário">Custo · margem</th>}<th>Status</th></tr></thead>
         <tbody>
           {visible.map((p) => (
             <tr key={p.id}>
               <td><ProductPhoto p={p} editable={editable} onChanged={reload} /></td>
               <td>{p.sku}</td><td>{p.name}</td><td>{p.ncm ?? '—'}</td>
               <td className="num">{brl(p.price_cents)}</td><td className="num">{p.tax_rate_bp / 100}%</td>
+              {editable && <td className="num"><CostCell p={p} onChanged={reload} /></td>}
               <td>{editable ? <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button> : p.active ? 'Ativo' : 'Inativo'}</td>
             </tr>
           ))}
-          {data && !visible.length && <tr><td colSpan={7} className="muted">Nenhum produto encontrado para “{q}”.</td></tr>}
+          {data && !visible.length && <tr><td colSpan={editable ? 8 : 7} className="muted">Nenhum produto encontrado para “{q}”.</td></tr>}
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Custo e margem (só gerente+). Margem = (preço − custo) / preço. */
+function CostCell({ p, onChanged }: { p: Product; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [v, setV] = useState('');
+  const save = useSubmit(async () => {
+    const costCents = v.trim() ? toCents(v) : null;
+    if (costCents !== null && (!Number.isFinite(costCents) || costCents < 0)) throw new Error('Custo inválido');
+    await api(`/products/${p.id}`, { method: 'PATCH', body: { costCents } });
+    setEditing(false);
+    onChanged();
+  });
+  const price = Number(p.price_cents);
+  const cost = p.cost_cents ?? null;
+  if (editing) {
+    return (
+      <form className="cost-edit" onSubmit={(e) => { e.preventDefault(); save.run(); }}>
+        <input autoFocus inputMode="decimal" aria-label={`Custo de ${p.name}`} placeholder="R$ (vazio apaga)" value={v} onChange={(e) => setV(e.target.value)} />
+        <button disabled={save.busy}>OK</button>
+        <button type="button" className="secondary" onClick={() => setEditing(false)}>×</button>
+        {save.error && <small className="error">{save.error}</small>}
+      </form>
+    );
+  }
+  const margin = cost !== null && price > 0 ? (price - cost) / price : null;
+  return (
+    <button type="button" className="link-btn cost-btn" onClick={() => { setV(cost === null ? '' : (cost / 100).toFixed(2).replace('.', ',')); setEditing(true); }}>
+      {cost === null ? 'cadastrar custo' : <>{brl(cost)}{margin !== null && <small className={`cell-sub ${margin < 0 ? 'error' : 'muted'}`}>margem {Math.round(margin * 1000) / 10}%</small>}</>}
+    </button>
   );
 }
 

@@ -20,6 +20,14 @@ export const atendimentoTabs = [
   { to: '/app/atendimento/email', label: 'Caixa de e-mail' },
 ];
 
+/** Carteira (recompra): clientes de todos; saúde da carteira só gerente para cima. */
+export function carteiraTabs(role: Parameters<typeof can>[0]) {
+  return [
+    { to: '/app/carteira', label: 'Clientes' },
+    ...(can(role, 'manager') ? [{ to: '/app/carteira-saude', label: 'Saúde da carteira' }] : []),
+  ];
+}
+
 /** Abas de Marketing (gerente para cima). */
 export const marketingTabs = [
   { to: '/app/marketing/campanhas', label: 'Campanhas' },
@@ -86,6 +94,7 @@ export function AppLayout() {
         <div className="brand">Lever 360</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
         <NavGroup id="nav-atendimento" label="Atendimento" base="/app/atendimento" tabs={atendimentoTabs} />
+        <NavGroup id="nav-carteira" label="Carteira" base="/app/carteira" tabs={carteiraTabs(me.user.role)} />
         <NavGroup id="nav-indicadores" label="Indicadores" base="/app/indicadores" tabs={indicatorTabs(me.user.role)} />
         {can(me.user.role, 'manager') && <NavGroup id="nav-marketing" label="Marketing" base="/app/marketing" tabs={marketingTabs} />}
         {can(me.user.role, 'manager') && <NavGroup id="nav-org" label="Organização" base="/app/organizacao" tabs={orgTabs(me.user.role)} />}

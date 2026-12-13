@@ -8,7 +8,7 @@ import { useSession } from '../lib/session';
 // ---------------------------------------------------------------------------
 type ActType = 'call' | 'meeting' | 'task' | 'email' | 'note' | 'visit';
 interface Act {
-  id: string; lead_id: string | null; lead_name: string | null; type: ActType; title: string; notes: string | null;
+  id: string; lead_id: string | null; lead_name: string | null; customer_id?: string | null; customer_name?: string | null; type: ActType; title: string; notes: string | null;
   due_at: string | null; done_at: string | null; assigned_to: string; assigned_name: string | null; meeting_url: string | null;
 }
 const CALS: { type: ActType; label: string; icon: string; color: string }[] = [
@@ -119,11 +119,11 @@ export function Agenda() {
       draggable={!a.done_at}
       onDragStart={(e) => { e.dataTransfer.setData('text/activity', a.id); e.stopPropagation(); }}
       onClick={(e) => { e.stopPropagation(); setOpened(a); }}
-      title={`${hm(new Date(a.due_at!))} · ${a.title}${a.lead_name ? ` · ${a.lead_name}` : ''}`}
+      title={`${hm(new Date(a.due_at!))} · ${a.title}${a.lead_name ?? a.customer_name ? ` · ${a.lead_name ?? a.customer_name}` : ''}`}
     >
       <span className="ev-time">{hm(new Date(a.due_at!))}</span>
       <span className="ev-title">{a.title}</span>
-      {!compact && a.lead_name && <span className="ev-lead">{a.lead_name}</span>}
+      {!compact && (a.lead_name ?? a.customer_name) && <span className="ev-lead">{a.lead_name ?? a.customer_name}</span>}
     </div>
   );
 
@@ -297,6 +297,7 @@ function EventDetails({ act, onClose, onEdit, onChanged }: { act: Act; onClose: 
           <div><dt>Quando</dt><dd>{act.due_at ? new Date(act.due_at).toLocaleString('pt-BR', { dateStyle: 'full', timeStyle: 'short' }) : 'Sem data'}</dd></div>
           <div><dt>Responsável</dt><dd>{act.assigned_name ?? '—'}</dd></div>
           {act.lead_id && <div><dt>Lead</dt><dd><Link to={`/app/leads/${act.lead_id}`}>{act.lead_name ?? 'abrir'}</Link></dd></div>}
+          {act.customer_id && <div><dt>Cliente da carteira</dt><dd><Link to={`/app/carteira/${act.customer_id}`}>{act.customer_name ?? 'abrir'}</Link></dd></div>}
           {act.meeting_url && <div><dt>Reunião</dt><dd><a href={act.meeting_url} target="_blank" rel="noopener noreferrer">Entrar na chamada</a></dd></div>}
         </dl>
         {act.notes && <p className="muted" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{act.notes}</p>}

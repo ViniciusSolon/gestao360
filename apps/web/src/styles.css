@@ -878,3 +878,9 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .ai-bubble ul, .ai-bubble ol { margin: .25rem 0 .5rem; padding-left: 1.2rem; }
 .ai-form { display: flex; gap: .5rem; align-items: flex-end; padding: .75rem; border-top: 1px solid var(--border); }
 .ai-form textarea { resize: vertical; min-height: 2.6rem; max-height: 10rem; }
+.ai-table { width: 100%; max-width: min(900px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: .6rem .75rem; margin-top: .35rem; }
+.ai-table-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.ai-private { display: block; margin: .2rem 0 .4rem; font-size: .75rem; }
+.ai-table table { font-size: .85rem; }
+.ai-table td, .ai-table th { white-space: nowrap; }
+.ai-msg.assistant:has(.ai-table) { max-width: 100%; }

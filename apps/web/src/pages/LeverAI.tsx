@@ -6,7 +6,57 @@ import { useSession } from '../lib/session';
  * LeverAI: chat com o assistente que consulta os dados da empresa (só leitura, com as
  * permissões de quem pergunta). A conversa fica só neste navegador (sessionStorage).
  */
-interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean }
+interface Attachment { id: string; title: string; columns: { key: string; label: string }[]; rows: Record<string, string | number | null>[]; truncated: boolean }
+interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; attachments?: Attachment[] }
+
+/** Célula de CSV segura: aspas e proteção contra fórmula no Excel (=, @, +/- seguidos de texto). */
+function csvCell(v: unknown) {
+  let s = v === null || v === undefined ? '' : String(v);
+  if (/^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && /[^\d\s().+-]/.test(s))) s = `'${s}`;
+  return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Tabela com dados sensíveis: veio do servidor direto para a tela (a IA não viu os valores). */
+function DataTable({ a }: { a: Attachment }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const tsv = [a.columns.map((c) => c.label), ...a.rows.map((r) => a.columns.map((c) => String(r[c.key] ?? '')))].map((l) => l.join('\t')).join('\n');
+    try { await navigator.clipboard.writeText(tsv); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* sem permissão de área de transferência */ }
+  };
+  const download = () => {
+    const csv = '\ufeff' + [a.columns.map((c) => csvCell(c.label)).join(';'), ...a.rows.map((r) => a.columns.map((c) => csvCell(r[c.key])).join(';'))].join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = `${a.title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'lista'}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  return (
+    <div className="ai-table">
+      <div className="ai-table-head">
+        <div><b>{a.title}</b> <small className="muted">· {a.rows.length} registro(s){a.truncated ? ' (limite de 1000; refine o pedido)' : ''}</small></div>
+        <div className="row" style={{ gap: '.35rem' }}>
+          <button type="button" className="secondary sm" onClick={copy} disabled={!a.rows.length}>{copied ? 'Copiado' : 'Copiar'}</button>
+          <button type="button" className="secondary sm" onClick={download} disabled={!a.rows.length}>Baixar CSV</button>
+        </div>
+      </div>
+      <small className="muted ai-private">🔒 Dados mostrados só para você, direto do sistema. A IA não recebeu esses valores.</small>
+      {!a.rows.length ? <p className="muted" style={{ margin: '.4rem 0 0' }}>Nenhum registro encontrado.</p> : (
+        <div className="table-scroll">
+          <table>
+            <thead><tr>{a.columns.map((c) => <th key={c.key}>{c.label}</th>)}</tr></thead>
+            <tbody>
+              {a.rows.slice(0, 200).map((r, i) => <tr key={i}>{a.columns.map((c) => <td key={c.key}>{r[c.key] ?? '—'}</td>)}</tr>)}
+            </tbody>
+          </table>
+          {a.rows.length > 200 && <small className="muted">Mostrando 200 de {a.rows.length}. Baixe o CSV para ver todos.</small>}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const MAX_TURNS = 30;
 
@@ -76,8 +126,9 @@ export function LeverAI() {
       // Só as últimas trocas (o servidor aceita até 30 mensagens), começando por uma pergunta
       let hist = next.slice(-MAX_TURNS).map(({ role, content }) => ({ role, content: content.slice(0, 8000) }));
       while (hist.length && hist[0].role !== 'user') hist = hist.slice(1);
-      const r = await api<{ reply: string }>('/leverai/chat', { method: 'POST', body: { messages: hist } });
-      setMsgs([...next, { role: 'assistant', content: r.reply }]);
+      // Só o texto volta para a IA; as tabelas com dados sensíveis ficam só nesta tela
+      const r = await api<{ reply: string; attachments?: Attachment[] }>('/leverai/chat', { method: 'POST', body: { messages: hist } });
+      setMsgs([...next, { role: 'assistant', content: r.reply, ...(r.attachments?.length ? { attachments: r.attachments } : {}) }]);
     } catch (e) {
       setMsgs([...next, { role: 'assistant', content: (e as Error).message || 'Não foi possível responder agora.', error: true }]);
     } finally {
@@ -115,6 +166,7 @@ export function LeverAI() {
             <div key={i} className={`ai-msg ${m.role}${m.error ? ' err' : ''}`}>
               <span className="ai-who">{m.role === 'user' ? 'Você' : 'LeverAI'}</span>
               <div className="ai-bubble">{m.role === 'assistant' && !m.error ? <Rich text={m.content} /> : <p>{m.content}</p>}</div>
+              {m.attachments?.map((a) => <DataTable key={a.id} a={a} />)}
             </div>
           ))}
           {busy && <div className="ai-msg assistant"><span className="ai-who">LeverAI</span><div className="ai-bubble muted" role="status">Consultando os dados…</div></div>}
@@ -131,7 +183,7 @@ export function LeverAI() {
         </form>
       </section>
       <p className="muted" style={{ fontSize: '.78rem' }}>
-        O LeverAI pode errar: confira os números importantes nas telas do sistema. As perguntas e os dados consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta; e-mails, telefones e documentos não são enviados.
+        O LeverAI pode errar: confira os números importantes nas telas do sistema. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒).
       </p>
     </div>
   );

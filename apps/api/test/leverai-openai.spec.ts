@@ -109,3 +109,36 @@ describe('LeverAI: escolha do modelo', () => {
     }
   });
 });
+
+describe('LeverAI: raciocínio + ferramentas', () => {
+  it('quando o modelo recusa reasoning_effort com ferramentas, tenta "none" e depois sem o parâmetro, e lembra', async () => {
+    const seen: (string | undefined)[] = [];
+    const srv = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const b = JSON.parse(body);
+        seen.push(b.reasoning_effort);
+        res.setHeader('content-type', 'application/json');
+        if (b.reasoning_effort && b.reasoning_effort !== 'none' && b.tools?.length) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { message: "Function tools with reasoning_effort are not supported for gpt-5.4-nano in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.", type: 'invalid_request_error', param: 'reasoning_effort', code: null } }));
+          return;
+        }
+        res.end(JSON.stringify({ id: 'c', object: 'chat.completion', created: 0, model: b.model, choices: [{ index: 0, finish_reason: 'stop', logprobs: null, message: { role: 'assistant', content: 'ok', refusal: null } }] }));
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+    try {
+      const port = (srv.address() as AddressInfo).port;
+      const m = new OpenAiModel('sk-teste-0000000000000000', ['gpt-5.4-nano'], 'low', { baseURL: `http://127.0.0.1:${port}/v1`, maxRetries: 0 });
+      const req = { system: 's', max_tokens: 100, tools: [{ name: 'agenda', description: 'd', input_schema: { type: 'object', properties: {} } }], messages: [{ role: 'user' as const, content: 'oi' }] };
+      expect((await m.create(req)).content).toEqual([{ type: 'text', text: 'ok' }]);
+      expect(seen).toEqual(['low', 'none']);
+      await m.create(req);
+      expect(seen).toEqual(['low', 'none', 'none']);
+    } finally {
+      srv.close();
+    }
+  });
+});

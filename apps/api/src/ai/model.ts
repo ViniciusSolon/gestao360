@@ -18,7 +18,7 @@ export interface AiMessage { stop_reason: 'end_turn' | 'tool_use' | 'max_tokens'
 /** Falha do provedor, já classificada (sem conteúdo da conversa). */
 export type AiErrorKind = 'auth' | 'quota' | 'rate_limit' | 'model' | 'bad_request' | 'network' | 'provider';
 export class AiProviderError extends Error {
-  constructor(readonly kind: AiErrorKind, readonly status: number | undefined, readonly detail: string) { super(detail); }
+  constructor(readonly kind: AiErrorKind, readonly status: number | undefined, readonly detail: string, readonly param?: string) { super(detail); }
 }
 
 export function classifyOpenAiError(e: unknown): AiProviderError {
@@ -31,7 +31,7 @@ export function classifyOpenAiError(e: unknown): AiProviderError {
       : e.status === 429 && (e.code === 'insufficient_quota' || e.type === 'insufficient_quota') ? 'quota'
       : e.status === 429 ? 'rate_limit'
       : e.status === 400 ? 'bad_request' : 'provider';
-    return new AiProviderError(kind, e.status, detail);
+    return new AiProviderError(kind, e.status, detail, e.param ?? undefined);
   }
   return new AiProviderError('provider', undefined, e instanceof Error ? e.message : String(e));
 }
@@ -95,31 +95,56 @@ const isReasoningModel = (m: string) => /^(gpt-5|o\d)/.test(m);
 export class OpenAiModel implements AiModel {
   private client: OpenAI;
   private current = 0;
+  /** Esforço de raciocínio aceito por modelo (alguns recusam raciocínio junto com ferramentas) */
+  private effort = new Map<string, OpenAI.ReasoningEffort | null>();
   constructor(apiKey: string, private models: string[], private reasoning: OpenAI.ReasoningEffort | undefined, opts: { baseURL?: string; maxRetries?: number } = {}) {
     this.client = new OpenAI({ apiKey, timeout: 120_000, maxRetries: opts.maxRetries ?? 2, ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) });
   }
   get model() { return this.models[this.current]; }
   get tried() { return this.models.join(', '); }
+  /** Ordem de tentativa: o configurado, depois 'none' (sem raciocínio), depois sem o parâmetro. */
+  private efforts(model: string): (OpenAI.ReasoningEffort | null)[] {
+    if (this.effort.has(model)) return [this.effort.get(model)!];
+    if (!isReasoningModel(model)) return [null];
+    return [...new Set<OpenAI.ReasoningEffort | null>([this.reasoning ?? null, 'none', null])];
+  }
   async create(req: AiRequest): Promise<AiMessage> {
     for (;;) {
       const model = this.models[this.current];
-      try {
-        const res = await this.client.chat.completions.create({
-          model,
-          messages: toOpenAiMessages(req),
-          tools: req.tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.input_schema } })),
-          tool_choice: 'auto',
-          max_completion_tokens: req.max_tokens,
-          ...(this.reasoning && isReasoningModel(model) ? { reasoning_effort: this.reasoning } : {}),
-          // não guardar as conversas no painel da OpenAI
-          store: false,
-        });
-        return fromOpenAi(res);
-      } catch (e) {
-        const err = classifyOpenAiError(e);
-        if (err.kind === 'model' && this.current < this.models.length - 1) { this.current++; continue; }
-        throw err;
+      const options = this.efforts(model);
+      let lastErr: AiProviderError | null = null;
+      let moved = false;
+      for (const eff of options) {
+        try {
+          const msg = await this.call(model, eff, req);
+          this.effort.set(model, eff);
+          return msg;
+        } catch (e) {
+          lastErr = e as AiProviderError;
+          if (lastErr.kind === 'bad_request' && lastErr.param === 'reasoning_effort') continue;
+          if (lastErr.kind === 'model' && this.current < this.models.length - 1) { this.current++; moved = true; break; }
+          throw lastErr;
+        }
       }
+      if (moved) continue;
+      throw lastErr!;
+    }
+  }
+  private async call(model: string, eff: OpenAI.ReasoningEffort | null, req: AiRequest): Promise<AiMessage> {
+    try {
+      const res = await this.client.chat.completions.create({
+        model,
+        messages: toOpenAiMessages(req),
+        tools: req.tools.map((t) => ({ type: 'function' as const, function: { name: t.name, description: t.description, parameters: t.input_schema } })),
+        tool_choice: 'auto',
+        max_completion_tokens: req.max_tokens,
+        ...(eff ? { reasoning_effort: eff } : {}),
+        // não guardar as conversas no painel da OpenAI
+        store: false,
+      });
+      return fromOpenAi(res);
+    } catch (e) {
+      throw classifyOpenAiError(e);
     }
   }
 }

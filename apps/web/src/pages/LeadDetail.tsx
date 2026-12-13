@@ -4,7 +4,7 @@ import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
 import { EmailLeadButton } from './EmailInbox';
 import { usePipelines } from '../lib/pipelines';
-import { api, brl, CHANNELS, PROPOSAL_STATUS, dateBR, dateTimeBR, formatCnpj, maskCnpj, useApi, useSubmit } from '../lib/api';
+import { api, brl, CHANNELS, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, dateBR, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 
 const EVENT_LABEL: Record<string, string> = {
   created: 'Lead criado', updated: 'Dados atualizados', stage_changed: 'Mudou de etapa', activity_created: 'Atividade criada',
@@ -99,6 +99,87 @@ function RecurringField({ leadId, value, onSaved }: { leadId: string; value: boo
   );
 }
 
+const centsToInput = (c: number | string | null) => {
+  const n = Number(c ?? 0);
+  return n ? (n / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
+};
+
+/** Dados do lead: leitura com "Editar cadastro"; a edição salva tudo de uma vez (PATCH só com o que mudou). */
+function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const initial = () => ({
+    name: lead.name ?? '', company: lead.company ?? '', cnpj: formatCnpj(lead.cnpj), email: lead.email ?? '', phone: lead.phone ?? '',
+    channel: lead.channel ?? 'outro', campaign: lead.campaign ?? '', value: centsToInput(lead.value_cents),
+  });
+  const [f, setF] = useState(initial);
+  const set = (k: keyof ReturnType<typeof initial>) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    const cents = f.value.trim() ? toCents(f.value) : 0;
+    if (!Number.isFinite(cents) || cents < 0) throw new Error('Valor inválido. Use, por exemplo, 1.500,00');
+    const before = initial();
+    const body: Record<string, unknown> = {};
+    if (f.name.trim() !== before.name) body.name = f.name.trim();
+    if (f.company.trim() !== before.company) body.company = f.company.trim() || null;
+    if (f.cnpj !== before.cnpj) body.cnpj = f.cnpj || null;
+    if (f.email.trim() !== before.email) body.email = f.email.trim() || null;
+    if (f.phone.trim() !== before.phone) body.phone = f.phone.trim() || null;
+    if (f.channel !== before.channel) body.channel = f.channel;
+    if (f.campaign.trim() !== before.campaign) body.campaign = f.campaign.trim() || null;
+    if (cents !== Number(lead.value_cents ?? 0)) body.valueCents = cents;
+    if (Object.keys(body).length) await api(`/leads/${lead.id}`, { method: 'PATCH', body });
+    setEditing(false);
+    onSaved();
+  });
+
+  if (editing) {
+    return (
+      <form className="card stack lead-edit" onSubmit={save.run} aria-label="Editar cadastro do lead">
+        <div className="row between"><strong>Editar cadastro</strong></div>
+        <div className="form-grid">
+          <label>Nome<input required maxLength={160} value={f.name} onChange={set('name')} /></label>
+          <label>Empresa<input maxLength={160} value={f.company} onChange={set('company')} /></label>
+          <label>CNPJ<input value={f.cnpj} onChange={(e) => setF((x) => ({ ...x, cnpj: maskCnpj(e.target.value) }))} placeholder="00.000.000/0000-00" /></label>
+          <label>E-mail<input type="email" maxLength={200} value={f.email} onChange={set('email')} placeholder="nome@empresa.com.br" /></label>
+          <label>Telefone<input type="tel" maxLength={40} value={f.phone} onChange={set('phone')} placeholder="(21) 99999-9999" /></label>
+          <label>Fonte
+            <select value={f.channel} onChange={set('channel')}>
+              {SOURCES.filter(([k]) => !LEGACY_SOURCES.has(k) || k === f.channel).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+          <label>Campanha<input maxLength={120} value={f.campaign} onChange={set('campaign')} placeholder="Opcional" /></label>
+          <label>Valor (R$)<input inputMode="decimal" value={f.value} onChange={set('value')} placeholder="0,00" /></label>
+        </div>
+        {save.error && <div className="error" role="alert">{save.error}</div>}
+        <div className="row end" style={{ gap: '.5rem' }}>
+          <button type="button" className="secondary" onClick={() => { setEditing(false); save.setError(null); }}>Cancelar</button>
+          <button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar'}</button>
+        </div>
+      </form>
+    );
+  }
+  return (
+    <div className="card stack">
+      <div className="row between">
+        <strong>Cadastro</strong>
+        <button type="button" className="secondary sm" onClick={() => { setF(initial()); setEditing(true); }}>Editar cadastro</button>
+      </div>
+      <div className="form-grid">
+        <StageField leadId={lead.id} stageId={lead.stage_id} onSaved={onSaved} />
+        <div><div className="muted">Empresa</div>{lead.company ?? '—'}</div>
+        <CnpjField leadId={lead.id} value={lead.cnpj} onSaved={onSaved} />
+        <div><div className="muted">E-mail</div>{lead.email ?? '—'}</div>
+        <div><div className="muted">Telefone</div>{lead.phone ?? '—'} <WaButton phone={lead.phone} name={lead.name} leadId={lead.id} /></div>
+        <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
+        <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
+        <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
+        <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={onSaved} />
+        {lead.lost_reason && <div><div className="muted">Motivo da perda</div>{lead.lost_reason}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function LeadDetail() {
   const { id } = useParams();
   const { data: lead, error, reload } = useApi<any>(`/leads/${id}`);
@@ -123,18 +204,7 @@ export function LeadDetail() {
           <Link to={`/app/propostas/nova?leadId=${lead.id}`}><button>Nova proposta</button></Link>
         </div>
       </div>
-      <div className="card form-grid">
-        <StageField leadId={lead.id} stageId={lead.stage_id} onSaved={reload} />
-        <div><div className="muted">Empresa</div>{lead.company ?? '—'}</div>
-        <CnpjField leadId={lead.id} value={lead.cnpj} onSaved={reload} />
-        <div><div className="muted">E-mail</div>{lead.email ?? '—'}</div>
-        <div><div className="muted">Telefone</div>{lead.phone ?? '—'} <WaButton phone={lead.phone} name={lead.name} /></div>
-        <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
-        <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
-        <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
-        <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={reload} />
-        {lead.lost_reason && <div><div className="muted">Motivo da perda</div>{lead.lost_reason}</div>}
-      </div>
+      <LeadInfo lead={lead} onSaved={reload} />
 
       <h2>Atividades</h2>
       <form className="card form-grid" onSubmit={addActivity.run}>

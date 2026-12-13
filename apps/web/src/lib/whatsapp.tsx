@@ -1,3 +1,7 @@
+import { useState, type MouseEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api } from './api';
+
 /** Telefone brasileiro → número do wa.me (55 + DDD + número). null se não der para usar. */
 export function waNumber(phone: string | null | undefined): string | null {
   if (!phone) return null;
@@ -23,20 +27,47 @@ export function WaIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-/** Botão "WhatsApp" que abre a conversa com o lead (desabilitado se não houver celular válido). */
-export function WaButton({ phone, name, compact = false }: { phone: string | null | undefined; name: string; compact?: boolean }) {
-  const href = waLink(phone);
-  if (!href) {
+/**
+ * Botão "WhatsApp" do sistema: abre (ou cria) a conversa do contato no Atendimento, dentro do
+ * sistema, com a mensagem pronta quando houver. Desabilitado se não houver celular válido.
+ */
+export function WaButton({ phone, name, leadId, customerId, draft, label = 'WhatsApp', compact = false, className = '' }: {
+  phone: string | null | undefined; name: string; leadId?: string; customerId?: string; draft?: string;
+  label?: string; compact?: boolean; className?: string;
+}) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!waNumber(phone)) {
     return (
-      <span className={`wa-btn disabled ${compact ? 'compact' : ''}`} title="Lead sem telefone válido (DDD + número)" aria-disabled="true">
-        <WaIcon /> {!compact && 'WhatsApp'}
+      <span className={`wa-btn disabled ${compact ? 'compact' : ''} ${className}`} title="Sem telefone válido (DDD + número)" aria-disabled="true">
+        <WaIcon /> {!compact && label}
       </span>
     );
   }
+  const open = async (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: leadId ? { leadId } : { customerId } });
+      navigate(`/app/atendimento/whatsapp?c=${r.conversationId}`, draft ? { state: { draft } } : undefined);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <a className={`wa-btn ${compact ? 'compact' : ''}`} href={href} target="_blank" rel="noopener noreferrer" draggable={false}
-      aria-label={`Falar com ${name} no WhatsApp`} title={`Falar com ${name} no WhatsApp`} onClick={(e) => e.stopPropagation()}>
-      <WaIcon /> {!compact && 'WhatsApp'}
-    </a>
+    <>
+      <button type="button" className={`wa-btn ${compact ? 'compact' : ''} ${className}`} disabled={busy} draggable={false} onClick={open}
+        onPointerDown={(e) => e.stopPropagation()}
+        aria-label={`Conversar com ${name} no WhatsApp (Atendimento)`} title={`Conversar com ${name} no WhatsApp (Atendimento)`}>
+        <WaIcon /> {!compact && label}
+      </button>
+      {error && <span className="error wa-btn-error" role="alert">{error}</span>}
+    </>
   );
 }

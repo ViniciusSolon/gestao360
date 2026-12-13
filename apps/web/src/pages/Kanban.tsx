@@ -163,7 +163,7 @@ export function Kanban() {
                   </div>
                   <div className="lead-actions">
                     <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
-                    <WaButton phone={l.phone} name={l.name} />
+                    <WaButton phone={l.phone} name={l.name} leadId={l.id} />
                   </div>
                 </div>
               ))}

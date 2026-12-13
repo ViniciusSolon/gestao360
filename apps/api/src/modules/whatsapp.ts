@@ -8,6 +8,8 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
+import { normalizeBrPhone } from '../lib/phone.js';
+import { loadVisibleLead } from './leads.js';
 
 /** A Meta só aceita texto livre até 24 h depois da última mensagem do cliente. */
 export const WINDOW_MS = 24 * 3600 * 1000;
@@ -26,6 +28,7 @@ const templateBody = z.object({
 /** Resposta de conexão (SDP) do navegador. */
 const sdpBody = z.object({ sdp: z.string().min(10).max(20000).refine((s) => s.startsWith('v=0'), 'SDP inválido') });
 const callingBody = z.object({ enabled: z.boolean() });
+const openBody = z.union([z.object({ leadId: z.string().uuid() }).strict(), z.object({ customerId: z.string().uuid() }).strict()]);
 const callTextBody = z.object({ text: z.string().trim().min(1).max(1024).optional() });
 const patchBody = z
   .object({ assignedTo: z.string().uuid().optional(), status: z.enum(['open', 'closed']).optional() })
@@ -142,7 +145,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         throw unprocessable('Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um modelo aprovado.', 'window_closed');
       }
       const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', key);
-      if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Organização › Canais', 'channel_not_configured');
+      if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Marketing › Canais', 'channel_not_configured');
       const { body, template } = build(conv);
       const msg = (await c.query(
         `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, template, status, sent_by)
@@ -218,7 +221,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
 
   async function creds(c: Client, a: TenantAuth) {
     const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', requireChannelKey(deps));
-    if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Organização › Canais', 'channel_not_configured');
+    if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Marketing › Canais', 'channel_not_configured');
     return ch.creds;
   }
 
@@ -431,6 +434,42 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** Transferir (gerente ou acima) e encerrar/reabrir (quem atende). */
+  /**
+   * Botões de WhatsApp do sistema (lead, card do funil, carteira): abre a conversa do contato no
+   * Atendimento, criando-a se ainda não existe. Conversa nova fica com quem clicou (vendedor) ou
+   * com o dono do lead. Se já existe e está com outro vendedor, 409 (o banco esconde a dele).
+   */
+  app.post('/whatsapp/conversations/open', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const b = openBody.parse(req.body);
+    return db.withAuth(a, async (c) => {
+      if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
+        throw unprocessable('Conecte o WhatsApp da empresa em Marketing › Canais para conversar pelo Atendimento', 'channel_not_configured');
+      }
+      let contact: { name: string; phone: string | null; leadId: string | null; ownerId: string | null };
+      if ('leadId' in b) {
+        const l = await loadVisibleLead(c, a, b.leadId);
+        contact = { name: l.name, phone: l.phone, leadId: l.id, ownerId: l.owner_id };
+      } else {
+        const cu = (await c.query('SELECT id, name, phone, owner_id FROM customers WHERE id = $1', [b.customerId])).rows[0];
+        if (!cu) throw notFound('Cliente não encontrado');
+        const lead = (await c.query(`SELECT id FROM leads WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1`, [cu.id])).rows[0];
+        contact = { name: cu.name, phone: cu.phone, leadId: lead?.id ?? null, ownerId: cu.owner_id };
+      }
+      const phone = normalizeBrPhone(contact.phone);
+      if (!phone) throw unprocessable('Sem celular válido (DDD + número) para o WhatsApp', 'missing_phone');
+      const assignee = a.role === 'seller' ? a.userId : (contact.ownerId ?? a.userId);
+      await c.query(
+        `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tenant_id, phone) DO NOTHING`,
+        [a.tenantId, phone, String(contact.name).slice(0, 120), contact.leadId, assignee],
+      );
+      const conv = (await c.query('SELECT id FROM wa_conversations WHERE tenant_id = $1 AND phone = $2', [a.tenantId, phone])).rows[0];
+      if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor', 'conversation_taken');
+      return { conversationId: conv.id as string };
+    });
+  });
+
   app.patch('/whatsapp/conversations/:id', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);

@@ -355,7 +355,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
       if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
-        throw unprocessable('Conecte o WhatsApp da empresa em Organização › Canais', 'channel_not_configured');
+        throw unprocessable('Conecte o WhatsApp da empresa em Marketing › Canais', 'channel_not_configured');
       }
       await loadVisibleProposal(c, a, id);
       const lead = (await c.query('SELECT l.id, l.name, l.phone, l.owner_id FROM leads l JOIN proposals p ON p.lead_id = l.id WHERE p.id = $1', [id])).rows[0];

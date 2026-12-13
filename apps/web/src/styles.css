@@ -566,6 +566,8 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .wa-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .wa-btn.disabled { background: transparent; color: var(--muted); border-color: var(--border); cursor: not-allowed; opacity: .7; }
 .wa-btn.compact { padding: .25rem .4rem; }
+.wa-btn-error { display: block; font-size: .75rem; margin-top: .2rem; }
+.lead-edit .form-grid { margin: 0; }
 
 /* Metas */
 :root { --g-done: #2fc590; --g-ok: #6f9cff; --g-warn: #f2b33d; --g-bad: #ff6b6b; }

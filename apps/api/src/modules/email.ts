@@ -16,7 +16,7 @@ import { newMessageId, type MailboxConfig } from '../messaging/mailbox.js';
 /**
  * Caixa de e-mail do Atendimento (migration 025): conversas por e-mail com os clientes.
  * Recebimento: webhook da Resend → worker (messaging/email-inbox.ts).
- * Envio: pela conta de e-mail da empresa (Organização › Canais), com "Responder para"
+ * Envio: pela conta de e-mail da empresa (Marketing › Canais), com "Responder para"
  * apontando para a conversa, para a resposta do cliente voltar para cá.
  */
 
@@ -160,7 +160,7 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
       // Caixa própria de quem responde (migration 029): sai pelo SMTP dela e a resposta volta para ela.
       const mb = (await c.query(`SELECT * FROM user_mailboxes WHERE kind = 'seller' AND user_id = $1`, [a.userId])).rows[0] as MailboxRow | undefined;
       const ch = mb ? null : await loadChannelCreds(c, a.tenantId, 'email', key);
-      if (!mb && (!ch || ch.channel !== 'email')) throw unprocessable('Conecte o seu e-mail (Meu e-mail) ou o e-mail da empresa em Organização › Canais', 'channel_not_configured');
+      if (!mb && (!ch || ch.channel !== 'email')) throw unprocessable('Conecte o seu e-mail (Meu e-mail) ou o e-mail da empresa em Marketing › Canais', 'channel_not_configured');
       const thread = (await c.query(
         `SELECT direction, message_id FROM email_messages WHERE conversation_id = $1 AND message_id IS NOT NULL ORDER BY id DESC LIMIT 10`, [id],
       )).rows;

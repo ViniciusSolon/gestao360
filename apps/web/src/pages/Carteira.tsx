@@ -1,3 +1,4 @@
+import { WaButton } from '../lib/whatsapp';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
@@ -186,12 +187,6 @@ const SCRIPTS = [
   { key: 'pos', label: 'Pós-venda', text: '[nome], chegou tudo certo aí? Qualquer falta me avisa. Já deixo seu próximo pedido programado para [data], pode ser?' },
 ];
 
-function waLink(phone: string | null, text: string) {
-  let d = (phone ?? '').replace(/\D/g, '');
-  if (d && d.length <= 11) d = `55${d}`;
-  return `https://wa.me/${d}?text=${encodeURIComponent(text)}`;
-}
-
 export function CarteiraDetail() {
   const { id } = useParams();
   const { me } = useSession();
@@ -336,7 +331,7 @@ function Scripts({ cust }: { cust: any }) {
               <p>{text}</p>
               <div className="row">
                 <button type="button" className="secondary" onClick={async () => { await navigator.clipboard?.writeText(text).catch(() => {}); setCopied(s.key); }}>{copied === s.key ? 'Copiado ✓' : 'Copiar'}</button>
-                {cust.phone && <a className="btn-wa small" href={waLink(cust.phone, text)} target="_blank" rel="noreferrer noopener">Abrir no WhatsApp</a>}
+                <WaButton phone={cust.phone} name={cust.name} customerId={cust.id} draft={text} label="Abrir no WhatsApp" />
               </div>
             </div>
           );

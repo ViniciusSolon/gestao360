@@ -128,8 +128,55 @@ export function MailboxForm({ path, current, defaultName, onSaved, onCancel }: {
   );
 }
 
+interface SyncReport { ok: boolean; error: string | null; imported: number; skipped: { from: string; subject: string; reason: string }[] }
+const REASON: Record<string, string> = {
+  proprio: 'enviado por esta mesma caixa',
+  automatico: 'newsletter, lista ou resposta automática',
+  interno: 'colega da empresa (mesmo domínio)',
+  repetido: 'já estava no sistema',
+  remetente_invalido: 'remetente inválido',
+};
+
+/** "Ler agora": lê a caixa na hora (últimos 7 dias) e mostra o que entrou e o que foi ignorado. */
+function SyncNow({ path, onDone }: { path: string; onDone: () => void }) {
+  const [report, setReport] = useState<SyncReport | null>(null);
+  const run = useSubmit(async () => {
+    const r = await api<SyncReport>(`${path}/sync`, { method: 'POST', body: { days: 7 } });
+    setReport(r);
+    onDone();
+  });
+  return (
+    <div className="stack" style={{ gap: '.4rem' }}>
+      <div>
+        <button type="button" className="secondary sm" disabled={run.busy} onClick={() => run.run()}>
+          {run.busy ? 'Lendo a caixa…' : 'Ler agora (últimos 7 dias)'}
+        </button>
+      </div>
+      {run.error && <p className="error" style={{ margin: 0 }}>{run.error}</p>}
+      {report && (
+        <div className="muted" role="status" style={{ fontSize: '.85rem' }}>
+          {!report.ok ? <span className="error">{report.error}</span> : <>
+            <strong>{report.imported ? `${report.imported} e-mail(s) novo(s) na Caixa de e-mail.` : 'Nenhum e-mail novo.'}</strong>
+            {report.skipped.length > 0 && <>
+              {' '}Ignorados:
+              <ul style={{ margin: '.3rem 0 0', paddingLeft: '1.1rem' }}>
+                {report.skipped.slice(0, 20).map((x, i) => (
+                  <li key={i}>{x.from || '(sem remetente)'}{x.subject ? ` · “${x.subject}”` : ''}: {REASON[x.reason] ?? x.reason}</li>
+                ))}
+              </ul>
+            </>}
+            {!report.imported && !report.skipped.length && ' A Caixa de entrada não tem e-mails dos últimos 7 dias. Confira se o e-mail não caiu no Spam (o sistema lê só a Caixa de entrada).'}
+          </>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Situação de uma caixa conectada + ações. */
-function MailboxSummary({ m, onEdit, onRemove, busy }: { m: MailboxInfo; onEdit: () => void; onRemove: () => void; busy: boolean }) {
+function MailboxSummary({ m, path, onEdit, onRemove, onSynced, busy }: {
+  m: MailboxInfo; path: string; onEdit: () => void; onRemove: () => void; onSynced: () => void; busy: boolean;
+}) {
   return (
     <div className="stack" style={{ gap: '.5rem' }}>
       <div className="row between wrap" style={{ gap: '.5rem' }}>
@@ -147,6 +194,7 @@ function MailboxSummary({ m, onEdit, onRemove, busy }: { m: MailboxInfo; onEdit:
         <button type="button" className="secondary sm" onClick={onEdit}>Alterar</button>
         <button type="button" className="secondary sm" disabled={busy} onClick={onRemove}>Desconectar</button>
       </div>
+      <SyncNow path={path} onDone={onSynced} />
     </div>
   );
 }
@@ -166,7 +214,7 @@ export function MailboxCard({ title, intro, path, current, defaultName, onChange
       <h2 style={{ margin: 0 }}>{title}</h2>
       <p className="muted" style={{ margin: 0 }}>{intro}</p>
       {current && !editing
-        ? <MailboxSummary m={current} onEdit={() => setEditing(true)} onRemove={() => remove.run()} busy={remove.busy} />
+        ? <MailboxSummary m={current} path={path} onEdit={() => setEditing(true)} onRemove={() => remove.run()} onSynced={onChanged} busy={remove.busy} />
         : <MailboxForm path={path} current={current} defaultName={defaultName}
             onSaved={() => { setEditing(false); onChanged(); }} onCancel={current ? () => setEditing(false) : undefined} />}
       {remove.error && <p className="error">{remove.error}</p>}

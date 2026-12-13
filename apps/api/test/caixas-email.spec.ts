@@ -154,7 +154,8 @@ describe('Leitura da caixa (worker)', () => {
     t.messaging.deliver('lucas@usaplast.com.br', { from: 'Maria Compras <Maria@Cliente.com>', subject: 'Cotação', text: 'Quero 100 caixas', messageId: '<a1@cliente.com>' });
     t.messaging.deliver('lucas@usaplast.com.br', { from: 'news@loja.com', subject: 'Promo', text: 'x', automated: true });
     t.messaging.deliver('lucas@usaplast.com.br', { from: 'lucas@usaplast.com.br', subject: 'eu mesmo', text: 'x' });
-    const colleague = (await t.db.platform.query('SELECT email FROM users WHERE id = $1', [s.userId])).rows[0].email;
+    const colleague = 'carla@usaplast.com.br'; // colega com e-mail da empresa (mesmo domínio da caixa)
+    await addMember(t.app, s, 'seller', colleague);
     t.messaging.deliver('lucas@usaplast.com.br', { from: colleague, subject: 'interno', text: 'x' });
     expect((await sync()).imported).toBe(1);
     expect((await sync()).imported).toBe(0); // nada novo: não duplica
@@ -166,6 +167,42 @@ describe('Leitura da caixa (worker)', () => {
     const d = (await call(t.app, seller, 'GET', `/api/email/conversations/${mine[0].id}`)).json();
     expect(d.messages[0]).toMatchObject({ direction: 'in', from_email: 'maria@cliente.com', from_name: 'Maria Compras', body_text: 'Quero 100 caixas', subject: 'Cotação' });
     expect((await t.db.platform.query('SELECT mailbox_id FROM email_messages')).rows[0].mailbox_id).toBeTruthy();
+  });
+
+  it('quando o dono testa do Gmail pessoal (login dele), então o e-mail entra; colega do domínio da empresa não', async () => {
+    const s = await signup(t.app, { planCode: 'pro', email: 'dono.teste@gmail.com' });
+    await addMember(t.app, s, 'seller', 'bia@usaplast.com.br');
+    await connectMine(s, 'gestao@usaplast.com.br');
+    await sync();
+    t.messaging.deliver('gestao@usaplast.com.br', { from: 'Dono <Dono.Teste@gmail.com>', subject: 'Teste', text: 'chegou?' });
+    t.messaging.deliver('gestao@usaplast.com.br', { from: 'bia@usaplast.com.br', subject: 'Interno', text: 'x' });
+    expect((await sync()).imported).toBe(1);
+    expect((await convs(s.tenantId)).map((c) => c.email)).toEqual(['dono.teste@gmail.com']);
+  });
+
+  it('quando clica "Ler agora", então traz os e-mails de antes da conexão e explica o que foi ignorado, sem duplicar', async () => {
+    const s = await signup(t.app, { planCode: 'pro' });
+    const seller = await addMember(t.app, s, 'seller');
+    t.messaging.deliver('lucas@usaplast.com.br', { from: 'maria@cliente.com', subject: 'Antes de conectar', text: 'oi', date: new Date(Date.now() - 2 * 86_400_000) });
+    t.messaging.deliver('lucas@usaplast.com.br', { from: 'velho@cliente.com', subject: 'Muito antigo', text: 'x', date: new Date(Date.now() - 20 * 86_400_000) });
+    await connectMine(seller, 'lucas@usaplast.com.br');
+    await sync(); // primeira leitura do worker: só marca o ponto de partida
+    t.messaging.deliver('lucas@usaplast.com.br', { from: 'promo@loja.com', subject: 'Oferta', text: 'x', automated: true });
+    const r = await call(t.app, seller, 'POST', '/api/mailboxes/me/sync', { days: 7 });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ ok: true, imported: 1, skipped: [{ from: 'promo@loja.com', subject: 'Oferta', reason: 'automatico' }] });
+    expect((await convs(s.tenantId)).map((c) => c.email)).toEqual(['maria@cliente.com']);
+    // De novo: nada duplica (o já gravado aparece como repetido)
+    const again = (await call(t.app, seller, 'POST', '/api/mailboxes/me/sync', { days: 7 })).json();
+    expect(again.imported).toBe(0);
+    expect(again.skipped.map((x: any) => x.reason).sort()).toEqual(['automatico', 'repetido']);
+    expect((await convs(s.tenantId))[0].n).toBe(1);
+    // A leitura normal continua do ponto certo (não volta atrás)
+    t.messaging.deliver('lucas@usaplast.com.br', { from: 'joao@cliente.com', subject: 'Novo', text: 'x' });
+    expect((await sync()).imported).toBe(1);
+    // Vendedor não lê a caixa de marketing; sem caixa: 404
+    expect((await call(t.app, seller, 'POST', '/api/mailboxes/marketing/sync', {})).statusCode).toBe(403);
+    expect((await call(t.app, s, 'POST', '/api/mailboxes/me/sync', {})).statusCode).toBe(404);
   });
 
   it('quando o vendedor responde, então sai pelo e-mail dele (SMTP), encadeado, e não pela conta da empresa', async () => {

@@ -68,66 +68,90 @@ export async function syncMailboxes(deps: Deps, limit = 20): Promise<{ mailboxes
   return { mailboxes: claimed.length, imported };
 }
 
-/** Lê uma caixa já reservada. Devolve quantos e-mails viraram mensagem. */
-export async function syncOne(deps: Deps, mb: MailboxRow, key: string): Promise<number> {
+export type SkipReason = 'proprio' | 'automatico' | 'interno' | 'repetido' | 'remetente_invalido';
+export interface SyncReport {
+  ok: boolean; error: string | null; imported: number;
+  skipped: { from: string; subject: string; reason: SkipReason }[];
+}
+
+/**
+ * Lê uma caixa já reservada. `sinceDays` (botão "Ler agora"): relê também os e-mails dos
+ * últimos dias; os já gravados não duplicam (mesmo id da caixa/UID).
+ */
+export async function syncOne(deps: Deps, mb: MailboxRow, key: string, opts: { sinceDays?: number } = {}): Promise<number> {
+  return (await syncReport(deps, mb, key, opts)).imported;
+}
+
+export async function syncReport(deps: Deps, mb: MailboxRow, key: string, opts: { sinceDays?: number } = {}): Promise<SyncReport> {
   const lastUid = Number(mb.last_uid);
   let res;
   try {
-    res = await deps.messaging.fetchMailbox(mailboxConfigOf(mb, key), { uidValidity: mb.uid_validity, lastUid });
+    res = await deps.messaging.fetchMailbox(mailboxConfigOf(mb, key), { uidValidity: mb.uid_validity, lastUid }, opts);
   } catch (e) {
-    const msg = e instanceof ProviderError ? e.message : 'Falha ao ler a caixa de e-mail';
+    const msg = (e instanceof ProviderError ? e.message : 'Falha ao ler a caixa de e-mail').slice(0, 500);
     await deps.db.platform.query(
       `UPDATE user_mailboxes SET status = 'error', last_error = $2, last_sync_at = now(), sync_locked_until = NULL WHERE id = $1`,
-      [mb.id, msg.slice(0, 500)],
+      [mb.id, msg],
     );
-    return 0;
+    return { ok: false, error: msg, imported: 0, skipped: [] };
   }
-  // UIDVALIDITY mudou (ou primeira leitura): os UIDs antigos não valem mais; recomeça do ponto atual
-  let reached = res.uidValidity === mb.uid_validity ? lastUid : res.lastUid;
-  let imported = 0;
-  if (res.uidValidity === mb.uid_validity) {
+  const sameBox = res.uidValidity === mb.uid_validity;
+  // Primeira leitura (ou caixa recriada no servidor): os UIDs antigos não valem; parte do ponto atual
+  let reached = sameBox ? lastUid : res.lastUid;
+  const report: SyncReport = { ok: true, error: null, imported: 0, skipped: [] };
+  if (sameBox || opts.sinceDays) {
     for (const m of res.messages) {
       try {
-        if (await importMail(deps, mb, res.uidValidity, m)) imported++;
+        const r = await importMail(deps, mb, res.uidValidity, m);
+        if (r === true) report.imported++;
+        else report.skipped.push({ from: m.from.slice(0, 200), subject: (m.subject ?? '').slice(0, 200), reason: r });
       } catch (e) {
         console.error('[mailbox] falha ao gravar e-mail', mb.id, m.uid, (e as Error).message);
         break; // tenta de novo na próxima rodada a partir daqui
       }
-      reached = m.uid;
+      reached = Math.max(reached, m.uid);
     }
+    if (!sameBox) reached = Math.max(reached, res.lastUid);
   }
   await deps.db.platform.query(
     `UPDATE user_mailboxes SET uid_validity = $2, last_uid = GREATEST($3, 0), last_sync_at = now(), status = 'active',
             last_error = NULL, sync_locked_until = NULL WHERE id = $1`,
     [mb.id, res.uidValidity, reached],
   );
-  return imported;
+  return report;
 }
 
-async function importMail(deps: Deps, mb: MailboxRow, uidValidity: string, m: FetchedMail): Promise<boolean> {
+async function importMail(deps: Deps, mb: MailboxRow, uidValidity: string, m: FetchedMail): Promise<true | SkipReason> {
   const from = parseAddress(m.from);
-  if (!from || from.email === mb.email || m.automated) return false;
+  if (!from) return 'remetente_invalido';
+  if (from.email === mb.email) return 'proprio';
+  if (m.automated) return 'automatico';
   const text = m.truncated
     ? TRUNCATED_NOTE
     : (m.text?.trim() ? m.text : m.html ? htmlToText(m.html) : '').slice(0, MAX_TEXT) || null;
   const html = !m.truncated && m.html && m.html.length <= MAX_HTML ? m.html : null;
   const subject = (m.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 998) || null;
   const at = m.date && !Number.isNaN(m.date.getTime()) && m.date.getTime() <= Date.now() + 5 * 60_000 ? m.date : new Date();
+  const domain = mb.email.split('@')[1];
   return deps.db.withPlatform(async (c) => {
-    // Colega da empresa (ou outra caixa da empresa) não vira conversa com cliente
+    // Colega da empresa não vira conversa com cliente: outra caixa conectada da empresa, ou
+    // pessoa da equipe com e-mail do MESMO domínio da caixa. (Login com Gmail etc. não conta:
+    // o dono testando do Gmail pessoal precisa ver o e-mail chegar.)
     const internal = await c.query(
-      `SELECT 1 FROM users WHERE tenant_id = $1 AND lower(email) = $2
-       UNION ALL SELECT 1 FROM user_mailboxes WHERE tenant_id = $1 AND email = $2 LIMIT 1`,
-      [mb.tenant_id, from.email],
+      `SELECT 1 FROM user_mailboxes WHERE tenant_id = $1 AND email = $2
+       UNION ALL SELECT 1 FROM users WHERE tenant_id = $1 AND lower(email) = $2 AND split_part(lower(email), '@', 2) = $3
+       LIMIT 1`,
+      [mb.tenant_id, from.email, domain],
     );
-    if (internal.rowCount) return false;
+    if (internal.rowCount) return 'interno' as const;
     const conv = await ensureConversation(c, mb.tenant_id, from.email, from.name, mb.kind === 'seller' ? mb.user_id : null);
-    return storeInbound(c, conv, {
+    const stored = await storeInbound(c, conv, {
       providerId: `imap:${mb.id}:${uidValidity}:${m.uid}`,
       messageId: m.messageId?.slice(0, 998) ?? null,
       from, to: addrList(m.to), cc: addrList(m.cc), subject, text, html,
       attachments: m.attachments.slice(0, 50).map((a) => ({ filename: (a.filename ?? 'anexo').slice(0, 200), contentType: a.contentType.slice(0, 100), size: a.size })),
       at, mailboxId: mb.id,
     });
+    return stored ? (true as const) : ('repetido' as const);
   });
 }

@@ -26,6 +26,8 @@ export interface MailboxConfig {
 }
 /** Onde a leitura parou: UIDVALIDITY da INBOX e o último UID lido. */
 export interface MailboxState { uidValidity: string | null; lastUid: number }
+/** Releitura manual: busca também os e-mails dos últimos N dias (já lidos não duplicam). */
+export interface FetchOptions { sinceDays?: number }
 export interface FetchedMail {
   uid: number;
   from: string;
@@ -212,18 +214,31 @@ export async function liveVerifyMailbox(cfg: MailboxConfig) {
  * Lê os e-mails novos da INBOX (sem marcar como lido: abre só para leitura).
  * Primeira leitura (ou caixa recriada no servidor): só marca o ponto de partida.
  */
-export async function liveFetchMailbox(cfg: MailboxConfig, state: MailboxState): Promise<FetchResult> {
+export async function liveFetchMailbox(cfg: MailboxConfig, state: MailboxState, opts: FetchOptions = {}): Promise<FetchResult> {
   const imap = await openImap(cfg);
   try {
     const mb = await imap.mailboxOpen('INBOX', { readOnly: true });
     const uidValidity = String(mb.uidValidity);
     const top = Math.max(0, Number(mb.uidNext ?? 1) - 1);
-    if (state.uidValidity !== uidValidity) return { uidValidity, lastUid: top, messages: [] };
-    if (top <= state.lastUid || !mb.exists) return { uidValidity, lastUid: state.lastUid, messages: [] };
+    const days = Math.min(Math.max(Math.trunc(opts.sinceDays ?? 0), 0), 30);
+    if (!days && state.uidValidity !== uidValidity) return { uidValidity, lastUid: top, messages: [] };
+    if (!mb.exists) return { uidValidity, lastUid: Math.max(top, state.uidValidity === uidValidity ? state.lastUid : 0), messages: [] };
+    // Releitura: UIDs dos últimos N dias. Normal: só os UIDs depois do último lido.
+    const newAfter = state.uidValidity === uidValidity ? state.lastUid : top;
+    let fromUid = newAfter;
+    // Releitura: só os UIDs do período (SINCE) + os novos depois do último lido
+    let wanted: Set<number> | null = null;
+    if (days) {
+      const found = await imap.search({ since: new Date(Date.now() - days * 86_400_000) }, { uid: true });
+      const uids = (found || []).sort((a, b) => a - b).slice(-FETCH_BATCH);
+      wanted = new Set(uids);
+      if (uids.length) fromUid = Math.min(uids[0] - 1, fromUid);
+    }
+    if (top <= fromUid) return { uidValidity, lastUid: Math.max(fromUid, newAfter), messages: [] };
     // 1º passo: só UID e tamanho (não dá para mandar outro comando no meio de um FETCH)
     const heads: { uid: number; size: number }[] = [];
-    for await (const m of imap.fetch(`${state.lastUid + 1}:*`, { uid: true, size: true }, { uid: true })) {
-      if (m.uid > state.lastUid) heads.push({ uid: m.uid, size: m.size ?? 0 });
+    for await (const m of imap.fetch(`${fromUid + 1}:*`, { uid: true, size: true }, { uid: true })) {
+      if (m.uid > fromUid && (m.uid > newAfter || !wanted || wanted.has(m.uid))) heads.push({ uid: m.uid, size: m.size ?? 0 });
     }
     heads.sort((a, b) => a.uid - b.uid);
     const batch = heads.slice(0, FETCH_BATCH);
@@ -236,7 +251,7 @@ export async function liveFetchMailbox(cfg: MailboxConfig, state: MailboxState):
       if (!raw) continue;
       messages.push(await parseRawMail(h.uid, raw, big));
     }
-    const lastUid = batch.length ? batch[batch.length - 1].uid : state.lastUid;
+    const lastUid = batch.length ? batch[batch.length - 1].uid : fromUid;
     return { uidValidity, lastUid, messages };
   } catch (e) {
     throw friendlyMailError(e, 'IMAP');

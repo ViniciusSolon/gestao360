@@ -7,7 +7,7 @@
  * "Fake" (desenvolvimento e testes) só registra em memória. É o único mock permitido:
  * serviço externo.
  */
-import type { FetchResult, MailboxConfig, MailboxState, FetchedMail } from './mailbox.js';
+import type { FetchOptions, FetchResult, MailboxConfig, MailboxState, FetchedMail } from './mailbox.js';
 import { FETCH_BATCH, liveFetchMailbox, liveSendMailbox, liveVerifyMailbox, validHost } from './mailbox.js';
 
 export type Channel = 'email' | 'whatsapp' | 'sms';
@@ -66,7 +66,7 @@ export interface MessagingProviders {
   /** Caixa própria (IMAP/SMTP): testa o login nos dois servidores. */
   verifyMailbox(c: MailboxConfig): Promise<void>;
   /** Caixa própria: e-mails novos da INBOX a partir de onde parou. */
-  fetchMailbox(c: MailboxConfig, s: MailboxState): Promise<FetchResult>;
+  fetchMailbox(c: MailboxConfig, s: MailboxState, o?: FetchOptions): Promise<FetchResult>;
   /** Caixa própria: envia pelo SMTP. Devolve o Message-ID. */
   sendMailbox(c: MailboxConfig, m: EmailMessage): Promise<SendResult>;
 }
@@ -159,7 +159,7 @@ export class LiveProviders implements MessagingProviders {
   constructor(private readonly graphVersion: string) {}
 
   verifyMailbox(c: MailboxConfig) { return liveVerifyMailbox(c); }
-  fetchMailbox(c: MailboxConfig, s: MailboxState) { return liveFetchMailbox(c, s); }
+  fetchMailbox(c: MailboxConfig, s: MailboxState, o?: FetchOptions) { return liveFetchMailbox(c, s, o); }
   sendMailbox(c: MailboxConfig, m: EmailMessage) { return liveSendMailbox(c, m); }
 
   async sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string) {
@@ -404,13 +404,24 @@ export class FakeProviders implements MessagingProviders {
   async verifyMailbox(c: MailboxConfig) {
     this.checkMailbox(c);
   }
-  async fetchMailbox(c: MailboxConfig, st: MailboxState): Promise<FetchResult> {
+  async fetchMailbox(c: MailboxConfig, st: MailboxState, o: FetchOptions = {}): Promise<FetchResult> {
     this.checkMailbox(c);
     const s = this.server(c.email);
     const top = s.nextUid - 1;
-    if (st.uidValidity !== s.uidValidity) return { uidValidity: s.uidValidity, lastUid: top, messages: [] };
-    const messages = s.inbox.filter((m) => m.uid > st.lastUid).sort((a, b) => a.uid - b.uid).slice(0, FETCH_BATCH);
-    return { uidValidity: s.uidValidity, lastUid: messages.length ? messages[messages.length - 1].uid : st.lastUid, messages };
+    const days = o.sinceDays ?? 0;
+    if (!days && st.uidValidity !== s.uidValidity) return { uidValidity: s.uidValidity, lastUid: top, messages: [] };
+    const newAfter = st.uidValidity === s.uidValidity ? st.lastUid : top;
+    let fromUid = newAfter;
+    let wanted: Set<number> | null = null;
+    if (days) {
+      const since = Date.now() - days * 86_400_000;
+      const recent = s.inbox.filter((m) => (m.date?.getTime() ?? 0) >= since).map((m) => m.uid);
+      wanted = new Set(recent);
+      if (recent.length) fromUid = Math.min(Math.min(...recent) - 1, fromUid);
+    }
+    const messages = s.inbox.filter((m) => m.uid > fromUid && (m.uid > newAfter || !wanted || wanted.has(m.uid)))
+      .sort((a, b) => a.uid - b.uid).slice(0, FETCH_BATCH);
+    return { uidValidity: s.uidValidity, lastUid: messages.length ? messages[messages.length - 1].uid : Math.max(fromUid, top), messages };
   }
   async sendMailbox(c: MailboxConfig, m: EmailMessage) {
     this.checkMailbox(c);

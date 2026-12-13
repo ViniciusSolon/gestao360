@@ -2,6 +2,7 @@ import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { MQL_THRESHOLD, scoreLead } from '../lib/pricing.js';
+import { loadAttendanceSettings } from '../lib/attendance.js';
 
 /** Tipos de mensagem da Meta que sabemos mostrar; o resto vira "other". */
 const KNOWN = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts']);
@@ -58,8 +59,12 @@ async function findLead(c: Client, tenantId: string, phone: string) {
   return rows.find((r) => normalizeBrPhone(r.phone) === phone) ?? null;
 }
 
-/** Vendedor ativo com menos conversas abertas (rodízio simples); sem vendedores, o proprietário. */
+/**
+ * Vendedor ativo com menos conversas abertas (rodízio simples); sem vendedores, o proprietário.
+ * Com o rodízio desligado pelo gestor, a conversa fica sem responsável para ele encaminhar.
+ */
 async function nextAssignee(c: Client, tenantId: string): Promise<string | null> {
+  if (!(await loadAttendanceSettings(c, tenantId)).autoAssign) return null;
   const r = await c.query(
     `SELECT u.id FROM users u
        LEFT JOIN wa_conversations w ON w.assigned_to = u.id AND w.status = 'open'

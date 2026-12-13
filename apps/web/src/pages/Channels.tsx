@@ -27,7 +27,53 @@ export function Channels() {
       <div className="cp-channels">
         {data?.map((c) => <ChannelCard key={c.channel} info={c} editable={isAdmin && c.serverReady} onChanged={reload} />)}
       </div>
+      <AttendanceSettings canEdit={can(me.user.role, 'manager')} emailDomain={data?.find((c) => c.channel === 'email')?.settings?.fromEmail?.split('@')[1] ?? null} />
     </div>
+  );
+}
+
+/** Como o Atendimento distribui as conversas e de qual e-mail os vendedores enviam. Gerente ou acima altera. */
+function AttendanceSettings({ canEdit, emailDomain }: { canEdit: boolean; emailDomain: string | null }) {
+  const { data, error, reload } = useApi<{ autoAssign: boolean; emailPerSeller: boolean }>('/settings/attendance');
+  const save = useSubmit(async (next: { autoAssign: boolean; emailPerSeller: boolean }) => {
+    await api('/settings/attendance', { method: 'PUT', body: next });
+    await reload();
+  });
+  return (
+    <section className="card cp-attendance" aria-labelledby="att-title">
+      <h2 id="att-title" style={{ marginTop: 0 }}>Atendimento: distribuição e remetente</h2>
+      {error && <p className="error">{error.message}</p>}
+      {data && (
+        <div className="stack" style={{ gap: '.9rem' }}>
+          <label className="cp-toggle">
+            <input type="checkbox" checked={data.autoAssign} disabled={!canEdit || save.busy} onChange={(e) => save.run({ ...data, autoAssign: e.target.checked })} />
+            <span>
+              <strong>Rodízio automático</strong>
+              <small className="muted">
+                {data.autoAssign
+                  ? 'Ligado: conversa nova (WhatsApp ou e-mail) de quem ainda não é lead vai para o vendedor com menos conversas abertas.'
+                  : 'Desligado: conversa nova de quem ainda não é lead fica "sem responsável" e o gestor encaminha para o vendedor.'}
+                {' '}Cliente que já é lead sempre vai para o dono do lead.
+              </small>
+            </span>
+          </label>
+          <label className="cp-toggle">
+            <input type="checkbox" checked={data.emailPerSeller} disabled={!canEdit || save.busy} onChange={(e) => save.run({ ...data, emailPerSeller: e.target.checked })} />
+            <span>
+              <strong>E-mail de cada vendedor</strong>
+              <small className="muted">
+                {data.emailPerSeller
+                  ? `Ligado: e-mails do Atendimento e das propostas saem com o e-mail de login do vendedor${emailDomain ? ` quando ele for @${emailDomain}` : ''} (o domínio verificado da empresa); os demais saem pelo e-mail da empresa com o nome do vendedor.`
+                  : 'Desligado: tudo sai pelo e-mail da empresa, com o nome do vendedor.'}
+                {' '}As respostas dos clientes voltam para a Caixa de e-mail.
+              </small>
+            </span>
+          </label>
+          {!canEdit && <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>Só gerente ou administrador altera.</p>}
+          {save.error && <p className="error">{save.error}</p>}
+        </div>
+      )}
+    </section>
   );
 }
 

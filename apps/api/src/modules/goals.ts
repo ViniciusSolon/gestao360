@@ -24,6 +24,8 @@ export const METRICS: MetricDef[] = [
   { key: 'emails_sent', label: 'E-mails de follow-up', unit: 'count', kind: 'cumulative', better: 'up', help: 'E-mails concluídos na agenda no mês' },
   { key: 'wa_replied', label: 'Conversas de WhatsApp respondidas', unit: 'count', kind: 'cumulative', better: 'up', needsWhatsApp: true, help: 'Conversas em que a pessoa respondeu o cliente no mês' },
   { key: 'wa_response_minutes', label: 'Tempo médio de resposta no WhatsApp', unit: 'minutes', kind: 'average', better: 'down', needsWhatsApp: true, help: 'Da mensagem do cliente até a primeira resposta; média em minutos, contando só o horário de trabalho' },
+  { key: 'wa_started', label: 'Conversas de WhatsApp iniciadas', unit: 'count', kind: 'cumulative', better: 'up', needsWhatsApp: true, help: 'Conversas em que a pessoa mandou a primeira mensagem para o cliente no mês (prospecção ativa)' },
+  { key: 'response_minutes', label: 'Tempo médio de resposta aos leads (WhatsApp + e-mail)', unit: 'minutes', kind: 'average', better: 'down', help: 'Da mensagem ou e-mail do cliente até a primeira resposta, juntando WhatsApp e e-mail; média em minutos, contando só o horário de trabalho' },
   { key: 'critical_leads', label: 'Leads em "Crítico" (máximo)', unit: 'count', kind: 'snapshot', better: 'down', help: 'Leads em aberto agora no nível Crítico da regra de inatividade (meta ideal: 0)' },
   { key: 'proposals_sent', label: 'Propostas enviadas', unit: 'count', kind: 'cumulative', better: 'up', help: 'Propostas marcadas como enviadas no mês' },
   { key: 'billing', label: 'Faturamento', unit: 'money', kind: 'cumulative', better: 'up', help: 'Soma das propostas aceitas no mês' },
@@ -35,6 +37,23 @@ export const METRICS: MetricDef[] = [
 ];
 /** Metas de WhatsApp ficam "aguardando" até a empresa conectar o WhatsApp em Canais. */
 export const WA_PENDING = 'Disponível quando o WhatsApp for conectado';
+export const CHANNEL_PENDING = 'Disponível quando o WhatsApp ou o e-mail forem conectados';
+
+/**
+ * Pares (pergunta do cliente → 1ª resposta) de uma caixa do Atendimento: só a 1ª mensagem
+ * de cada rodada do cliente conta; a resposta é a 1ª mensagem enviada depois dela.
+ */
+const responsePairsSql = (table: 'wa_messages' | 'email_messages') => `WITH m AS (
+       SELECT id, conversation_id, direction, created_at,
+              lag(direction) OVER (PARTITION BY conversation_id ORDER BY created_at, id) AS prev
+         FROM ${table} WHERE status <> 'failed' AND created_at >= ${RANGE} - interval '40 days' AND created_at < ${RANGE_END})
+     SELECT i.created_at AS asked, r.created_at AS replied, r.sent_by AS u
+       FROM m i CROSS JOIN LATERAL (
+         SELECT o.created_at, o.sent_by FROM ${table} o
+          WHERE o.conversation_id = i.conversation_id AND o.direction = 'out' AND o.status <> 'failed' AND o.created_at >= i.created_at
+          ORDER BY o.created_at, o.id LIMIT 1) r
+      WHERE i.direction = 'in' AND (i.prev IS NULL OR i.prev = 'out')
+        AND r.sent_by = ANY($2::uuid[]) AND ${inRange('r.created_at')}`;
 const METRIC_KEYS = METRICS.map((m) => m.key) as [string, ...string[]];
 const DEF = Object.fromEntries(METRICS.map((m) => [m.key, m])) as Record<string, MetricDef>;
 
@@ -115,6 +134,7 @@ export function businessMinutes(from: Date, to: Date, hours: DayHours[]): number
 type Values = Record<string, number | null>;
 const RANGE = `(($1::date)::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
 const RANGE_END = `((($1::date + interval '1 month'))::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
+const inRange = (col: string) => `${col} >= ${RANGE} AND ${col} < ${RANGE_END}`;
 
 /** Realizado por pessoa no mês. `team: true` devolve também a soma do time. */
 export async function computeActuals(c: Client, month: string, userIds: string[], isCurrentMonth: boolean, hours?: DayHours[]) {
@@ -165,26 +185,30 @@ export async function computeActuals(c: Client, month: string, userIds: string[]
       WHERE direction = 'out' AND status <> 'failed' AND sent_by = ANY($2::uuid[]) AND ${inR('created_at')} GROUP BY 1`,
     [first, userIds],
   )).rows;
-  const waPairs = !waConnected ? [] : (await c.query(
-    `WITH m AS (
-       SELECT id, conversation_id, direction, created_at,
-              lag(direction) OVER (PARTITION BY conversation_id ORDER BY created_at, id) AS prev
-         FROM wa_messages WHERE status <> 'failed' AND created_at >= ${RANGE} - interval '40 days' AND created_at < ${RANGE_END})
-     SELECT i.created_at AS asked, r.created_at AS replied, r.sent_by AS u
-       FROM m i CROSS JOIN LATERAL (
-         SELECT o.created_at, o.sent_by FROM wa_messages o
-          WHERE o.conversation_id = i.conversation_id AND o.direction = 'out' AND o.status <> 'failed' AND o.created_at >= i.created_at
-          ORDER BY o.created_at, o.id LIMIT 1) r
-      WHERE i.direction = 'in' AND (i.prev IS NULL OR i.prev = 'out')
-        AND r.sent_by = ANY($2::uuid[]) AND ${inR('r.created_at')}`,
+  const waPairs = !waConnected ? [] : (await c.query(responsePairsSql('wa_messages'), [first, userIds])).rows;
+  // Conversas iniciadas: a 1ª mensagem da conversa foi da empresa, mandada pela pessoa no mês
+  const waStarted = !waConnected ? [] : (await c.query(
+    `SELECT f.sent_by AS u, count(*) AS n FROM (
+       SELECT DISTINCT ON (conversation_id) conversation_id, direction, sent_by, created_at
+         FROM wa_messages WHERE status <> 'failed' ORDER BY conversation_id, created_at, id) f
+      WHERE f.direction = 'out' AND f.sent_by = ANY($2::uuid[]) AND ${inR('f.created_at')} GROUP BY 1`,
     [first, userIds],
   )).rows;
-  const bh = waPairs.length ? hours ?? (await loadBusinessHours(c)) : [];
+  // Tempo de resposta aos leads: WhatsApp + caixa de e-mail
+  const emailConnected = !!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'email'`)).rowCount;
+  if (!waConnected && !emailConnected) pending.response_minutes = CHANNEL_PENDING;
+  const emPairs = !emailConnected ? [] : (await c.query(responsePairsSql('email_messages'), [first, userIds])).rows;
+  const bh = waPairs.length || emPairs.length ? hours ?? (await loadBusinessHours(c)) : [];
+  const avgMinutes = (pairs: { asked: string; replied: string }[]) => {
+    const mins = pairs.map((x) => businessMinutes(new Date(x.asked), new Date(x.replied), bh));
+    return mins.length ? Math.round(mins.reduce((s, v) => s + v, 0) / mins.length) : null;
+  };
   for (const u of userIds) {
-    if (!waConnected) { set(u, 'wa_replied', null); set(u, 'wa_response_minutes', null); continue; }
+    set(u, 'response_minutes', pending.response_minutes ? null : avgMinutes([...waPairs, ...emPairs].filter((x) => x.u === u)));
+    if (!waConnected) { set(u, 'wa_replied', null); set(u, 'wa_response_minutes', null); set(u, 'wa_started', null); continue; }
     set(u, 'wa_replied', Number(waReplied.find((x) => x.u === u)?.n ?? 0));
-    const mins = waPairs.filter((x) => x.u === u).map((x) => businessMinutes(new Date(x.asked), new Date(x.replied), bh));
-    set(u, 'wa_response_minutes', mins.length ? Math.round(mins.reduce((s, v) => s + v, 0) / mins.length) : null);
+    set(u, 'wa_started', Number(waStarted.find((x) => x.u === u)?.n ?? 0));
+    set(u, 'wa_response_minutes', avgMinutes(waPairs.filter((x) => x.u === u)));
   }
   for (const u of userIds) {
     const a = acts.find((x) => x.u === u), p = props.find((x) => x.u === u), w = won.find((x) => x.u === u);
@@ -204,7 +228,7 @@ export async function computeActuals(c: Client, month: string, userIds: string[]
   const team: Values = {};
   for (const m of METRICS) {
     const vals = userIds.map((u) => out.get(u)![m.key]).filter((v): v is number => v !== null && v !== undefined);
-    team[m.key] = pending[m.key] ? null : m.key === 'wa_response_minutes' ? avgOf(vals) : m.key === 'critical_leads' && !isCurrentMonth ? null : vals.reduce((s, v) => s + v, 0);
+    team[m.key] = pending[m.key] ? null : m.unit === 'minutes' ? avgOf(vals) : m.key === 'critical_leads' && !isCurrentMonth ? null : vals.reduce((s, v) => s + v, 0);
   }
   team.avg_ticket = team.deals_won ? Math.round((team.revenue ?? 0) / team.deals_won) : null;
   return { perUser: out, team, pending };

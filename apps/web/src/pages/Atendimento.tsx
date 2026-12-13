@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { api, brl, can, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { fmtDuration, startWhatsAppCall } from '../lib/calls';
@@ -81,6 +81,9 @@ function WhatsAppInbox() {
   const [list, setList] = useState<ConvRow[] | null>(null);
   const [listErr, setListErr] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
+  // "Enviar proposta" chega com a mensagem pronta (texto + link) no estado da navegação
+  const nav = useLocation().state as { draft?: string; draftUrl?: string } | null;
+  const [draftFor] = useState(() => (nav?.draft || nav?.draftUrl ? params.get('c') : null));
   const [openId, setOpenIdState] = useState<string | null>(params.get('c'));
   // "Abrir conversa" do cartão de ligação chega com ?c=<id>
   useEffect(() => { const c = params.get('c'); if (c) setOpenIdState(c); }, [params]);
@@ -150,7 +153,8 @@ function WhatsAppInbox() {
       </aside>
 
       {openId
-        ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList} />
+        ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList}
+            draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
     </div>
   );
@@ -187,10 +191,13 @@ function timeline(conv: ConvDetail): TimelineItem[] {
   return items.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 }
 
-function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; onBack: () => void; onChanged: () => void }) {
+function Thread({ id, isMgr, onBack, onChanged, draft = null, draftUrl = null }: {
+  id: string; isMgr: boolean; onBack: () => void; onChanged: () => void; draft?: string | null; draftUrl?: string | null;
+}) {
   const { data: conv, error, reload } = useApi<ConvDetail>(`/whatsapp/conversations/${id}`);
   const users = useApi<{ id: string; name: string; status: string }[]>(isMgr ? '/users' : null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(draft ?? '');
+  const [linkCopied, setLinkCopied] = useState(false);
   const [tpl, setTpl] = useState({ template: '', params: '' });
   const [sendErr, setSendErr] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -348,6 +355,13 @@ function Thread({ id, isMgr, onBack, onChanged }: { id: string; isMgr: boolean; 
           </form>
         ) : (
           <form className="wa-compose tpl" onSubmit={(e: FormEvent) => { e.preventDefault(); sendTpl.run(); }}>
+            {draftUrl && (
+              <div className="wa-draft-note" role="status">
+                <span>Link da proposta pronto para enviar num modelo aprovado:</span>
+                <code style={{ wordBreak: 'break-all' }}>{draftUrl}</code>
+                <button type="button" className="secondary sm" onClick={() => navigator.clipboard?.writeText(draftUrl).then(() => setLinkCopied(true)).catch(() => {})}>{linkCopied ? 'Copiado' : 'Copiar link'}</button>
+              </div>
+            )}
             <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>
               Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um <strong>modelo aprovado</strong> pela Meta. Quando o cliente responder, a conversa livre volta.
             </p>

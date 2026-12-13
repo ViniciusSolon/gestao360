@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
+import { loadAttendanceSettings } from '../lib/attendance.js';
 
 /**
  * Caixa de e-mail do Atendimento (migration 025).
@@ -91,8 +92,9 @@ async function findLeadByEmail(c: Client, tenantId: string, email: string) {
   ).rows[0] ?? null;
 }
 
-/** Vendedor ativo com menos conversas de e-mail abertas (rodízio simples); sem vendedores, o proprietário. */
+/** Vendedor ativo com menos conversas de e-mail abertas (rodízio simples); sem vendedores, o proprietário. Rodízio desligado: sem responsável. */
 async function nextAssignee(c: Client, tenantId: string): Promise<string | null> {
+  if (!(await loadAttendanceSettings(c, tenantId)).autoAssign) return null;
   const r = await c.query(
     `SELECT u.id FROM users u
        LEFT JOIN email_conversations e ON e.assigned_to = u.id AND e.status = 'open'

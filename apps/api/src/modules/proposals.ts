@@ -16,6 +16,7 @@ import { audit, nextCounter } from '../lib/limits.js';
 import { assertDiscountAllowed, priceItem, sumTotals, type PricedItem } from '../lib/pricing.js';
 import { formatCnpj } from '../lib/cnpj.js';
 import { guard, idParam, optionalText, params } from './common.js';
+import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadVisibleLead } from './leads.js';
 
 const proposalBody = z.object({
@@ -343,6 +344,38 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /**
+   * WhatsApp integrado (Atendimento): gera o link, garante a conversa com o lead e devolve o
+   * texto pronto para o vendedor enviar pelo chat do sistema. Sem WhatsApp conectado, 422
+   * (a tela usa o WhatsApp do vendedor, rota acima).
+   */
+  app.post('/proposals/:id/share/whatsapp-chat', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
+        throw unprocessable('Conecte o WhatsApp da empresa em Organização › Canais', 'channel_not_configured');
+      }
+      await loadVisibleProposal(c, a, id);
+      const lead = (await c.query('SELECT l.id, l.name, l.phone, l.owner_id FROM leads l JOIN proposals p ON p.lead_id = l.id WHERE p.id = $1', [id])).rows[0];
+      const phone = normalizeBrPhone(lead?.phone);
+      if (!lead || !phone) throw unprocessable('O lead não tem um celular válido para o WhatsApp', 'missing_phone');
+      const p = await shareLink(c, a, id, req.ip, 'whatsapp');
+      const assignee = a.role === 'seller' ? a.userId : (lead.owner_id ?? a.userId);
+      await c.query(
+        `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tenant_id, phone) DO NOTHING`,
+        [a.tenantId, phone, String(lead.name).slice(0, 120), lead.id, assignee],
+      );
+      const conv = (await c.query(
+        `SELECT id, (last_inbound_at > now() - interval '24 hours') AS window_open FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`,
+        [a.tenantId, phone],
+      )).rows[0];
+      if (!conv) throw conflict('A conversa de WhatsApp deste cliente está com outro vendedor', 'conversation_taken');
+      return { status: p.status, url: p.url, conversationId: conv.id, windowOpen: !!conv.window_open, text: messageFor(p, lead, a.tenantName, p.url) };
+    });
+  });
+
+  /**
    * E-mail: envia pela conta de e-mail da empresa (Resend, Marketing → Canais) com o PDF anexo.
    * Sem e-mail conectado, devolve 422 e a tela oferece abrir no e-mail do próprio vendedor.
    * Idempotency-Key obrigatória: clique duplo não manda dois e-mails (o Resend deduplica).
@@ -370,8 +403,14 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       return { p, lead, full, items, to: to as string };
     });
     const key = requireChannelKey(deps);
-    const ch = await db.withAuth(a, (c) => loadChannelCreds(c, a.tenantId, 'email', key));
-    if (!ch || ch.channel !== 'email') throw unprocessable('Conecte o e-mail da empresa em Marketing → Canais', 'channel_not_configured');
+    const { ch, sender } = await db.withAuth(a, async (c) => {
+      const ch = await loadChannelCreds(c, a.tenantId, 'email', key);
+      if (!ch || ch.channel !== 'email') return { ch, sender: null };
+      // Remetente: o e-mail do próprio vendedor (mesmo domínio da empresa) ou o da empresa
+      const me = (await c.query('SELECT name, email FROM users WHERE id = $1', [a.userId])).rows[0] ?? null;
+      return { ch, sender: senderFor(ch.creds, me, (await loadAttendanceSettings(c, a.tenantId)).emailPerSeller) };
+    });
+    if (!ch || ch.channel !== 'email' || !sender) throw unprocessable('Conecte o e-mail da empresa em Marketing → Canais', 'channel_not_configured');
 
     // 2) Envia (fora da transação)
     const pdf = await renderPdf({ tenantName: a.tenantName, proposal: prep.full, lead: prep.lead, items: prep.items });
@@ -382,7 +421,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       .join('');
     try {
       const r = await deps.messaging.sendEmail(
-        ch.creds,
+        { ...ch.creds, ...sender },
         {
           to: prep.to, subject: `Proposta comercial nº ${prep.p.number} — ${a.tenantName}`, html, text, headers: {},
           attachments: [{ filename: `proposta-${prep.p.number}.pdf`, contentBase64: pdf.toString('base64') }],

@@ -8,6 +8,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type EmailCreds } from '../messaging/providers.js';
 import { newToken, previewOf } from '../messaging/email-inbox.js';
 import { guard, idParam, params } from './common.js';
+import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
 
 /**
@@ -160,7 +161,10 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
         headers.References = thread.map((m) => m.message_id).reverse().join(' ').slice(0, 2000);
       }
       const subject = b.subject?.trim() || replySubject(conv.last_subject);
-      const creds = ch.creds as EmailCreds;
+      // Remetente: o e-mail do próprio vendedor (mesmo domínio da empresa) ou o da empresa
+      const me = (await c.query('SELECT name, email FROM users WHERE id = $1', [a.userId])).rows[0] ?? null;
+      const company = ch.creds as EmailCreds;
+      const creds: EmailCreds = { ...company, ...senderFor(company, me, (await loadAttendanceSettings(c, a.tenantId)).emailPerSeller) };
       const msg = (await c.query(
         `INSERT INTO email_messages (tenant_id, conversation_id, direction, from_email, from_name, to_emails, subject, body_text, status, sent_by)
          VALUES ($1, $2, 'out', $3, $4, $5, $6, $7, 'sending', $8) RETURNING id, created_at`,

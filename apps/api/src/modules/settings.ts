@@ -5,6 +5,7 @@ import type { Client } from '../db/db.js';
 import { authOf } from '../auth/guards.js';
 import { audit } from '../lib/limits.js';
 import { guard } from './common.js';
+import { loadAttendanceSettings } from '../lib/attendance.js';
 
 export interface InactivityRules {
   attentionDays: number; riskDays: number; criticalDays: number;
@@ -86,6 +87,27 @@ export async function settingsRoutes(app: FastifyInstance, deps: Deps) {
       );
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'settings.inactivity', metadata: b, ip: req.ip });
       return loadInactivityRules(c);
+    });
+  });
+
+  /** Atendimento (WhatsApp e e-mail): rodízio automático e e-mail de cada vendedor. Todos leem; gerente ou acima altera. */
+  app.get('/settings/attendance', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    return db.withAuth(a, (c) => loadAttendanceSettings(c, a.tenantId));
+  });
+
+  app.put('/settings/attendance', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    const b = z.object({ autoAssign: z.boolean(), emailPerSeller: z.boolean() }).strict().parse(req.body);
+    return db.withAuth(a, async (c) => {
+      await c.query(
+        `INSERT INTO attendance_settings (tenant_id, auto_assign, email_per_seller, updated_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id) DO UPDATE SET auto_assign = EXCLUDED.auto_assign, email_per_seller = EXCLUDED.email_per_seller,
+           updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [a.tenantId, b.autoAssign, b.emailPerSeller, a.userId],
+      );
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'settings.attendance', metadata: b, ip: req.ip });
+      return loadAttendanceSettings(c, a.tenantId);
     });
   });
 }

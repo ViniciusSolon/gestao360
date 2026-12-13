@@ -231,6 +231,14 @@ export function ProposalView() {
 function SendButtons({ proposal, onSent }: { proposal: any; onSent: () => void }) {
   const [mailOpen, setMailOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const waStatus = useApi<{ connected: boolean }>('/whatsapp/status');
+  // WhatsApp integrado: abre a conversa do lead no Atendimento com a mensagem pronta
+  const waChat = useSubmit(async () => {
+    const r = await api<{ conversationId: string; text: string; windowOpen: boolean; url: string }>(`/proposals/${proposal.id}/share/whatsapp-chat`, { method: 'POST' });
+    onSent();
+    navigate(`/app/atendimento/whatsapp?c=${r.conversationId}`, { state: { draft: r.text, draftUrl: r.url } });
+  });
   const wa = useSubmit(async () => {
     // Abre a aba já no clique (senão o navegador bloqueia como pop-up) e depois aponta para o WhatsApp
     const win = window.open('', '_blank');
@@ -246,13 +254,19 @@ function SendButtons({ proposal, onSent }: { proposal: any; onSent: () => void }
   });
   return (
     <div className="send-buttons">
-      <button type="button" className="btn-wa" disabled={wa.busy} onClick={() => wa.run()}>
-        <span aria-hidden>💬</span> Enviar pelo WhatsApp
-      </button>
+      {waStatus.data?.connected ? (
+        <button type="button" className="btn-wa" disabled={waChat.busy} onClick={() => waChat.run()}>
+          <span aria-hidden>💬</span> Enviar pelo WhatsApp
+        </button>
+      ) : (
+        <button type="button" className="btn-wa" disabled={wa.busy || waStatus.loading} onClick={() => wa.run()}>
+          <span aria-hidden>💬</span> Enviar pelo WhatsApp
+        </button>
+      )}
       <button type="button" className="btn-mail" onClick={() => setMailOpen(true)}>
         <span aria-hidden>✉</span> Enviar por e-mail
       </button>
-      {(wa.error || notice) && <div className={wa.error ? 'error' : 'muted'} role="status">{wa.error ?? notice}</div>}
+      {(wa.error || waChat.error || notice) && <div className={wa.error || waChat.error ? 'error' : 'muted'} role="status">{wa.error ?? waChat.error ?? notice}</div>}
       {mailOpen && <EmailDialog proposal={proposal} onClose={() => setMailOpen(false)} onSent={(msg) => { setMailOpen(false); setNotice(msg); onSent(); }} />}
     </div>
   );

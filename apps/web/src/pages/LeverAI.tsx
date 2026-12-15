@@ -16,7 +16,7 @@ interface ActionCard {
   message?: { label: string; text: string };
 }
 const SENDS = new Set(['send_whatsapp', 'send_email']);
-interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; attachments?: Attachment[]; actions?: ActionCard[] }
+interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean; attachments?: Attachment[]; actions?: ActionCard[] }
 type Mode = 'pergunta' | 'agente';
 const STATUS_PT: Record<ActionStatus, string> = { pending: 'aguardando confirmação', done: 'confirmada e executada', cancelled: 'cancelada', expired: 'vencida, não executada' };
 
@@ -128,6 +128,66 @@ function DataTable({ a }: { a: Attachment }) {
 }
 
 const MAX_TURNS = 30;
+const MAX_REC_SECONDS = 120;
+
+/** Formato de gravação que o navegador suporta (Chrome/Firefox: WebM/Opus; Safari: MP4/AAC). */
+function recordingType() {
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']) if (MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+const canRecord = () => typeof window !== 'undefined' && !!navigator.mediaDevices?.getUserMedia && recordingType() !== null;
+
+/**
+ * Microfone: grava até 2 min e manda o áudio só para a transcrição (o servidor não guarda).
+ * O texto transcrito segue o mesmo caminho do digitado: ações continuam pedindo Confirmar.
+ */
+function useRecorder(onAudio: (blob: Blob) => void) {
+  const [state, setState] = useState<'idle' | 'recording'>('idle');
+  const [seconds, setSeconds] = useState(0);
+  const [error, setError] = useState('');
+  const rec = useRef<{ mr: MediaRecorder; stream: MediaStream; chunks: Blob[]; cancel: boolean; timer: number } | null>(null);
+  const stopAll = () => {
+    const r = rec.current;
+    if (!r) return;
+    window.clearInterval(r.timer);
+    r.stream.getTracks().forEach((tr) => tr.stop());
+  };
+  useEffect(() => () => { if (rec.current) { rec.current.cancel = true; if (rec.current.mr.state !== 'inactive') rec.current.mr.stop(); stopAll(); } }, []);
+  async function start() {
+    setError('');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError('Não consegui usar o microfone. Permita o acesso ao microfone para este site no navegador e tente de novo.');
+      return;
+    }
+    const type = recordingType() || undefined;
+    const mr = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 });
+    const r = { mr, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
+    rec.current = r;
+    mr.ondataavailable = (e) => { if (e.data.size) r.chunks.push(e.data); };
+    mr.onstop = () => {
+      stopAll();
+      rec.current = null;
+      setState('idle');
+      if (!r.cancel && r.chunks.length) onAudio(new Blob(r.chunks, { type: mr.mimeType || type || 'audio/webm' }));
+    };
+    mr.start();
+    setSeconds(0);
+    setState('recording');
+    const began = Date.now();
+    r.timer = window.setInterval(() => {
+      const s = Math.floor((Date.now() - began) / 1000);
+      setSeconds(s);
+      if (s >= MAX_REC_SECONDS && mr.state === 'recording') mr.stop();
+    }, 250);
+  }
+  const finish = (cancel = false) => { const r = rec.current; if (!r) return; r.cancel = cancel; if (r.mr.state !== 'inactive') r.mr.stop(); };
+  return { state, seconds, error, setError, start, stop: () => finish(false), cancel: () => finish(true) };
+}
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 /** Markdown bem simples e seguro (sem HTML): **negrito**, listas "- " / "1. " e parágrafos. */
 function inline(text: string): ReactNode[] {
@@ -165,7 +225,7 @@ function Rich({ text }: { text: string }) {
 export function LeverAI() {
   const { me } = useSession();
   const key = `leverai:${me.user.id}`;
-  const status = useApi<{ enabled: boolean }>('/leverai/status');
+  const status = useApi<{ enabled: boolean; voice?: boolean }>('/leverai/status');
   const [msgs, setMsgs] = useState<Msg[]>(() => {
     try { return JSON.parse(sessionStorage.getItem(key) ?? '[]'); } catch { return []; }
   });
@@ -176,6 +236,25 @@ export function LeverAI() {
   const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(modeKey, m); } catch { /* só na tela */ } input.current?.focus(); };
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const reviewKey = `leverai-voice-review:${me.user.id}`;
+  const [review, setReviewState] = useState(() => { try { return localStorage.getItem(reviewKey) === '1'; } catch { return false; } });
+  const setReview = (v: boolean) => { setReviewState(v); try { localStorage.setItem(reviewKey, v ? '1' : '0'); } catch { /* só nesta tela */ } };
+  const recorder = useRecorder(async (blob) => {
+    setTranscribing(true);
+    try {
+      const res = await fetch('/api/leverai/transcribe', { method: 'POST', credentials: 'include', headers: { 'Content-Type': blob.type || 'audio/webm' }, body: blob });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.message ?? 'Não consegui transcrever o áudio.');
+      const said = String(data.text ?? '').trim();
+      if (review) { setText((t) => (t.trim() ? `${t.trim()} ${said}` : said)); input.current?.focus(); }
+      else await send(said, true);
+    } catch (e) {
+      recorder.setError((e as Error).message);
+    } finally {
+      setTranscribing(false);
+    }
+  });
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
 
@@ -192,10 +271,10 @@ export function LeverAI() {
     ? ['Como está o faturamento deste mês comparado ao mês passado?', 'Quais produtos mais venderam nos últimos 90 dias e qual a margem?', 'Quais vendedores estão abaixo do ritmo este mês?', 'Quais leads em aberto estão parados há mais de 15 dias?']
     : ['Quais dos meus leads estão parados há mais de 7 dias?', 'Como estão minhas vendas este mês?', 'Quais clientes meus passaram do prazo de recompra?', 'O que tenho na agenda esta semana?'];
 
-  async function send(q: string) {
+  async function send(q: string, voice = false) {
     const question = q.trim();
     if (!question || busy) return;
-    const next: Msg[] = [...msgs.filter((m) => !m.error), { role: 'user', content: question }];
+    const next: Msg[] = [...msgs.filter((m) => !m.error), { role: 'user', content: question, ...(voice ? { voice: true } : {}) }];
     setMsgs(next);
     setText('');
     setBusy(true);
@@ -221,6 +300,7 @@ export function LeverAI() {
   }
 
   const off = status.data && !status.data.enabled;
+  const voiceOn = !!status.data?.voice && canRecord();
   const updateAction = (mi: number, card: ActionCard) =>
     setMsgs((all) => all.map((m, i) => (i === mi ? { ...m, actions: m.actions?.map((x) => (x.id === card.id ? card : x)) } : m)));
   return (
@@ -260,7 +340,7 @@ export function LeverAI() {
           )}
           {msgs.map((m, i) => (
             <div key={i} className={`ai-msg ${m.role}${m.error ? ' err' : ''}`}>
-              <span className="ai-who">{m.role === 'user' ? 'Você' : 'LeverAI'}</span>
+              <span className="ai-who">{m.role === 'user' ? (m.voice ? 'Você · 🎤 por voz' : 'Você') : 'LeverAI'}</span>
               <div className="ai-bubble">{m.role === 'assistant' && !m.error ? <Rich text={m.content} /> : <p>{m.content}</p>}</div>
               {m.attachments?.map((a) => <DataTable key={a.id} a={a} />)}
               {m.actions?.map((c) => <ActionCardView key={c.id} c={c} onChange={(card) => updateAction(i, card)} />)}
@@ -277,11 +357,33 @@ export function LeverAI() {
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
           />
-          <button type="submit" disabled={busy || !text.trim() || !!off}>{busy ? 'Aguarde…' : 'Enviar'}</button>
+          {voiceOn && recorder.state === 'idle' && (
+            <button type="button" className="secondary ai-mic" onClick={recorder.start} disabled={busy || transcribing || !!off}
+              aria-label="Falar em vez de digitar" title="Falar em vez de digitar">{transcribing ? '…' : '🎤'}</button>
+          )}
+          <button type="submit" disabled={busy || transcribing || !text.trim() || !!off}>{busy ? 'Aguarde…' : 'Enviar'}</button>
         </form>
+        {voiceOn && (recorder.state === 'recording' || transcribing || recorder.error) && (
+          <div className="ai-rec" role="status">
+            {recorder.state === 'recording' && (
+              <>
+                <span className="ai-rec-dot" aria-hidden="true" /> Gravando {mmss(recorder.seconds)} <small className="muted">(até {mmss(MAX_REC_SECONDS)})</small>
+                <button type="button" onClick={recorder.stop}>{review ? 'Parar e transcrever' : 'Parar e enviar'}</button>
+                <button type="button" className="secondary" onClick={recorder.cancel}>Descartar</button>
+              </>
+            )}
+            {transcribing && <span>Transcrevendo o áudio…</span>}
+            {recorder.error && recorder.state === 'idle' && !transcribing && <span className="ai-action-error">{recorder.error}</span>}
+          </div>
+        )}
+        {voiceOn && (
+          <label className="ai-review">
+            <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Revisar o texto do áudio antes de enviar
+          </label>
+        )}
       </section>
       <p className="muted" style={{ fontSize: '.78rem' }}>
-        O LeverAI pode errar: confira os números importantes nas telas do sistema e a lista de cada proposta antes de confirmar. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒).
+        O LeverAI pode errar: confira os números importantes nas telas do sistema e a lista de cada proposta antes de confirmar. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒). Áudios gravados no 🎤 vão para a OpenAI só para virar texto e não ficam guardados; evite ditar telefones ou documentos.
       </p>
     </div>
   );

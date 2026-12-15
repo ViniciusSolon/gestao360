@@ -24,6 +24,16 @@ export class ScriptedAi implements AiModel {
     if (!step) throw new Error('roteiro do modelo acabou');
     return { id: `msg_${this.requests.length}`, type: 'message', role: 'assistant', model: this.model, stop_reason: 'end_turn', content: [], ...step(req, this.requests.length) } as AiMessage;
   }
+  /** Transcrição simulada: guarda o áudio recebido e devolve o próximo texto (ou lança o erro) do roteiro. */
+  audios: { audio: Buffer; mime: string }[] = [];
+  transcripts: (string | Error)[] = [];
+  async transcribe(audio: Buffer, mime: string): Promise<string> {
+    this.audios.push({ audio: Buffer.from(audio), mime });
+    const next = this.transcripts.shift();
+    if (next === undefined) throw new Error('roteiro de transcrição acabou');
+    if (next instanceof Error) throw next;
+    return next;
+  }
 }
 
 export const WEBHOOK_SECRET = 'whsec_test_' + 'x'.repeat(32);

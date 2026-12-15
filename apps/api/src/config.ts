@@ -102,6 +102,8 @@ const schema = z
     OPENAI_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(20).optional()),
     /** Modelos baratos com ferramentas, em ordem de preferência (o 1º que a conta aceitar); trocável no .env */
     LEVERAI_MODEL: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,60}(,\s*[a-z0-9][a-z0-9.-]{1,60}){0,5}$/).default('gpt-5.4-nano,gpt-5-nano,gpt-4.1-nano'),
+    /** Transcrição de voz do LeverAI: tenta na ordem (o mais barato primeiro) */
+    LEVERAI_TRANSCRIBE_MODEL: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,60}(,\s*[a-z0-9][a-z0-9.-]{1,60}){0,5}$/).default('gpt-4o-mini-transcribe,whisper-1'),
     /** Esforço de raciocínio (modelos GPT-5); vazio = não envia (modelos sem raciocínio, ex.: gpt-4.1-nano) */
     LEVERAI_REASONING: z.preprocess((v) => (v === undefined ? 'low' : v), z.enum(['', 'minimal', 'low', 'medium', 'high'])),
     /** Perguntas por pessoa por hora e por empresa por dia (controle de custo) */

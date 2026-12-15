@@ -1,10 +1,10 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
 import { atLeast } from '../auth/roles.js';
-import { AppError } from '../lib/errors.js';
+import { AppError, badRequest, unprocessable } from '../lib/errors.js';
 import { throttle } from '../lib/throttle.js';
 import { audit } from '../lib/limits.js';
 import { featureGuard } from './common.js';
@@ -541,8 +541,36 @@ export async function runLeverAi(deps: Deps, a: TenantAuth, history: { role: 'us
   return done((text || fallback) + cut);
 }
 
+/** Erro do provedor de IA → mensagem clara para a pessoa; no log só o motivo técnico (nunca a conversa nem a chave). */
+function providerFailure(deps: Deps, req: FastifyRequest, e: unknown): Error {
+  if (e instanceof AppError) return e;
+  const pe = e instanceof AiProviderError ? e : null;
+  req.log.error({ kind: pe?.kind ?? 'unknown', status: pe?.status, detail: pe?.detail ?? (e as Error)?.message, model: deps.ai?.model }, 'leverai falhou');
+  const msg: Record<string, string> = {
+    auth: 'A chave da OpenAI foi recusada (inválida ou sem permissão). O administrador precisa conferir a OPENAI_API_KEY.',
+    quota: 'A conta da OpenAI está sem créditos ou passou do limite de gastos. O administrador precisa adicionar créditos em platform.openai.com.',
+    rate_limit: 'A OpenAI está limitando as requisições agora. Tente de novo em um minuto.',
+    model: `Nenhum dos modelos configurados (${deps.ai?.tried ?? deps.ai?.model}) está disponível para esta conta da OpenAI. Confira em platform.openai.com › Settings › Project › Limits quais modelos o projeto pode usar.`,
+    network: 'O servidor não conseguiu falar com a OpenAI. Tente de novo em instantes.',
+  };
+  return new AppError(502, 'leverai_unavailable', (pe && msg[pe.kind]) || 'O LeverAI está indisponível agora. Tente de novo em instantes.');
+}
+
+/** Áudio gravado no navegador: até ~2 min (o nginx aceita até 3 MB por requisição). */
+const MAX_AUDIO_BYTES = 2 * 1024 * 1024;
+/** Confere pelo conteúdo que é áudio (WebM/Ogg/MP4/WAV/MP3), não pelo cabeçalho que o navegador mandou. */
+function sniffAudio(b: Buffer): string | null {
+  if (b.length < 12) return null;
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'audio/webm';
+  if (b.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
+  if (b.toString('ascii', 4, 8) === 'ftyp') return 'audio/mp4';
+  if (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
+  if (b.toString('ascii', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return 'audio/mpeg';
+  return null;
+}
+
 export async function leverAiRoutes(app: FastifyInstance, deps: Deps) {
-  app.get('/leverai/status', { preHandler: featureGuard(deps, 'leverai') }, async () => ({ enabled: !!deps.ai }));
+  app.get('/leverai/status', { preHandler: featureGuard(deps, 'leverai') }, async () => ({ enabled: !!deps.ai, voice: !!deps.ai?.transcribe }));
 
   app.post('/leverai/chat', { preHandler: featureGuard(deps, 'leverai') }, async (req) => {
     const a = authOf(req);
@@ -555,18 +583,29 @@ export async function leverAiRoutes(app: FastifyInstance, deps: Deps) {
     try {
       return await runLeverAi(deps, a, b.messages, b.mode);
     } catch (e) {
-      if (e instanceof AppError) throw e;
-      const pe = e instanceof AiProviderError ? e : null;
-      // só o motivo técnico vai para o log (nunca a conversa nem a chave)
-      req.log.error({ kind: pe?.kind ?? 'unknown', status: pe?.status, detail: pe?.detail ?? (e as Error)?.message, model: deps.ai.model }, 'leverai falhou');
-      const msg: Record<string, string> = {
-        auth: 'A chave da OpenAI foi recusada (inválida ou sem permissão). O administrador precisa conferir a OPENAI_API_KEY.',
-        quota: 'A conta da OpenAI está sem créditos ou passou do limite de gastos. O administrador precisa adicionar créditos em platform.openai.com.',
-        rate_limit: 'A OpenAI está limitando as requisições agora. Tente de novo em um minuto.',
-        model: `Nenhum dos modelos configurados (${deps.ai.tried ?? deps.ai.model}) está disponível para esta conta da OpenAI. Confira em platform.openai.com › Settings › Project › Limits quais modelos o projeto pode usar.`,
-        network: 'O servidor não conseguiu falar com a OpenAI. Tente de novo em instantes.',
-      };
-      throw new AppError(502, 'leverai_unavailable', (pe && msg[pe.kind]) || 'O LeverAI está indisponível agora. Tente de novo em instantes.');
+      throw providerFailure(deps, req, e);
     }
+  });
+
+  // ---- Voz: a pessoa fala, o servidor transcreve (o áudio não é guardado) ----
+  await app.register(async (voice) => {
+    voice.addContentTypeParser(/^audio\//, { parseAs: 'buffer', bodyLimit: MAX_AUDIO_BYTES }, (_req, body, done) => done(null, body));
+    voice.post('/leverai/transcribe', { preHandler: featureGuard(deps, 'leverai'), bodyLimit: MAX_AUDIO_BYTES }, async (req) => {
+      const a = authOf(req);
+      if (!deps.ai?.transcribe) throw new AppError(503, 'leverai_off', 'A voz do LeverAI ainda não foi configurada nesta instalação.');
+      const body = req.body;
+      if (!Buffer.isBuffer(body) || !body.length) throw badRequest('Envie o áudio gravado');
+      const mime = sniffAudio(body);
+      if (!mime) throw badRequest('Formato de áudio não reconhecido');
+      await throttle(deps.db.app, [{ key: `leverai:voice:${a.userId}`, max: deps.config.LEVERAI_USER_PER_HOUR, windowSeconds: 3600 }]);
+      let text: string;
+      try {
+        text = await deps.ai.transcribe(body, mime);
+      } catch (e) {
+        throw providerFailure(deps, req, e);
+      }
+      if (!text) throw unprocessable('Não deu para entender o áudio. Fale mais perto do microfone e tente de novo.', 'empty_transcript');
+      return { text: text.slice(0, 8000) };
+    });
   });
 }

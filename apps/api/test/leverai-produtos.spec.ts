@@ -115,7 +115,7 @@ describe('LeverAI', () => {
   it('sem chave configurada responde 503 e mostra desligado', async () => {
     const s = await signup(t.app);
     t.deps.ai = null;
-    expect((await call(t.app, s, 'GET', '/api/leverai/status')).json()).toEqual({ enabled: false });
+    expect((await call(t.app, s, 'GET', '/api/leverai/status')).json()).toEqual({ enabled: false, voice: false });
     const r = await ask(s, 'Oi');
     expect(r.statusCode).toBe(503);
     expect(r.json().error).toBe('leverai_off');

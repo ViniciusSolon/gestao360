@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import OpenAI, { toFile } from 'openai';
 import type { Config } from '../config.js';
 
 /**
@@ -41,6 +41,8 @@ export interface AiModel {
   /** Modelos que podem ser tentados (para a mensagem de erro) */
   readonly tried?: string;
   create(req: AiRequest): Promise<AiMessage>;
+  /** Fala → texto (português). O áudio não é guardado em lugar nenhum. */
+  transcribe?(audio: Buffer, mime: string): Promise<string>;
 }
 
 /** Converte o formato neutro para mensagens da OpenAI. */
@@ -97,10 +99,33 @@ export class OpenAiModel implements AiModel {
   private current = 0;
   /** Esforço de raciocínio aceito por modelo (alguns recusam raciocínio junto com ferramentas) */
   private effort = new Map<string, OpenAI.ReasoningEffort | null>();
-  constructor(apiKey: string, private models: string[], private reasoning: OpenAI.ReasoningEffort | undefined, opts: { baseURL?: string; maxRetries?: number } = {}) {
+  private currentAudio = 0;
+  constructor(apiKey: string, private models: string[], private reasoning: OpenAI.ReasoningEffort | undefined,
+    opts: { baseURL?: string; maxRetries?: number; transcribeModels?: string[] } = {}) {
+    this.audioModels = opts.transcribeModels?.length ? opts.transcribeModels : ['gpt-4o-mini-transcribe', 'whisper-1'];
     this.client = new OpenAI({ apiKey, timeout: 120_000, maxRetries: opts.maxRetries ?? 2, ...(opts.baseURL ? { baseURL: opts.baseURL } : {}) });
   }
+  private audioModels: string[];
   get model() { return this.models[this.current]; }
+  get transcribeModel() { return this.audioModels[this.currentAudio]; }
+
+  /** Transcrição; se o projeto da OpenAI não tiver o modelo, tenta o próximo da lista. */
+  async transcribe(audio: Buffer, mime: string): Promise<string> {
+    const ext = mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac') ? 'm4a' : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : mime.includes('mpeg') ? 'mp3' : 'webm';
+    for (;;) {
+      const model = this.audioModels[this.currentAudio];
+      try {
+        const r = await this.client.audio.transcriptions.create({
+          file: await toFile(audio, `fala.${ext}`, { type: mime }), model, language: 'pt',
+        });
+        return (r.text ?? '').trim();
+      } catch (e) {
+        const err = classifyOpenAiError(e);
+        if (err.kind === 'model' && this.currentAudio < this.audioModels.length - 1) { this.currentAudio++; continue; }
+        throw err;
+      }
+    }
+  }
   get tried() { return this.models.join(', '); }
   /** Ordem de tentativa: o configurado, depois 'none' (sem raciocínio), depois sem o parâmetro. */
   private efforts(model: string): (OpenAI.ReasoningEffort | null)[] {
@@ -151,5 +176,6 @@ export class OpenAiModel implements AiModel {
 
 export function createAiModel(config: Config): AiModel | null {
   const models = config.LEVERAI_MODEL.split(',').map((m) => m.trim()).filter(Boolean);
-  return config.OPENAI_API_KEY ? new OpenAiModel(config.OPENAI_API_KEY, models, config.LEVERAI_REASONING || undefined) : null;
+  const transcribeModels = config.LEVERAI_TRANSCRIBE_MODEL.split(',').map((m) => m.trim()).filter(Boolean);
+  return config.OPENAI_API_KEY ? new OpenAiModel(config.OPENAI_API_KEY, models, config.LEVERAI_REASONING || undefined, { transcribeModels }) : null;
 }

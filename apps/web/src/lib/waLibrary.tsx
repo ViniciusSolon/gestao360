@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { api, useApi, useSubmit } from './api';
 
 export interface QuickReply { id: string; shortcut: string; body: string }
@@ -151,5 +152,111 @@ function TemplateAdmin({ onChanged }: { onChanged: () => void }) {
       </ul>
       {del.error && <p className="error" role="alert">{del.error}</p>}
     </>
+  );
+}
+
+interface DayHours { weekday: number; open: boolean; opens: string; closes: string }
+interface InboxSettingsData { awayEnabled: boolean; awayMessage: string; hours: DayHours[]; openNow: boolean }
+interface Usage {
+  month: string; received: number; sent_text: number; sent_templates: number; auto_replies: number; failed: number; new_conversations: number;
+  by_user: { id: string; name: string; sent_text: number; sent_templates: number; conversations: number }[];
+}
+const WEEK = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const thisMonth = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
+
+/** Gerente: resposta fora do horário e consumo do WhatsApp no mês. */
+export function InboxSettings({ onClose }: { onClose: () => void }) {
+  const [tab, setTab] = useState<'away' | 'usage'>('away');
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  }, [onClose]);
+  return (
+    <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal card stack" role="dialog" aria-modal="true" aria-label="Horário e consumo">
+        <div className="row between"><h2 style={{ margin: 0 }}>Horário e consumo</h2><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
+        <div className="seg" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === 'away'} className={tab === 'away' ? 'on' : ''} onClick={() => setTab('away')}>Fora do horário</button>
+          <button type="button" role="tab" aria-selected={tab === 'usage'} className={tab === 'usage' ? 'on' : ''} onClick={() => setTab('usage')}>Consumo</button>
+        </div>
+        {tab === 'away' ? <AwaySettings /> : <UsageReport />}
+      </div>
+    </div>
+  );
+}
+
+function AwaySettings() {
+  const st = useApi<InboxSettingsData>('/whatsapp/settings');
+  const [f, setF] = useState<{ awayEnabled: boolean; awayMessage: string } | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { if (st.data && !f) setF({ awayEnabled: st.data.awayEnabled, awayMessage: st.data.awayMessage }); }, [st.data, f]);
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api('/whatsapp/settings', { method: 'PUT', body: f });
+    setSaved(true);
+    st.reload();
+  });
+  if (!st.data || !f) return <p className="muted">{st.error?.message ?? 'Carregando…'}</p>;
+  const open = st.data.hours.filter((h) => h.open);
+  return (
+    <form className="stack" onSubmit={save.run}>
+      <label className="row nowrap" style={{ gap: '.5rem' }}>
+        <input type="checkbox" checked={f.awayEnabled} onChange={(e) => { setF({ ...f, awayEnabled: e.target.checked }); setSaved(false); }} />
+        Responder automaticamente fora do horário
+      </label>
+      <label>Mensagem<textarea rows={4} maxLength={1000} required value={f.awayMessage} onChange={(e) => { setF({ ...f, awayMessage: e.target.value }); setSaved(false); }} /></label>
+      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>
+        Vai uma vez por cliente a cada 12 h, só quando ele escreve fora do horário. Não conta como resposta do vendedor: a conversa continua esperando atendimento.
+      </p>
+      <div className="wa-hours" aria-label="Horário de trabalho">
+        <strong>Horário de trabalho</strong> <span className={`badge ${st.data.openNow ? 'active' : ''}`}>{st.data.openNow ? 'Aberto agora' : 'Fechado agora'}</span>
+        <p className="muted" style={{ margin: '.25rem 0 0', fontSize: '.85rem' }}>
+          {open.length ? open.map((h) => `${WEEK[h.weekday]} ${h.opens}–${h.closes}`).join(' · ') : 'Nenhum dia aberto'}
+          {' · '}<Link to="/app/organizacao/metas">alterar em Organização › Metas</Link>
+        </p>
+      </div>
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+      <div className="row end" style={{ gap: '.5rem' }}>
+        {saved && <span className="muted" role="status">Salvo</span>}
+        <button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar'}</button>
+      </div>
+    </form>
+  );
+}
+
+function UsageReport() {
+  const [month, setMonth] = useState(thisMonth());
+  const u = useApi<Usage>(`/whatsapp/usage?month=${month}`);
+  const d = u.data;
+  const cards: [string, number | undefined, string?][] = [
+    ['Recebidas', d?.received],
+    ['Enviadas (texto)', d?.sent_text, 'Dentro das 24 h após o cliente escrever: a Meta não cobra.'],
+    ['Modelos enviados', d?.sent_templates, 'A Meta cobra por modelo entregue, conforme a categoria do modelo.'],
+    ['Automáticas', d?.auto_replies],
+    ['Falhas no envio', d?.failed],
+    ['Conversas novas', d?.new_conversations],
+  ];
+  return (
+    <div className="stack">
+      <label className="row nowrap" style={{ gap: '.5rem' }}>Mês<input type="month" value={month} max={thisMonth()} onChange={(e) => e.target.value && setMonth(e.target.value)} /></label>
+      {u.error && <p className="error">{u.error.message}</p>}
+      <div className="wa-usage">
+        {cards.map(([label, n, hint]) => (
+          <div key={label} className="wa-usage-card" title={hint}>
+            <span className="muted">{label}</span>
+            <strong>{n ?? '…'}</strong>
+            {hint && <small className="muted">{hint}</small>}
+          </div>
+        ))}
+      </div>
+      {!!d?.by_user.length && (
+        <div style={{ overflowX: 'auto' }}><table className="table wa-usage-table" aria-label="Por vendedor">
+          <thead><tr><th>Vendedor</th><th>Textos</th><th>Modelos</th><th>Conversas</th></tr></thead>
+          <tbody>{d.by_user.map((r) => <tr key={r.id}><td>{r.name}</td><td>{r.sent_text}</td><td>{r.sent_templates}</td><td>{r.conversations}</td></tr>)}</tbody>
+        </table></div>
+      )}
+      <p className="muted" style={{ margin: 0, fontSize: '.8rem' }}>O valor cobrado aparece na fatura da Meta (Gerenciador do WhatsApp). Aqui é a contagem pelo Lever 360.</p>
+    </div>
   );
 }

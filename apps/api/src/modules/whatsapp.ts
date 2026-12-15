@@ -202,7 +202,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     return db.withAuth(a, async (c) => {
       const conv = await loadConversation(c, id);
       const messages = await c.query(
-        `SELECT * FROM (SELECT m.id, m.direction, m.type, m.body, m.template, m.status, m.error, m.created_at, u.name AS sent_by_name
+        `SELECT * FROM (SELECT m.id, m.direction, m.type, m.body, m.template, m.status, m.error, m.created_at, m.auto, u.name AS sent_by_name
            FROM wa_messages m LEFT JOIN users u ON u.id = m.sent_by WHERE m.conversation_id = $1 ORDER BY m.id DESC LIMIT 300) x ORDER BY id`,
         [id],
       );

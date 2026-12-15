@@ -20,6 +20,8 @@ export const handlers: Record<string, Handler> = {
   'email.received': (deps, p) => processEmailReceived(deps, p),
   'leverai.whatsapp': (deps, p) => sendLeverAiWhatsApp(deps, p),
   'leverai.email': (deps, p) => sendLeverAiEmail(deps, p),
+  // resposta automática (fora do horário, menu): mesmo envio seguro, sem repetir
+  'whatsapp.auto_reply': (deps, p) => sendLeverAiWhatsApp(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

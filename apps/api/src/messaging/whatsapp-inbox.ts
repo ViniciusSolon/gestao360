@@ -3,6 +3,8 @@ import type { Client } from '../db/db.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { MQL_THRESHOLD, scoreLead } from '../lib/pricing.js';
 import { loadAttendanceSettings } from '../lib/attendance.js';
+import { enqueue } from '../jobs/queue.js';
+import { isWithinHours, loadBusinessHours } from '../modules/goals.js';
 
 /** Tipos de mensagem da Meta que sabemos mostrar; o resto vira "other". */
 const KNOWN = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts']);
@@ -241,6 +243,34 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
   }
 }
 
+/** O aviso de fora do horário não se repete para o mesmo cliente antes disso. */
+export const AWAY_COOLDOWN_HOURS = 12;
+
+/**
+ * Fora do horário de trabalho: grava a resposta automática como "enviando" e enfileira o
+ * envio (o provedor é chamado no job, fora desta transação). Só para mensagem recente (um
+ * aviso atrasado da Meta não dispara resposta), uma vez a cada 12 h por conversa. A conversa
+ * está travada (ensureConversation), então dois avisos simultâneos não mandam duas vezes.
+ */
+async function maybeAwayReply(c: Client, tenantId: string, conversationId: string, at: Date) {
+  if (Date.now() - at.getTime() > 10 * 60 * 1000) return;
+  const st = (await c.query('SELECT away_enabled, away_message FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0];
+  if (!st?.away_enabled) return;
+  if (isWithinHours(new Date(), await loadBusinessHours(c, tenantId))) return;
+  const recent = await c.query(
+    `SELECT 1 FROM wa_messages WHERE conversation_id = $1 AND auto = 'away' AND created_at > now() - make_interval(hours => $2)`,
+    [conversationId, AWAY_COOLDOWN_HOURS],
+  );
+  if (recent.rowCount) return;
+  const msg = (await c.query(
+    `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, status, auto)
+     VALUES ($1, $2, 'out', 'text', $3, 'sending', 'away') RETURNING id`,
+    [tenantId, conversationId, st.away_message],
+  )).rows[0];
+  // a conversa continua mostrando a mensagem do cliente (e segue sem resposta do vendedor)
+  await enqueue(c, { type: 'whatsapp.auto_reply', tenantId, payload: { messageId: String(msg.id) }, dedupeKey: `wa-auto:${msg.id}` });
+}
+
 /**
  * Processa um aviso da Meta (job "whatsapp.webhook", no worker, papel da plataforma).
  * Mensagem repetida não duplica (UNIQUE tenant + wa_message_id); status só avança.
@@ -284,6 +314,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
               WHERE id = $1`,
             [conv.id, at, (body ?? PREVIEW[type]).slice(0, 200), name],
           );
+          await maybeAwayReply(c, tenantId, conv.id, at);
         }
 
         for (const st of Array.isArray(v.statuses) ? v.statuses : []) {

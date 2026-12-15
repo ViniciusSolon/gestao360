@@ -61,8 +61,12 @@ const DEF = Object.fromEntries(METRICS.map((m) => [m.key, m])) as Record<string,
 // Horário de trabalho (padrão: seg–sex, 08:00–18:00)
 // ---------------------------------------------------------------------------
 export interface DayHours { weekday: number; open: boolean; opens: string; closes: string }
-export async function loadBusinessHours(c: Client): Promise<DayHours[]> {
-  const rows = (await c.query(`SELECT weekday, to_char(opens, 'HH24:MI') AS opens, to_char(closes, 'HH24:MI') AS closes FROM business_hours`)).rows;
+/** Sem `tenantId` usa a empresa da sessão (RLS); o worker (plataforma) passa a empresa. */
+export async function loadBusinessHours(c: Client, tenantId?: string): Promise<DayHours[]> {
+  const rows = (await c.query(
+    `SELECT weekday, to_char(opens, 'HH24:MI') AS opens, to_char(closes, 'HH24:MI') AS closes FROM business_hours${tenantId ? ' WHERE tenant_id = $1' : ''}`,
+    tenantId ? [tenantId] : [],
+  )).rows;
   if (!rows.length) return [0, 1, 2, 3, 4, 5, 6].map((d) => ({ weekday: d, open: d >= 1 && d <= 5, opens: '08:00', closes: '18:00' }));
   return [0, 1, 2, 3, 4, 5, 6].map((d) => {
     const r = rows.find((x) => x.weekday === d);
@@ -114,6 +118,16 @@ export function statusOf(def: MetricDef, actual: number | null, target: number, 
 }
 
 /** Minutos de horário de trabalho entre dois instantes (fuso de Brasília). */
+/** O instante cai dentro do horário de trabalho (fuso de Brasília)? */
+export function isWithinHours(at: Date, hours: DayHours[]) {
+  const local = new Date(at.getTime() - TZ_OFFSET_H * 3600000);
+  const h = hours[local.getUTCDay()];
+  if (!h?.open) return false;
+  const toMin = (t: string) => { const [hh, mi] = t.split(':').map(Number); return hh * 60 + mi; };
+  const m = local.getUTCHours() * 60 + local.getUTCMinutes();
+  return m >= toMin(h.opens) && m < toMin(h.closes);
+}
+
 export function businessMinutes(from: Date, to: Date, hours: DayHours[]): number {
   if (to <= from) return 0;
   const toMin = (t: string) => { const [h, mi] = t.split(':').map(Number); return h * 60 + mi; };

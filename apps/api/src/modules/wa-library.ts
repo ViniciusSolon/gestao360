@@ -4,6 +4,8 @@ import type { Deps } from '../deps.js';
 import { authOf } from '../auth/guards.js';
 import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { guard, idParam, params } from './common.js';
+import { audit } from '../lib/limits.js';
+import { isWithinHours, loadBusinessHours } from './goals.js';
 
 /** Limites por empresa (evitam lista sem fim no Atendimento). */
 export const MAX_QUICK_REPLIES = 300;
@@ -37,8 +39,75 @@ async function unique<T>(fn: () => Promise<T>, msg: string, code: string): Promi
   }
 }
 
+const settingsBody = z.object({
+  awayEnabled: z.boolean(),
+  awayMessage: z.string().trim().min(1).max(1000),
+});
+const usageQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mês no formato AAAA-MM').optional() });
+const DEFAULT_AWAY = 'Olá! Recebemos sua mensagem fora do nosso horário de atendimento. Assim que voltarmos, um vendedor responde por aqui.';
+// mês no fuso de Brasília
+const MONTH_START = `(($1::date)::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
+const MONTH_END = `((($1::date + interval '1 month'))::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
+
 export async function waLibraryRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
+
+  // ---------- Configuração do atendimento (fora do horário) ----------
+  app.get('/whatsapp/settings', { preHandler: guard(deps) }, async (req) =>
+    db.withAuth(authOf(req), async (c) => {
+      const r = (await c.query('SELECT away_enabled, away_message FROM wa_inbox_settings')).rows[0];
+      const hours = await loadBusinessHours(c);
+      return { awayEnabled: r?.away_enabled ?? false, awayMessage: r?.away_message ?? DEFAULT_AWAY, hours, openNow: isWithinHours(new Date(), hours) };
+    }),
+  );
+
+  app.put('/whatsapp/settings', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    const b = settingsBody.parse(req.body);
+    return db.withAuth(a, async (c) => {
+      await c.query(
+        `INSERT INTO wa_inbox_settings (tenant_id, away_enabled, away_message, updated_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id) DO UPDATE SET away_enabled = EXCLUDED.away_enabled, away_message = EXCLUDED.away_message,
+                updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [a.tenantId, b.awayEnabled, b.awayMessage, a.userId],
+      );
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.settings', metadata: { awayEnabled: b.awayEnabled } });
+      return b;
+    });
+  });
+
+  // ---------- Consumo do mês ----------
+  /**
+   * Quanto o WhatsApp foi usado no mês: mensagens recebidas e enviadas, modelos (a Meta
+   * cobra por modelo enviado; texto dentro das 24 h não é cobrado), respostas automáticas,
+   * falhas e conversas novas, com o detalhe por vendedor.
+   */
+  app.get('/whatsapp/usage', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    const q = usageQuery.parse(req.query);
+    const month = q.month ?? new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
+    return db.withAuth(a, async (c) => {
+      const p = [`${month}-01`];
+      const totals = (await c.query(
+        `SELECT count(*) FILTER (WHERE direction = 'in')::int AS received,
+                count(*) FILTER (WHERE direction = 'out' AND type <> 'template' AND auto IS NULL)::int AS sent_text,
+                count(*) FILTER (WHERE direction = 'out' AND type = 'template')::int AS sent_templates,
+                count(*) FILTER (WHERE direction = 'out' AND auto IS NOT NULL)::int AS auto_replies,
+                count(*) FILTER (WHERE direction = 'out' AND status = 'failed')::int AS failed
+           FROM wa_messages WHERE created_at >= ${MONTH_START} AND created_at < ${MONTH_END}`, p)).rows[0];
+      const convs = (await c.query(
+        `SELECT count(*)::int AS n FROM wa_conversations WHERE created_at >= ${MONTH_START} AND created_at < ${MONTH_END}`, p)).rows[0].n;
+      const byUser = (await c.query(
+        `SELECT u.id, u.name,
+                count(*) FILTER (WHERE m.type <> 'template')::int AS sent_text,
+                count(*) FILTER (WHERE m.type = 'template')::int AS sent_templates,
+                count(DISTINCT m.conversation_id)::int AS conversations
+           FROM wa_messages m JOIN users u ON u.id = m.sent_by
+          WHERE m.direction = 'out' AND m.status <> 'failed' AND m.created_at >= ${MONTH_START} AND m.created_at < ${MONTH_END}
+          GROUP BY u.id, u.name ORDER BY count(*) DESC, u.name`, p)).rows;
+      return { month, ...totals, new_conversations: convs, by_user: byUser };
+    });
+  });
 
   // ---------- Respostas rápidas ----------
   app.get('/whatsapp/quick-replies', { preHandler: guard(deps) }, async (req) =>

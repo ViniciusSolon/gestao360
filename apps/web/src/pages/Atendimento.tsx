@@ -5,7 +5,7 @@ import { useSession } from '../lib/session';
 import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 import { initials, usePoll, when } from '../lib/inbox';
 import { EmailInbox } from './EmailInbox';
-import { LibraryManager, QuickPicker, fillQuick, filterQuick, previewTemplate, type QuickReply, type WaTemplate } from '../lib/waLibrary';
+import { InboxSettings, LibraryManager, QuickPicker, fillQuick, filterQuick, previewTemplate, type QuickReply, type WaTemplate } from '../lib/waLibrary';
 import { LeadTagsEditor, StageChip, TagChip, TagFilter, TagManager, type StageLite, type Tag } from '../lib/tags';
 
 /**
@@ -25,7 +25,7 @@ interface ConvRow {
 }
 interface Msg {
   id: string; direction: 'in' | 'out'; type: string; body: string | null; template: string | null;
-  status: 'received' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed'; error: string | null; created_at: string; sent_by_name: string | null;
+  status: 'received' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed'; error: string | null; created_at: string; sent_by_name: string | null; auto?: 'away' | 'menu' | null;
 }
 interface CallPermission { status: 'no_permission' | 'temporary' | 'permanent'; expiresAt: string | null; canRequest: boolean; canCall: boolean; nextRequestAt: string | null }
 interface CallRow {
@@ -107,6 +107,7 @@ function WhatsAppInbox() {
   const [contacts, setContacts] = useState(false);
   const [newContact, setNewContact] = useState(false);
   const [library, setLibrary] = useState(false);
+  const [settings, setSettings] = useState(false);
   const [libVersion, setLibVersion] = useState(0);
   const stages = useApi<StageLite[]>('/stages');
   const allTags = useApi<Tag[]>('/tags');
@@ -188,6 +189,7 @@ function WhatsAppInbox() {
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setNewContact(true); }}>＋ Novo contato</button>
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLibrary(true); }}>⚡ Respostas e modelos</button>}
+                  {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSettings(true); }}>⚙ Horário e consumo</button>}
                 </div>
               )}
             </div>
@@ -250,6 +252,7 @@ function WhatsAppInbox() {
         ? <Thread key={openId} id={openId} isMgr={isMgr} libVersion={libVersion} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
+      {settings && <InboxSettings onClose={() => setSettings(false)} />}
       {library && <LibraryManager onClose={() => setLibrary(false)} onChanged={() => setLibVersion((v) => v + 1)} />}
       {managing && <TagManager onClose={() => setManaging(false)} onChanged={() => { allTags.reload(); loadList(); }} />}
       {newContact && <NewContact onClose={() => setNewContact(false)} onCreated={() => { setNewContact(false); setContacts(true); }}
@@ -620,6 +623,7 @@ function Thread({ id, isMgr, libVersion = 0, onBack, onChanged, onClaimed, draft
                   {m.body ? <p>{m.body}</p> : <p className="muted"><em>{m.type === 'text' ? '' : `[${m.type}]`}</em></p>}
                   <span className="wa-meta">
                     {m.direction === 'out' && m.sent_by_name && <span>{m.sent_by_name} · </span>}
+                    {m.auto && <span>{m.auto === 'away' ? 'Resposta automática (fora do horário)' : 'Menu automático'} · </span>}
                     {new Date(m.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
                     {m.direction === 'out' && <span className={`wa-tick ${m.status}`} title={TICK_LABEL[m.status]} aria-label={TICK_LABEL[m.status]}> {TICKS[m.status]}</span>}
                   </span>

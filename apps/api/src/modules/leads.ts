@@ -39,6 +39,17 @@ const leadFields = z.object({
   stageId: z.string().uuid().optional(),
   ownerId: z.string().uuid().optional().nullable(),
   isRecurring: z.boolean(),
+  /** Instagram sem o @ (aceita colar com @ ou o link do perfil) */
+  instagram: z
+    .string()
+    .trim()
+    .max(80)
+    .optional()
+    .nullable()
+    .transform((v) => (v ? v.replace(/^https?:\/\/(www\.)?instagram\.com\//i, '').replace(/^@/, '').replace(/\/.*$/, '') : null))
+    .refine((v) => v === null || /^[A-Za-z0-9._]{1,30}$/.test(v), 'Instagram inválido (só letras, números, . e _)'),
+  /** Notas internas (não vão para o cliente) */
+  notes: optionalText(2000),
 });
 /** Criação: aqui (e só aqui) entram os padrões. */
 const leadBody = leadFields.extend({
@@ -52,6 +63,10 @@ const leadBody = leadFields.extend({
  * o canal e o valor do lead.
  */
 export const patchLead = leadFields.omit({ stageId: true }).partial();
+const contactsQuery = z.object({
+  q: z.string().trim().max(100).optional(),
+  tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
+});
 const moveBody = z.object({ stageId: z.string().uuid(), lostReason: optionalText(300) });
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
@@ -108,13 +123,15 @@ export async function updateLead(c: Client, a: TenantAuth, id: string, b: z.infe
     valueCents: b.valueCents ?? Number(lead.value_cents),
     expectedCloseDate: b.expectedCloseDate !== undefined ? b.expectedCloseDate : lead.expected_close_date,
     isRecurring: b.isRecurring ?? lead.is_recurring,
+    instagram: b.instagram !== undefined ? b.instagram : lead.instagram,
+    notes: b.notes !== undefined ? b.notes : lead.notes,
   };
   const score = scoreLead(merged);
   const r = await c.query(
     `UPDATE leads SET name=$2, company=$3, email=$4, phone=$5, channel=$6, value_cents=$7, expected_close_date=$8,
-            owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, updated_at = now()
+            owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, instagram=$15, notes=$16, updated_at = now()
       WHERE id = $1 RETURNING *`,
-    [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring],
+    [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring, merged.instagram, merged.notes],
   );
   await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'updated', $4)`, [a.tenantId, id, a.userId, JSON.stringify(Object.keys(b))]);
   return r.rows[0];
@@ -142,6 +159,37 @@ export async function moveLead(c: Client, a: TenantAuth, id: string, stageId: st
 
 export async function leadRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
+
+  /**
+   * Contatos do Atendimento: leads que a pessoa enxerga, em ordem alfabética, com a
+   * conversa de WhatsApp (se houver uma que ela também enxergue).
+   */
+  app.get('/contacts', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const f = contactsQuery.parse(req.query);
+    return db.withAuth(a, async (c) => {
+      const p: unknown[] = [];
+      const where = ['$SCOPE'];
+      if (f.q) {
+        const t = p.push(`%${f.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
+        const digits = f.q.replace(/\D/g, '');
+        const conds = [`l.name ILIKE $${t}`, `l.company ILIKE $${t}`, `l.email ILIKE $${t}`, `l.instagram ILIKE $${t}`];
+        if (digits.length >= 3) conds.push(`regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') LIKE $${p.push(`%${digits}%`)}`);
+        where.push(`(${conds.join(' OR ')})`);
+      }
+      if (f.tags) { p.push(f.tags.split(',')); where.push(`EXISTS (SELECT 1 FROM lead_tags lt WHERE lt.lead_id = l.id AND lt.tag_id = ANY($${p.length}::uuid[]))`); }
+      const q = withScope(
+        `SELECT l.id, l.name, l.company, l.phone, l.email, l.instagram, l.status, u.name AS owner_name, ${tagsJsonSql('l')} AS tags,
+                (SELECT w.id FROM wa_conversations w WHERE w.lead_id = l.id ORDER BY w.last_message_at DESC NULLS LAST LIMIT 1) AS conversation_id
+           FROM leads l LEFT JOIN users u ON u.id = l.owner_id
+          WHERE ${where.join(' AND ')}
+          ORDER BY lower(l.name), l.created_at LIMIT 500`,
+        leadScope(a),
+        p,
+      );
+      return (await c.query(q.sql, q.params)).rows;
+    });
+  });
 
   app.get('/leads', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
@@ -202,9 +250,9 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       if (stage.kind !== 'open') throw unprocessable('Novos leads entram em etapa aberta', 'invalid_stage');
       await consumeLeadQuota(c);
       const r = await c.query(
-        `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-        [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring],
+        `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring, instagram, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+        [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring, b.instagram ?? null, b.notes ?? null],
       );
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'created', '{}')`, [a.tenantId, r.rows[0].id, a.userId]);
       return r.rows[0];

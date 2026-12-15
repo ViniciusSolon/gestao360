@@ -115,6 +115,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
   const initial = () => ({
     name: lead.name ?? '', company: lead.company ?? '', cnpj: formatCnpj(lead.cnpj), email: lead.email ?? '', phone: lead.phone ?? '',
     channel: lead.channel ?? 'outro', campaign: lead.campaign ?? '', value: centsToInput(lead.value_cents),
+    instagram: lead.instagram ?? '', notes: lead.notes ?? '',
   });
   const [f, setF] = useState(initial);
   const set = (k: keyof ReturnType<typeof initial>) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -132,6 +133,8 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
     if (f.channel !== before.channel) body.channel = f.channel;
     if (f.campaign.trim() !== before.campaign) body.campaign = f.campaign.trim() || null;
     if (cents !== Number(lead.value_cents ?? 0)) body.valueCents = cents;
+    if (f.instagram.trim() !== before.instagram) body.instagram = f.instagram.trim() || null;
+    if (f.notes.trim() !== before.notes) body.notes = f.notes.trim() || null;
     if (Object.keys(body).length) await api(`/leads/${lead.id}`, { method: 'PATCH', body });
     setEditing(false);
     onSaved();
@@ -154,6 +157,8 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
           </label>
           <label>Campanha<input maxLength={120} value={f.campaign} onChange={set('campaign')} placeholder="Opcional" /></label>
           <label>Valor (R$)<input inputMode="decimal" value={f.value} onChange={set('value')} placeholder="0,00" /></label>
+          <label>Instagram<input maxLength={80} value={f.instagram} onChange={set('instagram')} placeholder="@usuario" /></label>
+          <label style={{ gridColumn: '1 / -1' }}>Notas internas<textarea rows={3} maxLength={2000} value={f.notes} onChange={set('notes')} placeholder="Só a sua equipe vê" /></label>
         </div>
         {save.error && <div className="error" role="alert">{save.error}</div>}
         <div className="row end" style={{ gap: '.5rem' }}>
@@ -177,10 +182,12 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
         <div><div className="muted">Telefone</div>{lead.phone ?? '—'} <WaButton phone={lead.phone} name={lead.name} leadId={lead.id} /></div>
         <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
         <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
+        {lead.instagram && <div><div className="muted">Instagram</div><a href={`https://instagram.com/${lead.instagram}`} target="_blank" rel="noreferrer">@{lead.instagram}</a></div>}
         <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
         <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={onSaved} />
         <div style={{ gridColumn: '1 / -1' }}><div className="muted">Etiquetas</div><LeadTagsEditor leadId={lead.id} tags={lead.tags ?? []} onSaved={onSaved} /></div>
         {lead.lost_reason && <div><div className="muted">Motivo da perda</div>{lead.lost_reason}</div>}
+        {lead.notes && <div style={{ gridColumn: '1 / -1' }}><div className="muted">Notas internas</div><p className="lead-notes">{lead.notes}</p></div>}
       </div>
     </div>
   );

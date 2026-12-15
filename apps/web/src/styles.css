@@ -974,3 +974,14 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .wa-conv-tags { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; margin-top: .15rem; min-width: 0; }
 .wa-conv-tags .wa-owner { margin-top: 0; }
 .wa-lead dd .tag-editor { margin-top: .15rem; }
+
+/* Contatos (Atendimento) */
+.wa-contacts { display: flex; flex-direction: column; gap: .5rem; min-height: 0; overflow: auto; }
+.wa-letter { font-size: .75rem; color: var(--muted, #667); margin: .5rem 0 .15rem; letter-spacing: .05em; }
+.wa-contact-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .15rem; }
+.wa-contact { display: flex; align-items: center; gap: .5rem; padding: .35rem .25rem; border-radius: 8px; }
+.wa-contact:hover { background: var(--hover, rgb(0 0 0 / .04)); }
+.wa-contact .wa-conv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wa-contact .wa-conv-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-contact a.icon-btn { text-decoration: none; }
+.lead-notes { white-space: pre-wrap; margin: 0; }

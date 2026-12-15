@@ -103,6 +103,8 @@ function WhatsAppInbox() {
   const [fStages, setFStages] = useState<string[]>([]);
   const [fTags, setFTags] = useState<string[]>([]);
   const [managing, setManaging] = useState(false);
+  const [contacts, setContacts] = useState(false);
+  const [newContact, setNewContact] = useState(false);
   const stages = useApi<StageLite[]>('/stages');
   const allTags = useApi<Tag[]>('/tags');
   const [list, setList] = useState<ConvRow[] | null>(null);
@@ -171,18 +173,25 @@ function WhatsAppInbox() {
             ))}
           </div>
           <div className="row nowrap" style={{ gap: '.25rem' }}>
-            <button type="button" className={`icon-btn ${box === 'concluidos' ? 'on' : ''}`} aria-pressed={box === 'concluidos'}
-              title="Concluídos" aria-label="Atendimentos concluídos" onClick={() => setBox(box === 'concluidos' ? 'meus' : 'concluidos')}>🗄</button>
+            <button type="button" className={`icon-btn ${contacts ? 'on' : ''}`} aria-pressed={contacts}
+              title="Contatos" aria-label="Contatos" onClick={() => setContacts(!contacts)}>👥</button>
+            <button type="button" className={`icon-btn ${box === 'concluidos' && !contacts ? 'on' : ''}`} aria-pressed={box === 'concluidos' && !contacts}
+              title="Concluídos" aria-label="Atendimentos concluídos" onClick={() => { setContacts(false); setBox(box === 'concluidos' ? 'meus' : 'concluidos'); }}>🗄</button>
             <div className="wa-menu">
               <button type="button" className="icon-btn" aria-haspopup="menu" aria-expanded={menu} title="Opções" aria-label="Opções" onClick={() => setMenu(!menu)}>⋮</button>
               {menu && (
                 <div role="menu" className="wa-menu-list" onKeyDown={(e) => e.key === 'Escape' && setMenu(false)}>
-                  <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); newRef.current?.focus(); }}>＋ Novo atendimento</button>
+                  <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); setContacts(false); setTimeout(() => newRef.current?.focus()); }}>＋ Novo atendimento</button>
+                  <button type="button" role="menuitem" onClick={() => { setMenu(false); setNewContact(true); }}>＋ Novo contato</button>
+                  <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
                 </div>
               )}
             </div>
           </div>
         </div>
+        {contacts
+          ? <ContactsPanel onOpen={(convId) => { setContacts(false); setBox('meus'); setOpenId(convId); }} onNew={() => setNewContact(true)} />
+          : <>
         {box === 'concluidos' && <p className="muted wa-box-note">Atendimentos concluídos{isMgr ? ' de todos os vendedores' : ''}. Se o cliente escrever de novo, a conversa volta a ficar aberta.</p>}
         <input type="search" placeholder="Buscar nome ou telefone" aria-label="Buscar conversa" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="row between wrap" style={{ gap: '.4rem' }}>
@@ -230,6 +239,7 @@ function WhatsAppInbox() {
           <button className="secondary sm" disabled={startNew.busy || newPhone.replace(/\D/g, '').length < 10}>{startNew.busy ? 'Abrindo…' : 'Conversar'}</button>
           {startNew.error && <p className="error" role="alert">{startNew.error}</p>}
         </form>
+        </>}
       </aside>
 
       {openId
@@ -237,6 +247,140 @@ function WhatsAppInbox() {
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
       {managing && <TagManager onClose={() => setManaging(false)} onChanged={() => { allTags.reload(); loadList(); }} />}
+      {newContact && <NewContact onClose={() => setNewContact(false)} onCreated={() => { setNewContact(false); setContacts(true); }}
+        onOpen={(convId) => { setNewContact(false); setContacts(false); setBox('meus'); setOpenId(convId); }} />}
+    </div>
+  );
+}
+
+interface ContactRow { id: string; name: string; company: string | null; phone: string | null; email: string | null; instagram: string | null; owner_name: string | null; conversation_id: string | null; tags: Tag[] }
+
+/** Agrupa pela primeira letra do nome, sem acento ("Álvaro" fica no A); o resto vai para "#". */
+function letterOf(name: string) {
+  const ch = name.trim().normalize('NFD').replace(/[̀-ͯ]/g, '').charAt(0).toUpperCase();
+  return /[A-Z]/.test(ch) ? ch : '#';
+}
+
+function fmtPhone(p: string | null) {
+  if (!p) return null;
+  const d = p.replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return p;
+}
+
+/** Contatos: os leads que a pessoa enxerga, em ordem alfabética, com atalho para conversar. */
+function ContactsPanel({ onOpen, onNew }: { onOpen: (convId: string) => void; onNew: () => void }) {
+  const [q, setQ] = useState('');
+  const [rows, setRows] = useState<ContactRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      api<ContactRow[]>(`/contacts${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`).then((r) => { setRows(r); setErr(null); }).catch((e) => setErr((e as Error).message));
+    }, q ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [q]);
+  const talk = async (c: ContactRow) => {
+    setOpening(c.id);
+    setErr(null);
+    try {
+      const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: { leadId: c.id } });
+      onOpen(r.conversationId);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setOpening(null);
+    }
+  };
+  const groups: [string, ContactRow[]][] = [];
+  for (const c of rows ?? []) {
+    const l = letterOf(c.name);
+    const g = groups.find(([k]) => k === l);
+    if (g) g[1].push(c); else groups.push([l, [c]]);
+  }
+  groups.sort(([a], [b]) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+  return (
+    <div className="wa-contacts">
+      <div className="row between">
+        <strong>Contatos</strong>
+        <button type="button" className="secondary sm" onClick={onNew}>＋ Novo contato</button>
+      </div>
+      <input type="search" placeholder="Buscar nome, telefone, e-mail ou Instagram" aria-label="Buscar contato" value={q} onChange={(e) => setQ(e.target.value)} />
+      {err && <p className="error" role="alert">{err}</p>}
+      {!rows && !err && <p className="muted">Carregando…</p>}
+      {rows && !rows.length && <p className="muted" style={{ fontSize: '.88rem' }}>{q ? 'Nenhum contato encontrado.' : 'Nenhum contato ainda. Crie o primeiro em “Novo contato”.'}</p>}
+      {groups.map(([letter, list]) => (
+        <section key={letter} aria-label={`Letra ${letter}`}>
+          <h3 className="wa-letter">{letter}</h3>
+          <ul className="wa-contact-list">
+            {list.map((c) => (
+              <li key={c.id} className="wa-contact">
+                <span className="wa-avatar" aria-hidden>{initials(c.name)}</span>
+                <span className="wa-conv-main">
+                  <strong>{c.name}</strong>
+                  <small className="muted">{[fmtPhone(c.phone), c.company, c.instagram ? `@${c.instagram}` : null].filter(Boolean).join(' · ') || 'Sem telefone'}</small>
+                  {!!c.tags.length && <span className="wa-conv-tags">{c.tags.slice(0, 3).map((t) => <TagChip key={t.id} tag={t} small />)}</span>}
+                </span>
+                <span className="row nowrap" style={{ gap: '.25rem' }}>
+                  {c.phone && <button type="button" className="sm" disabled={opening === c.id} onClick={() => talk(c)}
+                    aria-label={`Conversar com ${c.name}`}>{opening === c.id ? '…' : 'Conversar'}</button>}
+                  <Link to={`/app/leads/${c.id}`} className="icon-btn" title="Editar contato" aria-label={`Editar ${c.name}`}>✎</Link>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      {rows && rows.length >= 500 && <p className="muted" style={{ fontSize: '.8rem' }}>Mostrando os 500 primeiros. Use a busca para achar os demais.</p>}
+    </div>
+  );
+}
+
+/** Novo contato: vira um lead (quem cria fica como responsável, para vendedor). */
+function NewContact({ onClose, onCreated, onOpen }: { onClose: () => void; onCreated: () => void; onOpen: (convId: string) => void }) {
+  const [f, setF] = useState({ name: '', email: '', phone: '', instagram: '', notes: '' });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const [talkAfter, setTalkAfter] = useState(true);
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    const digits = f.phone.replace(/\D/g, '');
+    if (digits && (digits.length < 10 || digits.length > 11)) throw new Error('Telefone: informe DDD e número (10 ou 11 dígitos).');
+    const lead = await api<{ id: string }>('/leads', {
+      method: 'POST',
+      body: { name: f.name.trim(), email: f.email.trim() || null, phone: digits ? `55${digits}` : null, channel: 'whatsapp',
+        instagram: f.instagram.trim() || null, notes: f.notes.trim() || null },
+    });
+    if (digits && talkAfter) {
+      const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: { leadId: lead.id } });
+      onOpen(r.conversationId);
+    } else onCreated();
+  });
+  return (
+    <div className="modal-bg" role="presentation" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="card modal stack" role="dialog" aria-modal="true" aria-label="Novo contato" onSubmit={save.run}
+        onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+        <div className="row between"><strong>Novo contato</strong><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
+        <label>Nome<input required autoFocus maxLength={160} value={f.name} onChange={set('name')} /></label>
+        <label>E-mail<input type="email" maxLength={200} value={f.email} onChange={set('email')} placeholder="nome@empresa.com.br" /></label>
+        <label>WhatsApp
+          <span className="wa-new" style={{ margin: 0 }}>
+            <span className="wa-ddi" aria-hidden>+55</span>
+            <input type="tel" inputMode="tel" maxLength={20} value={f.phone} onChange={set('phone')} placeholder="(00) 00000-0000" aria-label="DDD e número" />
+          </span>
+        </label>
+        <label>Instagram<input maxLength={80} value={f.instagram} onChange={set('instagram')} placeholder="@usuario" /></label>
+        <label>Notas internas<textarea rows={3} maxLength={2000} value={f.notes} onChange={set('notes')} placeholder="Só a sua equipe vê" /></label>
+        {f.phone.replace(/\D/g, '').length >= 10 && (
+          <label className="row nowrap" style={{ gap: '.4rem' }}><input type="checkbox" checked={talkAfter} onChange={(e) => setTalkAfter(e.target.checked)} /> Abrir a conversa ao salvar</label>
+        )}
+        <p className="muted" style={{ fontSize: '.8rem', margin: 0 }}>O contato entra como lead no funil{' '}e você fica como responsável.</p>
+        {save.error && <p className="error" role="alert">{save.error}</p>}
+        <div className="row end" style={{ gap: '.5rem' }}>
+          <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+          <button disabled={save.busy || !f.name.trim()}>{save.busy ? 'Salvando…' : 'Salvar'}</button>
+        </div>
+      </form>
     </div>
   );
 }

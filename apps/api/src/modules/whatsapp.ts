@@ -11,6 +11,7 @@ import { loadChannelCreds, requireChannelKey } from './channels.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { loadVisibleLead, updateLead } from './leads.js';
 import { audit } from '../lib/limits.js';
+import { leadTags, tagsJsonSql } from './tags.js';
 
 /** A Meta só aceita texto livre até 24 h depois da última mensagem do cliente. */
 export const WINDOW_MS = 24 * 3600 * 1000;
@@ -24,6 +25,9 @@ const listQuery = z.object({
   box: z.enum(['novos', 'meus', 'outros', 'concluidos']).optional(),
   unread: z.enum(['true', 'false']).optional(),
   sort: z.enum(['recent', 'oldest']).default('recent'),
+  /** Etiquetas e etapas do funil (ids separados por vírgula): conversa cujo lead tem QUALQUER uma */
+  tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
+  stages: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
   filter: z.enum(['mine', 'unread', 'all']).default('all'),
   status: z.enum(['open', 'closed']).default('open'),
   q: z.string().trim().max(100).optional(),
@@ -128,6 +132,10 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         concluidos: `w.status = 'closed'`,
       }[q.box]);
       if (q.unread === 'true') where.push('w.unread_count > 0');
+      const any: string[] = [];
+      if (q.tags) { p.push(q.tags.split(',')); any.push(`EXISTS (SELECT 1 FROM lead_tags lt WHERE lt.lead_id = l.id AND lt.tag_id = ANY($${p.length}::uuid[]))`); }
+      if (q.stages) { p.push(q.stages.split(',')); any.push(`l.stage_id = ANY($${p.length}::uuid[])`); }
+      if (any.length) where.push(`(${any.join(' OR ')})`);
     } else {
       p.push(q.status);
       where.push(`w.status = $${p.length}`);
@@ -145,9 +153,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       (await c.query(
         `SELECT w.id, w.phone, w.contact_name, w.lead_id, l.name AS lead_name, w.assigned_to, u.name AS assigned_name,
                 w.status, w.unread_count, w.last_message_at, w.last_message_preview, w.last_inbound_at,
-                (w.last_inbound_at > now() - interval '24 hours') AS window_open
+                (w.last_inbound_at > now() - interval '24 hours') AS window_open,
+                s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, ${tagsJsonSql('l')} AS tags
            FROM wa_conversations w
            LEFT JOIN leads l ON l.id = w.lead_id
+           LEFT JOIN pipeline_stages s ON s.id = l.stage_id
            LEFT JOIN users u ON u.id = w.assigned_to
           WHERE ${where.join(' AND ')}
           ORDER BY w.last_message_at ${q.sort === 'oldest' ? 'ASC' : 'DESC'} NULLS LAST LIMIT 200`,
@@ -198,7 +208,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       );
       const lead = conv.lead_id
         ? await c.query(
-            `SELECT l.id, l.name, l.company, l.email, l.phone, l.status, l.value_cents, s.name AS stage_name, u.name AS owner_name
+            `SELECT l.id, l.name, l.company, l.email, l.phone, l.status, l.value_cents, l.stage_id, s.name AS stage_name, u.name AS owner_name
                FROM leads l JOIN pipeline_stages s ON s.id = l.stage_id LEFT JOIN users u ON u.id = l.owner_id WHERE l.id = $1`,
             [conv.lead_id],
           )
@@ -214,7 +224,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         assigned_name: assignee?.rows[0]?.name ?? null,
         window_open: windowOpen(conv.last_inbound_at),
         window_closes_at: conv.last_inbound_at ? new Date(new Date(conv.last_inbound_at).getTime() + WINDOW_MS) : null,
-        lead: lead?.rows[0] ?? null,
+        lead: lead?.rows[0] ? { ...lead.rows[0], tags: await leadTags(c, lead.rows[0].id) } : null,
         messages: messages.rows.map((m) => ({ ...m, id: String(m.id) })),
         calls: calls.rows.reverse(),
       };

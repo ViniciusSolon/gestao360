@@ -5,6 +5,7 @@ import { useSession } from '../lib/session';
 import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 import { initials, usePoll, when } from '../lib/inbox';
 import { EmailInbox } from './EmailInbox';
+import { LeadTagsEditor, StageChip, TagChip, TagFilter, TagManager, type StageLite, type Tag } from '../lib/tags';
 
 /**
  * Atendimento: WhatsApp (API oficial da Meta) e e-mail.
@@ -19,6 +20,7 @@ interface ConvRow {
   id: string; phone: string; contact_name: string | null; lead_id: string | null; lead_name: string | null;
   assigned_to: string | null; assigned_name: string | null; status: 'open' | 'closed'; unread_count: number;
   last_message_at: string | null; last_message_preview: string | null; window_open: boolean;
+  stage_id?: string | null; stage_name?: string | null; stage_kind?: string | null; tags?: Tag[];
 }
 interface Msg {
   id: string; direction: 'in' | 'out'; type: string; body: string | null; template: string | null;
@@ -31,7 +33,7 @@ interface CallRow {
 }
 interface ConvDetail extends ConvRow {
   window_open: boolean; window_closes_at: string | null;
-  lead: { id: string; name: string; company: string | null; email: string | null; phone: string | null; status: string; value_cents: number; stage_name: string; owner_name: string | null } | null;
+  lead: { id: string; name: string; company: string | null; email: string | null; phone: string | null; status: string; value_cents: number; stage_id: string; stage_name: string; owner_name: string | null; tags: Tag[] } | null;
   messages: Msg[];
   calls: CallRow[];
 }
@@ -98,6 +100,11 @@ function WhatsAppInbox() {
   const setSort = (v: 'recent' | 'oldest') => { setSortState(v); store.set('wa.sort', v); };
   const [menu, setMenu] = useState(false);
   const [q, setQ] = useState('');
+  const [fStages, setFStages] = useState<string[]>([]);
+  const [fTags, setFTags] = useState<string[]>([]);
+  const [managing, setManaging] = useState(false);
+  const stages = useApi<StageLite[]>('/stages');
+  const allTags = useApi<Tag[]>('/tags');
   const [list, setList] = useState<ConvRow[] | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [listErr, setListErr] = useState<string | null>(null);
@@ -115,7 +122,8 @@ function WhatsAppInbox() {
   };
 
   const loadList = useCallback(async () => {
-    const qs = new URLSearchParams({ box, sort, ...(onlyUnread ? { unread: 'true' } : {}), ...(q.trim() ? { q: q.trim() } : {}) });
+    const qs = new URLSearchParams({ box, sort, ...(onlyUnread ? { unread: 'true' } : {}), ...(q.trim() ? { q: q.trim() } : {}),
+      ...(fStages.length ? { stages: fStages.join(',') } : {}), ...(fTags.length ? { tags: fTags.join(',') } : {}) });
     try {
       const [l, c] = await Promise.all([api<ConvRow[]>(`/whatsapp/conversations?${qs}`), api<Counts>('/whatsapp/conversations/counts')]);
       setList(l);
@@ -124,7 +132,7 @@ function WhatsAppInbox() {
     } catch (e) {
       setListErr((e as Error).message);
     }
-  }, [box, sort, onlyUnread, q]);
+  }, [box, sort, onlyUnread, q, fStages, fTags]);
   useEffect(() => { setList(null); }, [box]);
   useEffect(() => { const t = setTimeout(loadList, q ? 300 : 0); return () => clearTimeout(t); }, [loadList, q]);
   usePoll(loadList, POLL_MS);
@@ -182,6 +190,8 @@ function WhatsAppInbox() {
             <button type="button" className={!onlyUnread ? 'on' : ''} aria-pressed={!onlyUnread} onClick={() => setOnlyUnread(false)}>Todas</button>
             <button type="button" className={onlyUnread ? 'on' : ''} aria-pressed={onlyUnread} onClick={() => setOnlyUnread(true)}>Apenas não lidas</button>
           </div>
+          <TagFilter stages={stages.data ?? []} tags={allTags.data ?? []} selStages={fStages} selTags={fTags}
+            onChange={(s, t) => { setFStages(s); setFTags(t); }} onManage={isMgr ? () => setManaging(true) : undefined} />
           <select className="wa-sort" aria-label="Ordenar" value={sort} onChange={(e) => setSort(e.target.value as 'recent' | 'oldest')}>
             <option value="recent">Últimas interações primeiro</option>
             <option value="oldest">Mais antigos primeiro</option>
@@ -199,14 +209,19 @@ function WhatsAppInbox() {
                     <span className="muted wa-preview">{c.last_message_preview ?? ''}</span>
                     {c.unread_count > 0 && <span className="wa-unread" aria-label={`${c.unread_count} não lidas`}>{c.unread_count}</span>}
                   </span>
-                  {(box === 'outros' || box === 'concluidos') && <span className="wa-owner">{c.assigned_name ?? 'Sem responsável'}</span>}
+                  <span className="wa-conv-tags">
+                    {(box === 'outros' || box === 'concluidos') && <span className="wa-owner">{c.assigned_name ?? 'Sem responsável'}</span>}
+                    {c.stage_name && <StageChip name={c.stage_name} kind={c.stage_kind ?? undefined} small />}
+                    {(c.tags ?? []).slice(0, 2).map((t) => <TagChip key={t.id} tag={t} small />)}
+                    {(c.tags?.length ?? 0) > 2 && <small className="muted">+{(c.tags?.length ?? 0) - 2}</small>}
+                  </span>
                 </span>
               </button>
             </li>
           ))}
         </ul>
         {list && !list.length && (
-          <p className="muted" style={{ fontSize: '.88rem' }}>{q || onlyUnread ? 'Nenhuma conversa encontrada.' : BOX_EMPTY[box]}</p>
+          <p className="muted" style={{ fontSize: '.88rem' }}>{q || onlyUnread || fStages.length || fTags.length ? 'Nenhuma conversa encontrada.' : BOX_EMPTY[box]}</p>
         )}
         <form className="wa-new" onSubmit={(e: FormEvent) => { e.preventDefault(); startNew.run(); }}>
           <span className="wa-ddi" aria-hidden>+55</span>
@@ -221,6 +236,7 @@ function WhatsAppInbox() {
         ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
+      {managing && <TagManager onClose={() => setManaging(false)} onChanged={() => { allTags.reload(); loadList(); }} />}
     </div>
   );
 }
@@ -343,6 +359,7 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
     onChanged();
   });
   const [transfer, setTransfer] = useState<{ to: string; moveLead: boolean } | null>(null);
+  const [showSide, setShowSide] = useState(false);
 
   if (error) return <section className="inbox-thread"><p className="error">{error.message}</p></section>;
   if (!conv) return <section className="inbox-thread"><p className="muted">Carregando…</p></section>;
@@ -360,6 +377,7 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
             <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}</small>
           </div>
           <div className="row nowrap" style={{ gap: '.4rem' }}>
+            <button type="button" className="secondary sm wa-side-toggle" aria-expanded={showSide} onClick={() => setShowSide(!showSide)}>Lead</button>
             {perm?.canCall && !(waiting && !isMgr) && (
               <button type="button" className="sm call-accept" title="Ligar pelo WhatsApp"
                 onClick={() => startWhatsAppCall({ conversationId: conv.id, phone: conv.phone, name })}>📞 Ligar</button>
@@ -474,8 +492,8 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
         )}
       </section>
 
-      <aside className="inbox-side">
-        <h3>Lead da conversa</h3>
+      <aside className={`inbox-side ${showSide ? 'open' : ''}`} aria-label="Lead da conversa">
+        <div className="row between"><h3>Lead da conversa</h3><button type="button" className="icon-btn wa-side-toggle" aria-label="Fechar painel do lead" onClick={() => setShowSide(false)}>✕</button></div>
         {conv.lead ? (
           <dl className="wa-lead">
             <div><dt>Nome</dt><dd><Link to={`/app/leads/${conv.lead.id}`}>{conv.lead.name}</Link></dd></div>
@@ -484,6 +502,7 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
             <div><dt>Valor</dt><dd>{brl(conv.lead.value_cents)}</dd></div>
             <div><dt>Responsável</dt><dd>{conv.lead.owner_name ?? '—'}</dd></div>
             {conv.lead.email && <div><dt>E-mail</dt><dd>{conv.lead.email}</dd></div>}
+            <div><dt>Etiquetas</dt><dd><LeadTagsEditor leadId={conv.lead.id} tags={conv.lead.tags ?? []} onSaved={() => { reload(); onChanged(); }} /></dd></div>
           </dl>
         ) : (
           <p className="muted">{conv.lead_id ? 'O lead desta conversa é de outro vendedor.' : 'Conversa sem lead (o limite de leads do plano pode ter sido atingido).'}</p>

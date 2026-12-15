@@ -4,12 +4,17 @@ import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
 import { EmailLeadButton } from './EmailInbox';
 import { usePipelines } from '../lib/pipelines';
+import { LeadTagsEditor } from '../lib/tags';
 import { api, brl, CHANNELS, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, dateBR, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 
 const EVENT_LABEL: Record<string, string> = {
   created: 'Lead criado', updated: 'Dados atualizados', stage_changed: 'Mudou de etapa', activity_created: 'Atividade criada',
   activity_done: 'Atividade concluída', proposal_created: 'Proposta criada', proposal_accepted: 'Proposta aceita',
+  tags_changed: 'Etiquetas',
 };
+
+/** Texto do histórico para mudança de etiquetas. */
+const tagsText = (d: any) => [d?.added?.length ? `+ ${d.added.join(', ')}` : '', d?.removed?.length ? `− ${d.removed.join(', ')}` : ''].filter(Boolean).join(' · ');
 
 /** CNPJ do lead com edição no lugar. A máscara é só visual; o servidor valida os dígitos. */
 function CnpjField({ leadId, value, onSaved }: { leadId: string; value: string | null; onSaved: () => void }) {
@@ -174,6 +179,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
         <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
         <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
         <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={onSaved} />
+        <div style={{ gridColumn: '1 / -1' }}><div className="muted">Etiquetas</div><LeadTagsEditor leadId={lead.id} tags={lead.tags ?? []} onSaved={onSaved} /></div>
         {lead.lost_reason && <div><div className="muted">Motivo da perda</div>{lead.lost_reason}</div>}
       </div>
     </div>
@@ -231,7 +237,7 @@ export function LeadDetail() {
       <h2>Histórico</h2>
       <div className="card stack">
         {lead.events.map((e: any) => (
-          <div key={e.id} className="row between"><span>{EVENT_LABEL[e.type] ?? e.type}{e.data?.stageName ? `: ${e.data.stageName}` : ''}{e.data?.title ? `: ${e.data.title}` : ''}</span><span className="muted">{e.user_name ?? ''} · {dateTimeBR(e.created_at)}</span></div>
+          <div key={e.id} className="row between"><span>{EVENT_LABEL[e.type] ?? e.type}{e.data?.stageName ? `: ${e.data.stageName}` : ''}{e.data?.title ? `: ${e.data.title}` : ''}{e.type === 'tags_changed' ? `: ${tagsText(e.data)}` : ''}</span><span className="muted">{e.user_name ?? ''} · {dateTimeBR(e.created_at)}</span></div>
         ))}
       </div>
     </div>

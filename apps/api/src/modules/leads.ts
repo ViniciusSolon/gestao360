@@ -11,6 +11,7 @@ import { isValidCnpj, normalizeCnpj } from '../lib/cnpj.js';
 import { SOURCE_KEYS } from '../lib/sources.js';
 import { contactTypes, inactivityOf, lastContactSql, loadInactivityRules } from './settings.js';
 import { guard, idParam, optionalText, params } from './common.js';
+import { leadTags, tagsJsonSql } from './tags.js';
 
 /** Fontes de aquisição (ver lib/sources.ts). Mantido o nome antigo para compatibilidade. */
 export const CHANNELS = SOURCE_KEYS;
@@ -58,6 +59,8 @@ const listQuery = z.object({
   ownerId: z.string().uuid().optional(),
   pipelineId: z.string().uuid().optional(),
   recurring: z.enum(['true', 'false']).optional(),
+  /** Etiquetas (ids separados por vírgula): leads com QUALQUER uma delas */
+  tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
   /** Cadastro de Leads: vendedor vê só os leads em que é o responsável (sem os "sem responsável") */
   onlyMine: z.enum(['true', 'false']).optional(),
 });
@@ -150,6 +153,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       if (f.ownerId) { p.push(f.ownerId); where.push(`l.owner_id = $${p.length}`); }
       if (f.pipelineId) { p.push(f.pipelineId); where.push(`l.stage_id IN (SELECT id FROM pipeline_stages WHERE pipeline_id = $${p.length})`); }
       if (f.recurring) { p.push(f.recurring === 'true'); where.push(`l.is_recurring = $${p.length}`); }
+      if (f.tags) { p.push(f.tags.split(',')); where.push(`EXISTS (SELECT 1 FROM lead_tags lt WHERE lt.lead_id = l.id AND lt.tag_id = ANY($${p.length}::uuid[]))`); }
       if (f.onlyMine === 'true' && !atLeast(a.role, 'manager')) { p.push(a.userId); where.push(`l.owner_id = $${p.length}`); }
       if (f.q) {
         const text = p.push(`%${f.q}%`);
@@ -165,7 +169,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const q = withScope(
         `SELECT l.id, l.name, l.company, l.cnpj, l.email, l.phone, l.channel, l.campaign, l.stage_id, l.status, l.is_mql, l.score,
                 l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring,
-                ${lastContactSql(typesIdx)} AS last_contact_at
+                ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}
           ORDER BY l.updated_at DESC LIMIT 1000`,
@@ -223,7 +227,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
         c.query(`SELECT id, type, title, due_at, done_at, assigned_to FROM activities WHERE lead_id = $1 ORDER BY coalesce(due_at, created_at)`, [id]),
         c.query(`SELECT id, number, status, total_cents, created_at FROM proposals WHERE lead_id = $1 ORDER BY number DESC`, [id]),
       ]);
-      return { ...lead, events: events.rows, activities: activities.rows, proposals: proposals.rows };
+      return { ...lead, tags: await leadTags(c, id), events: events.rows, activities: activities.rows, proposals: proposals.rows };
     });
   });
 

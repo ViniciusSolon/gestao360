@@ -9,12 +9,21 @@ import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
 import { normalizeBrPhone } from '../lib/phone.js';
-import { loadVisibleLead } from './leads.js';
+import { loadVisibleLead, updateLead } from './leads.js';
+import { audit } from '../lib/limits.js';
 
 /** A Meta só aceita texto livre até 24 h depois da última mensagem do cliente. */
 export const WINDOW_MS = 24 * 3600 * 1000;
 
 const listQuery = z.object({
+  /**
+   * Caixas do Atendimento: novos (abertas sem responsável), meus, outros (dos outros
+   * vendedores; só gerente ou acima) e concluidos. Sem caixa = lista antiga (filtro + status),
+   * em que o vendedor vê só as conversas dele.
+   */
+  box: z.enum(['novos', 'meus', 'outros', 'concluidos']).optional(),
+  unread: z.enum(['true', 'false']).optional(),
+  sort: z.enum(['recent', 'oldest']).default('recent'),
   filter: z.enum(['mine', 'unread', 'all']).default('all'),
   status: z.enum(['open', 'closed']).default('open'),
   q: z.string().trim().max(100).optional(),
@@ -28,10 +37,21 @@ const templateBody = z.object({
 /** Resposta de conexão (SDP) do navegador. */
 const sdpBody = z.object({ sdp: z.string().min(10).max(20000).refine((s) => s.startsWith('v=0'), 'SDP inválido') });
 const callingBody = z.object({ enabled: z.boolean() });
-const openBody = z.union([z.object({ leadId: z.string().uuid() }).strict(), z.object({ customerId: z.string().uuid() }).strict()]);
+const openBody = z.union([
+  z.object({ leadId: z.string().uuid() }).strict(),
+  z.object({ customerId: z.string().uuid() }).strict(),
+  /** Novo atendimento digitando o número */
+  z.object({ phone: z.string().trim().min(8).max(30), name: z.string().trim().min(1).max(120).optional() }).strict(),
+]);
 const callTextBody = z.object({ text: z.string().trim().min(1).max(1024).optional() });
 const patchBody = z
-  .object({ assignedTo: z.string().uuid().optional(), status: z.enum(['open', 'closed']).optional() })
+  .object({
+    /** null = devolver para "Novos" (sem responsável) */
+    assignedTo: z.string().uuid().nullable().optional(),
+    /** Na transferência, passa também o lead da conversa para a pessoa */
+    moveLead: z.boolean().default(false),
+    status: z.enum(['open', 'closed']).optional(),
+  })
   .refine((b) => b.assignedTo !== undefined || b.status !== undefined, 'Nada para alterar');
 
 /** Conversa visível para a pessoa (o banco já esconde as de outros vendedores). */
@@ -39,6 +59,38 @@ async function loadConversation(c: Client, id: string, lock = false) {
   const r = await c.query(`SELECT * FROM wa_conversations WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`, [id]);
   if (!r.rows[0]) throw notFound('Conversa não encontrada');
   return r.rows[0];
+}
+
+/**
+ * Conversa em "Novos" (sem responsável): o vendedor vê, mas só responde depois de
+ * "Iniciar atendimento" (o banco também recusa a gravação).
+ */
+function requireStarted(a: TenantAuth, conv: { assigned_to: string | null }) {
+  if (a.role === 'seller' && !conv.assigned_to) {
+    throw conflict('Clique em "Iniciar atendimento" para assumir esta conversa antes de responder', 'claim_first');
+  }
+}
+
+/**
+ * Iniciar atendimento: a conversa (e o lead, se estiver sem responsável) passa a ser de
+ * quem pediu. Regra e trava ficam no banco (migration 033).
+ */
+export async function claimConversation(c: Client, a: TenantAuth, id: string): Promise<boolean> {
+  const r = (await c.query('SELECT claim_wa_conversation($1) AS r', [id])).rows[0].r as string;
+  if (r === 'already') return false;
+  if (r === 'taken') throw conflict('Outra pessoa já iniciou este atendimento', 'conversation_taken');
+  if (r === 'lead_owned') throw conflict('O lead desta conversa já é de outro vendedor. Peça ao gerente para transferir.', 'lead_owned');
+  if (r !== 'ok') throw notFound('Conversa não encontrada');
+  await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.conversation_claimed', targetType: 'wa_conversation', targetId: id });
+  return true;
+}
+
+/**
+ * Conversa aberta a partir do lead do próprio vendedor (Abrir conversa, Enviar proposta,
+ * LeverAI) que estava em "Novos": passa a ser dele.
+ */
+export async function takeIfUnassigned(c: Client, a: TenantAuth, conv: { id: string; assigned_to: string | null }) {
+  if (a.role === 'seller' && !conv.assigned_to) await claimConversation(c, a, conv.id);
 }
 
 const windowOpen = (lastInbound: Date | string | null) => !!lastInbound && Date.now() - new Date(lastInbound).getTime() < WINDOW_MS;
@@ -62,10 +114,26 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/whatsapp/conversations', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const q = listQuery.parse(req.query);
-    const where = ['w.status = $1'];
-    const p: unknown[] = [q.status];
-    if (q.filter === 'mine') { p.push(a.userId); where.push(`w.assigned_to = $${p.length}`); }
-    if (q.filter === 'unread') where.push('w.unread_count > 0');
+    const where: string[] = [];
+    const p: unknown[] = [];
+    const mgr = atLeast(a.role, 'manager');
+    if (q.box) {
+      if (q.box === 'outros' && !mgr) throw forbidden('Só gerente ou administrador vê o atendimento dos outros vendedores');
+      if (q.box === 'meus' || q.box === 'outros') p.push(a.userId);
+      const me = `$${p.length}`;
+      where.push({
+        novos: `w.status = 'open' AND w.assigned_to IS NULL`,
+        meus: `w.status = 'open' AND w.assigned_to = ${me}`,
+        outros: `w.status = 'open' AND w.assigned_to IS NOT NULL AND w.assigned_to <> ${me}`,
+        concluidos: `w.status = 'closed'`,
+      }[q.box]);
+      if (q.unread === 'true') where.push('w.unread_count > 0');
+    } else {
+      p.push(q.status);
+      where.push(`w.status = $${p.length}`);
+      if (q.filter === 'mine' || !mgr) { p.push(a.userId); where.push(`w.assigned_to = $${p.length}`); }
+      if (q.filter === 'unread') where.push('w.unread_count > 0');
+    }
     if (q.q) {
       p.push(`%${q.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
       const n = p.length;
@@ -82,10 +150,40 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
            LEFT JOIN leads l ON l.id = w.lead_id
            LEFT JOIN users u ON u.id = w.assigned_to
           WHERE ${where.join(' AND ')}
-          ORDER BY w.last_message_at DESC NULLS LAST LIMIT 200`,
+          ORDER BY w.last_message_at ${q.sort === 'oldest' ? 'ASC' : 'DESC'} NULLS LAST LIMIT 200`,
         p,
       )).rows,
     );
+  });
+
+  /** Números das caixas (abas): total em Novos e conversas com mensagem não lida em cada caixa. */
+  app.get('/whatsapp/conversations/counts', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const mgr = atLeast(a.role, 'manager');
+    return db.withAuth(a, async (c) => {
+      const r = (await c.query(
+        `SELECT count(*) FILTER (WHERE assigned_to IS NULL)::int AS novos,
+                count(*) FILTER (WHERE assigned_to IS NULL AND unread_count > 0)::int AS novos_unread,
+                count(*) FILTER (WHERE assigned_to = $1)::int AS meus,
+                count(*) FILTER (WHERE assigned_to = $1 AND unread_count > 0)::int AS meus_unread,
+                count(*) FILTER (WHERE assigned_to <> $1)::int AS outros,
+                count(*) FILTER (WHERE assigned_to <> $1 AND unread_count > 0)::int AS outros_unread
+           FROM wa_conversations WHERE status = 'open'`,
+        [a.userId],
+      )).rows[0];
+      return mgr ? r : { novos: r.novos, novos_unread: r.novos_unread, meus: r.meus, meus_unread: r.meus_unread };
+    });
+  });
+
+  /** Iniciar atendimento: o vendedor pega a conversa de "Novos" (e o lead) para a carteira dele. */
+  app.post('/whatsapp/conversations/:id/claim', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      await loadConversation(c, id);
+      await claimConversation(c, a, id);
+      return { ok: true };
+    });
   });
 
   app.get('/whatsapp/conversations/:id', { preHandler: guard(deps) }, async (req) => {
@@ -127,7 +225,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      await loadConversation(c, id);
+      const conv = await loadConversation(c, id);
+      // Em "Novos" a conversa continua não lida para todos até alguém iniciar o atendimento
+      if (!conv.assigned_to && a.role === 'seller') return { ok: true };
       await c.query('UPDATE wa_conversations SET unread_count = 0 WHERE id = $1', [id]);
       return { ok: true };
     });
@@ -140,6 +240,8 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
   async function send(a: TenantAuth, id: string, kind: 'text' | 'template' | 'call_permission' | 'call_button', build: (conv: any) => { body: string | null; template: string | null }, call: (creds: WhatsAppCreds, to: string, language: string) => Promise<{ id: string }>) {
     const key = requireChannelKey(deps);
     const prep = await db.withAuth(a, async (c) => {
+      // Sem trava primeiro: em "Novos" o vendedor vê mas não pode travar (é gravação)
+      requireStarted(a, await loadConversation(c, id));
       const conv = await loadConversation(c, id, true);
       if (kind !== 'template' && !windowOpen(conv.last_inbound_at)) {
         throw unprocessable('Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um modelo aprovado.', 'window_closed');
@@ -203,7 +305,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         `SELECT k.id, k.conversation_id, k.created_at, k.sdp_offer, w.phone, coalesce(l.name, w.contact_name) AS contact_name
            FROM wa_calls k JOIN wa_conversations w ON w.id = k.conversation_id LEFT JOIN leads l ON l.id = w.lead_id
           WHERE k.status = 'ringing' AND k.direction = 'in' AND k.created_at > now() - interval '60 seconds'
+            AND ($1 OR w.assigned_to IS NOT NULL)
           ORDER BY k.created_at LIMIT 5`,
+        [a.role !== 'seller'],
       )).rows,
     );
   });
@@ -383,7 +487,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const { sdp } = sdpBody.parse(req.body);
-    const prep = await db.withAuth(a, async (c) => ({ phone: (await loadConversation(c, id)).phone as string, creds: await creds(c, a) }));
+    const prep = await db.withAuth(a, async (c) => {
+      const conv = await loadConversation(c, id);
+      requireStarted(a, conv);
+      return { phone: conv.phone as string, creds: await creds(c, a) };
+    });
     let waCallId: string;
     try {
       waCallId = (await deps.messaging.startWhatsAppCall(prep.creds, { to: prep.phone, sdp })).id.slice(0, 200);
@@ -446,8 +554,21 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
         throw unprocessable('Conecte o WhatsApp da empresa em Marketing › Canais para conversar pelo Atendimento', 'channel_not_configured');
       }
-      let contact: { name: string; phone: string | null; leadId: string | null; ownerId: string | null };
-      if ('leadId' in b) {
+      let contact: { name: string | null; phone: string | null; leadId: string | null; ownerId: string | null };
+      if ('phone' in b) {
+        const phone = normalizeBrPhone(b.phone);
+        if (!phone) throw unprocessable('Número inválido: informe DDD + número', 'missing_phone');
+        if (a.role === 'seller' && (await c.query('SELECT wa_phone_owned_by_other($1) AS x', [phone])).rows[0].x) {
+          throw conflict('Este número é de um lead ou cliente de outro vendedor. Peça ao gerente para transferir.', 'lead_owned');
+        }
+        // Lead que a pessoa enxerga com este número (o vendedor só enxerga os dele)
+        const leads = (await c.query(
+          `SELECT id, name, phone, owner_id FROM leads
+            WHERE right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 8) = right($1, 8)
+            ORDER BY (status = 'open') DESC, updated_at DESC LIMIT 20`, [phone])).rows;
+        const l = leads.find((x) => normalizeBrPhone(x.phone) === phone);
+        contact = { name: l?.name ?? b.name ?? null, phone, leadId: l?.id ?? null, ownerId: l?.owner_id ?? null };
+      } else if ('leadId' in b) {
         const l = await loadVisibleLead(c, a, b.leadId);
         contact = { name: l.name, phone: l.phone, leadId: l.id, ownerId: l.owner_id };
       } else {
@@ -462,10 +583,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       await c.query(
         `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, phone) DO NOTHING`,
-        [a.tenantId, phone, String(contact.name).slice(0, 120), contact.leadId, assignee],
+        [a.tenantId, phone, contact.name ? String(contact.name).slice(0, 120) : null, contact.leadId, assignee],
       );
-      const conv = (await c.query('SELECT id FROM wa_conversations WHERE tenant_id = $1 AND phone = $2', [a.tenantId, phone])).rows[0];
+      const conv = (await c.query('SELECT id, assigned_to FROM wa_conversations WHERE tenant_id = $1 AND phone = $2', [a.tenantId, phone])).rows[0];
       if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor', 'conversation_taken');
+      await takeIfUnassigned(c, a, conv);
       return { conversationId: conv.id as string };
     });
   });
@@ -476,11 +598,18 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const b = patchBody.parse(req.body);
     if (b.assignedTo !== undefined && !atLeast(a.role, 'manager')) throw forbidden('Só gerente ou administrador transfere conversas');
     return db.withAuth(a, async (c) => {
-      await loadConversation(c, id, true);
+      requireStarted(a, await loadConversation(c, id));
+      const conv = await loadConversation(c, id, true);
       if (b.assignedTo) {
         const u = (await c.query('SELECT 1 FROM users WHERE id = $1 AND active', [b.assignedTo])).rowCount;
         if (!u) throw unprocessable('Pessoa inválida ou inativa', 'invalid_user');
         await c.query('UPDATE wa_conversations SET assigned_to = $2 WHERE id = $1', [id, b.assignedTo]);
+        if (b.moveLead && conv.lead_id) await updateLead(c, a, conv.lead_id, { ownerId: b.assignedTo });
+      } else if (b.assignedTo === null) {
+        await c.query('UPDATE wa_conversations SET assigned_to = NULL WHERE id = $1', [id]);
+      }
+      if (b.assignedTo !== undefined) {
+        await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.conversation_transferred', targetType: 'wa_conversation', targetId: id, metadata: { to: b.assignedTo, moveLead: b.moveLead } });
       }
       if (b.status) await c.query('UPDATE wa_conversations SET status = $2 WHERE id = $1', [id, b.status]);
       return { ok: true };

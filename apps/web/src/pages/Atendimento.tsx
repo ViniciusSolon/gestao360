@@ -71,16 +71,38 @@ const TICKS: Record<Msg['status'], string> = { received: '', sending: '🕓', se
 const TICK_LABEL: Record<Msg['status'], string> = { received: '', sending: 'Enviando', sent: 'Enviada', delivered: 'Entregue', read: 'Lida', failed: 'Falhou' };
 
 
+type Box = 'novos' | 'meus' | 'outros' | 'concluidos';
+interface Counts { novos: number; novos_unread: number; meus: number; meus_unread: number; outros?: number; outros_unread?: number }
+const BOX_EMPTY: Record<Box, string> = {
+  novos: 'Nenhum contato novo esperando atendimento.',
+  meus: 'Nenhum atendimento com você agora.',
+  outros: 'Nenhum atendimento com os outros vendedores.',
+  concluidos: 'Nenhum atendimento concluído.',
+};
+const store = {
+  get: (k: string) => { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set: (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch { /* sem armazenamento */ } },
+};
+
 function WhatsAppInbox() {
   const { me } = useSession();
   const isMgr = can(me.user.role, 'manager');
   const status = useApi<WaStatus>('/whatsapp/status');
-  const [filter, setFilter] = useState<'all' | 'unread' | 'mine'>(isMgr ? 'all' : 'mine');
-  const [closed, setClosed] = useState(false);
+  const [box, setBoxState] = useState<Box>(() => {
+    const v = store.get('wa.box') as Box | null;
+    return v && (v !== 'outros' || isMgr) && BOX_EMPTY[v] ? v : 'novos';
+  });
+  const setBox = (b: Box) => { setBoxState(b); store.set('wa.box', b); };
+  const [onlyUnread, setOnlyUnread] = useState(false);
+  const [sort, setSortState] = useState<'recent' | 'oldest'>(() => (store.get('wa.sort') === 'oldest' ? 'oldest' : 'recent'));
+  const setSort = (v: 'recent' | 'oldest') => { setSortState(v); store.set('wa.sort', v); };
+  const [menu, setMenu] = useState(false);
   const [q, setQ] = useState('');
   const [list, setList] = useState<ConvRow[] | null>(null);
+  const [counts, setCounts] = useState<Counts | null>(null);
   const [listErr, setListErr] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
+  const newRef = useRef<HTMLInputElement>(null);
   // "Enviar proposta" chega com a mensagem pronta (texto + link) no estado da navegação
   const nav = useLocation().state as { draft?: string; draftUrl?: string } | null;
   const [draftFor] = useState(() => (nav?.draft || nav?.draftUrl ? params.get('c') : null));
@@ -93,19 +115,35 @@ function WhatsAppInbox() {
   };
 
   const loadList = useCallback(async () => {
-    const qs = new URLSearchParams({ filter, status: closed ? 'closed' : 'open', ...(q.trim() ? { q: q.trim() } : {}) });
+    const qs = new URLSearchParams({ box, sort, ...(onlyUnread ? { unread: 'true' } : {}), ...(q.trim() ? { q: q.trim() } : {}) });
     try {
-      setList(await api<ConvRow[]>(`/whatsapp/conversations?${qs}`));
+      const [l, c] = await Promise.all([api<ConvRow[]>(`/whatsapp/conversations?${qs}`), api<Counts>('/whatsapp/conversations/counts')]);
+      setList(l);
+      setCounts(c);
       setListErr(null);
     } catch (e) {
       setListErr((e as Error).message);
     }
-  }, [filter, closed, q]);
+  }, [box, sort, onlyUnread, q]);
+  useEffect(() => { setList(null); }, [box]);
   useEffect(() => { const t = setTimeout(loadList, q ? 300 : 0); return () => clearTimeout(t); }, [loadList, q]);
   usePoll(loadList, POLL_MS);
 
+  // Novo atendimento digitando o número
+  const [newPhone, setNewPhone] = useState('');
+  const startNew = useSubmit(async () => {
+    const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: { phone: `55${newPhone.replace(/\D/g, '')}` } });
+    setNewPhone('');
+    setBox('meus');
+    setOpenId(r.conversationId);
+  });
+
   const st = status.data;
-  const unread = (list ?? []).reduce((s, c) => s + (c.unread_count > 0 ? 1 : 0), 0);
+  const tabs: [Box, string, number | undefined, string][] = [
+    ['novos', 'Novos', counts?.novos, 'contatos esperando atendimento'],
+    ['meus', 'Meus', counts?.meus_unread, 'com mensagens não lidas'],
+    ...(isMgr ? [['outros', 'Outros', counts?.outros_unread, 'com mensagens não lidas'] as [Box, string, number | undefined, string]] : []),
+  ];
 
   return (
     <div className={`inbox ${openId ? 'has-open' : ''}`}>
@@ -116,16 +154,38 @@ function WhatsAppInbox() {
             ? <span className="badge active" title={st.webhookReady ? 'Recebendo mensagens' : 'O servidor ainda não está recebendo mensagens'}>{st.webhookReady ? 'Conectado' : 'Conectado · sem recebimento'}</span>
             : <span className="badge">Não conectado</span>)}
         </div>
+        <div className="wa-boxes">
+          <div className="wa-tabs" role="tablist" aria-label="Caixas do atendimento">
+            {tabs.map(([k, label, n, hint]) => (
+              <button key={k} type="button" role="tab" aria-selected={box === k} className={box === k ? 'on' : ''} onClick={() => setBox(k)}>
+                {label}{!!n && <span className="wa-count" aria-label={`${n} ${hint}`}>{n > 999 ? '999+' : n}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="row nowrap" style={{ gap: '.25rem' }}>
+            <button type="button" className={`icon-btn ${box === 'concluidos' ? 'on' : ''}`} aria-pressed={box === 'concluidos'}
+              title="Concluídos" aria-label="Atendimentos concluídos" onClick={() => setBox(box === 'concluidos' ? 'meus' : 'concluidos')}>🗄</button>
+            <div className="wa-menu">
+              <button type="button" className="icon-btn" aria-haspopup="menu" aria-expanded={menu} title="Opções" aria-label="Opções" onClick={() => setMenu(!menu)}>⋮</button>
+              {menu && (
+                <div role="menu" className="wa-menu-list" onKeyDown={(e) => e.key === 'Escape' && setMenu(false)}>
+                  <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); newRef.current?.focus(); }}>＋ Novo atendimento</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+        {box === 'concluidos' && <p className="muted wa-box-note">Atendimentos concluídos{isMgr ? ' de todos os vendedores' : ''}. Se o cliente escrever de novo, a conversa volta a ficar aberta.</p>}
         <input type="search" placeholder="Buscar nome ou telefone" aria-label="Buscar conversa" value={q} onChange={(e) => setQ(e.target.value)} />
         <div className="row between wrap" style={{ gap: '.4rem' }}>
           <div className="seg inbox-filters" role="group" aria-label="Filtro">
-            {([['mine', 'Minhas'], ['unread', `Não lidas${unread ? ` (${unread})` : ''}`], ['all', 'Todas']] as const).map(([k, l]) => (
-              <button key={k} type="button" className={filter === k ? 'on' : ''} aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>
-            ))}
+            <button type="button" className={!onlyUnread ? 'on' : ''} aria-pressed={!onlyUnread} onClick={() => setOnlyUnread(false)}>Todas</button>
+            <button type="button" className={onlyUnread ? 'on' : ''} aria-pressed={onlyUnread} onClick={() => setOnlyUnread(true)}>Apenas não lidas</button>
           </div>
-          <label className="wa-closed-toggle muted">
-            <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> Encerradas
-          </label>
+          <select className="wa-sort" aria-label="Ordenar" value={sort} onChange={(e) => setSort(e.target.value as 'recent' | 'oldest')}>
+            <option value="recent">Últimas interações primeiro</option>
+            <option value="oldest">Mais antigos primeiro</option>
+          </select>
         </div>
         {listErr && <p className="error">{listErr}</p>}
         <ul className="wa-convs" aria-label="Conversas">
@@ -139,21 +199,26 @@ function WhatsAppInbox() {
                     <span className="muted wa-preview">{c.last_message_preview ?? ''}</span>
                     {c.unread_count > 0 && <span className="wa-unread" aria-label={`${c.unread_count} não lidas`}>{c.unread_count}</span>}
                   </span>
-                  {isMgr && <small className="muted">{c.assigned_name ? `com ${c.assigned_name}` : 'sem responsável'}</small>}
+                  {(box === 'outros' || box === 'concluidos') && <span className="wa-owner">{c.assigned_name ?? 'Sem responsável'}</span>}
                 </span>
               </button>
             </li>
           ))}
         </ul>
         {list && !list.length && (
-          <p className="muted" style={{ fontSize: '.88rem' }}>
-            {q ? 'Nenhuma conversa encontrada.' : filter === 'mine' ? 'Nenhuma conversa com você agora.' : 'Nenhuma conversa ainda.'}
-          </p>
+          <p className="muted" style={{ fontSize: '.88rem' }}>{q || onlyUnread ? 'Nenhuma conversa encontrada.' : BOX_EMPTY[box]}</p>
         )}
+        <form className="wa-new" onSubmit={(e: FormEvent) => { e.preventDefault(); startNew.run(); }}>
+          <span className="wa-ddi" aria-hidden>+55</span>
+          <input ref={newRef} type="tel" inputMode="tel" placeholder="(00) 00000-0000" aria-label="Novo atendimento: DDD e número" value={newPhone}
+            onChange={(e) => setNewPhone(e.target.value)} maxLength={20} />
+          <button className="secondary sm" disabled={startNew.busy || newPhone.replace(/\D/g, '').length < 10}>{startNew.busy ? 'Abrindo…' : 'Conversar'}</button>
+          {startNew.error && <p className="error" role="alert">{startNew.error}</p>}
+        </form>
       </aside>
 
       {openId
-        ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList}
+        ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
     </div>
@@ -191,8 +256,8 @@ function timeline(conv: ConvDetail): TimelineItem[] {
   return items.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 }
 
-function Thread({ id, isMgr, onBack, onChanged, draft = null, draftUrl = null }: {
-  id: string; isMgr: boolean; onBack: () => void; onChanged: () => void; draft?: string | null; draftUrl?: string | null;
+function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUrl = null }: {
+  id: string; isMgr: boolean; onBack: () => void; onChanged: () => void; onClaimed: () => void; draft?: string | null; draftUrl?: string | null;
 }) {
   const { data: conv, error, reload } = useApi<ConvDetail>(`/whatsapp/conversations/${id}`);
   const users = useApi<{ id: string; name: string; status: string }[]>(isMgr ? '/users' : null);
@@ -265,15 +330,24 @@ function Thread({ id, isMgr, onBack, onChanged, draft = null, draftUrl = null }:
   };
   const askPerm = useSubmit(() => sendCall('call-permission-request', 'Pedido enviado. Quando o cliente autorizar, o botão Ligar aparece aqui.'));
   const sendCallBtn = useSubmit(() => sendCall('call-button', 'Botão enviado. Quando o cliente tocar nele, a ligação toca aqui no sistema.'));
-  const patch = useSubmit(async (body: Record<string, string>) => {
+  const patch = useSubmit(async (body: Record<string, unknown>) => {
     await api(`/whatsapp/conversations/${id}`, { method: 'PATCH', body });
+    setTransfer(null);
     reload();
     onChanged();
   });
+  const claim = useSubmit(async () => {
+    await api(`/whatsapp/conversations/${id}/claim`, { method: 'POST' });
+    onClaimed();
+    reload();
+    onChanged();
+  });
+  const [transfer, setTransfer] = useState<{ to: string; moveLead: boolean } | null>(null);
 
   if (error) return <section className="inbox-thread"><p className="error">{error.message}</p></section>;
   if (!conv) return <section className="inbox-thread"><p className="muted">Carregando…</p></section>;
   const name = convName(conv);
+  const waiting = conv.status === 'open' && !conv.assigned_to;
 
   return (
     <>
@@ -286,25 +360,50 @@ function Thread({ id, isMgr, onBack, onChanged, draft = null, draftUrl = null }:
             <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}</small>
           </div>
           <div className="row nowrap" style={{ gap: '.4rem' }}>
-            {perm?.canCall && (
+            {perm?.canCall && !(waiting && !isMgr) && (
               <button type="button" className="sm call-accept" title="Ligar pelo WhatsApp"
                 onClick={() => startWhatsAppCall({ conversationId: conv.id, phone: conv.phone, name })}>📞 Ligar</button>
             )}
-            {isMgr && users.data && (
-              <select aria-label="Transferir conversa" value={conv.assigned_to ?? ''} disabled={patch.busy}
-                onChange={(e) => e.target.value && patch.run({ assignedTo: e.target.value })}>
-                {!conv.assigned_to && <option value="">Sem responsável</option>}
-                {users.data.filter((u) => u.status !== 'inactive').map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
+            {isMgr && (
+              <button type="button" className="secondary sm" aria-expanded={!!transfer}
+                onClick={() => setTransfer(transfer ? null : { to: conv.assigned_to ?? '', moveLead: true })}>⇄ Transferir</button>
             )}
-            <button type="button" className="secondary sm" disabled={patch.busy}
-              onClick={() => patch.run({ status: conv.status === 'open' ? 'closed' : 'open' })}>
-              {conv.status === 'open' ? 'Encerrar' : 'Reabrir'}
-            </button>
+            {!waiting && (
+              <button type="button" className="secondary sm" disabled={patch.busy}
+                onClick={() => patch.run({ status: conv.status === 'open' ? 'closed' : 'open' })}>
+                {conv.status === 'open' ? 'Concluir' : 'Reabrir'}
+              </button>
+            )}
+            {waiting && <button type="button" className="sm" disabled={claim.busy} onClick={() => claim.run()}>{claim.busy ? 'Iniciando…' : 'Iniciar atendimento'}</button>}
           </div>
         </header>
-        {patch.error && <p className="error" style={{ margin: '.5rem 1rem' }}>{patch.error}</p>}
-        {perm && <CallBar perm={perm} windowOpen={conv.window_open} busy={askPerm.busy || sendCallBtn.busy}
+        {transfer && users.data && (
+          <form className="wa-transfer" onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            patch.run(transfer.to ? { assignedTo: transfer.to, moveLead: transfer.moveLead && !!conv.lead_id } : { assignedTo: null });
+          }}>
+            <label>Transferir para
+              <select value={transfer.to} onChange={(e) => setTransfer({ ...transfer, to: e.target.value })}>
+                <option value="">Ninguém (devolver para Novos)</option>
+                {users.data.filter((u) => u.status !== 'inactive').map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </label>
+            {conv.lead_id && transfer.to && (
+              <label className="wa-closed-toggle"><input type="checkbox" checked={transfer.moveLead} onChange={(e) => setTransfer({ ...transfer, moveLead: e.target.checked })} /> Passar também o lead para a carteira dessa pessoa</label>
+            )}
+            <div className="row" style={{ gap: '.4rem' }}>
+              <button className="sm" disabled={patch.busy || (transfer.to || null) === conv.assigned_to}>{patch.busy ? 'Transferindo…' : 'Transferir'}</button>
+              <button type="button" className="secondary sm" onClick={() => setTransfer(null)}>Cancelar</button>
+            </div>
+          </form>
+        )}
+        {waiting && (
+          <div className="wa-waiting" role="status">
+            <strong>Contato novo, ainda sem vendedor.</strong> {isMgr ? 'Inicie você ou transfira para um vendedor.' : 'Clique em Iniciar atendimento para assumir: a conversa e o lead passam para a sua carteira.'}
+          </div>
+        )}
+        {(patch.error || claim.error) && <p className="error" style={{ margin: '.5rem 1rem' }}>{patch.error || claim.error}</p>}
+        {perm && !(waiting && !isMgr) && <CallBar perm={perm} windowOpen={conv.window_open} busy={askPerm.busy || sendCallBtn.busy}
           onAsk={() => askPerm.run()} onButton={() => sendCallBtn.run()}
           note={askPerm.error || sendCallBtn.error || callMsg} isError={!!(askPerm.error || sendCallBtn.error)} />}
 
@@ -346,7 +445,7 @@ function Thread({ id, isMgr, onBack, onChanged, draft = null, draftUrl = null }:
         </div>
 
         {sendErr && <p className="error" style={{ margin: '0 1rem' }}>{sendErr}</p>}
-        {conv.window_open ? (
+        {waiting && !isMgr ? null : conv.window_open ? (
           <form className="wa-compose" onSubmit={(e: FormEvent) => { e.preventDefault(); sendText.run(); }}>
             <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Escreva uma mensagem" rows={2} maxLength={4096} aria-label="Mensagem"
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText.run(); } }} />

@@ -8,6 +8,7 @@ import { AppError, conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { featureGuard, idParam, params } from './common.js';
 import { loadVisibleLead, moveLead, updateLead } from './leads.js';
+import { takeIfUnassigned } from './whatsapp.js';
 import { completeActivity, createActivity } from './activities.js';
 import type { AiTool } from '../ai/model.js';
 import { enqueue } from '../jobs/queue.js';
@@ -490,8 +491,9 @@ async function queueWhatsApp(c: Client, a: TenantAuth, p: any): Promise<ExecResu
     await c.query(
       `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, phone) DO NOTHING`,
       [a.tenantId, phone, String(lead.name).slice(0, 120), lead.id, assignee]);
-    const conv = (await c.query(`SELECT id, last_inbound_at FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`, [a.tenantId, phone])).rows[0];
+    const conv = (await c.query(`SELECT id, assigned_to, last_inbound_at FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`, [a.tenantId, phone])).rows[0];
     if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor');
+    await takeIfUnassigned(c, a, conv);
     if (p.text && !(conv.last_inbound_at && Date.now() - new Date(conv.last_inbound_at).getTime() < 24 * 3600 * 1000)) {
       throw unprocessable('Fora da janela de 24 h: só dá para enviar um modelo aprovado');
     }

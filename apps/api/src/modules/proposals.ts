@@ -18,6 +18,7 @@ import { formatCnpj } from '../lib/cnpj.js';
 import { guard, idParam, optionalText, params } from './common.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadVisibleLead } from './leads.js';
+import { takeIfUnassigned } from './whatsapp.js';
 
 const proposalBody = z.object({
   leadId: z.string().uuid(),
@@ -369,10 +370,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
         [a.tenantId, phone, String(lead.name).slice(0, 120), lead.id, assignee],
       );
       const conv = (await c.query(
-        `SELECT id, (last_inbound_at > now() - interval '24 hours') AS window_open FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`,
+        `SELECT id, assigned_to, (last_inbound_at > now() - interval '24 hours') AS window_open FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`,
         [a.tenantId, phone],
       )).rows[0];
       if (!conv) throw conflict('A conversa de WhatsApp deste cliente está com outro vendedor', 'conversation_taken');
+      await takeIfUnassigned(c, a, conv);
       return { status: p.status, url: p.url, conversationId: conv.id, windowOpen: !!conv.window_open, text: messageFor(p, lead, a.tenantName, p.url) };
     });
   });

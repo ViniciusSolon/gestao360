@@ -20,6 +20,7 @@ import { settingsRoutes } from './modules/settings.js';
 import { goalRoutes } from './modules/goals.js';
 import { whatsappRoutes } from './modules/whatsapp.js';
 import { tagRoutes } from './modules/tags.js';
+import { waLibraryRoutes } from './modules/wa-library.js';
 import { carteiraRoutes } from './modules/carteira.js';
 import { emailRoutes } from './modules/email.js';
 import { mailboxRoutes } from './modules/mailboxes.js';
@@ -102,6 +103,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await goalRoutes(api, deps);
         await whatsappRoutes(api, deps);
         await tagRoutes(api, deps);
+        await waLibraryRoutes(api, deps);
         await emailRoutes(api, deps);
         await mailboxRoutes(api, deps);
         await accessRoutes(api, deps);

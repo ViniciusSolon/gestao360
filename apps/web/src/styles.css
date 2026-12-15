@@ -980,8 +980,20 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .wa-letter { font-size: .75rem; color: var(--muted, #667); margin: .5rem 0 .15rem; letter-spacing: .05em; }
 .wa-contact-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .15rem; }
 .wa-contact { display: flex; align-items: center; gap: .5rem; padding: .35rem .25rem; border-radius: 8px; }
-.wa-contact:hover { background: var(--hover, rgb(0 0 0 / .04)); }
+.wa-contact:hover { background: var(--surface-2); }
 .wa-contact .wa-conv-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wa-contact .wa-conv-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wa-contact a.icon-btn { text-decoration: none; }
 .lead-notes { white-space: pre-wrap; margin: 0; }
+
+/* Respostas rápidas e modelos */
+.wa-compose { position: relative; }
+.wa-quick { position: absolute; left: .5rem; right: .5rem; bottom: calc(100% + .25rem); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .25); max-height: 260px; overflow: auto; z-index: 5; padding: .25rem; }
+.wa-quick button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: .45rem .55rem; border-radius: 7px; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+.wa-quick button.on, .wa-quick button:hover { background: var(--surface-2); }
+.wa-quick p { margin: .4rem .55rem; font-size: .85rem; }
+.wa-tpl-pick { display: flex; flex-direction: column; gap: .4rem; }
+.wa-tpl-preview { white-space: pre-wrap; font-size: .88rem; padding: .5rem .65rem; border-radius: 8px; background: var(--surface-2); margin: 0; }
+.lib-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+.lib-list li { display: flex; justify-content: space-between; gap: .5rem; align-items: flex-start; padding: .45rem 0; border-top: 1px solid var(--border); }
+.lib-list p { margin: .15rem 0 0; font-size: .85rem; white-space: pre-wrap; word-break: break-word; }

@@ -5,6 +5,7 @@ import { useSession } from '../lib/session';
 import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 import { initials, usePoll, when } from '../lib/inbox';
 import { EmailInbox } from './EmailInbox';
+import { LibraryManager, QuickPicker, fillQuick, filterQuick, previewTemplate, type QuickReply, type WaTemplate } from '../lib/waLibrary';
 import { LeadTagsEditor, StageChip, TagChip, TagFilter, TagManager, type StageLite, type Tag } from '../lib/tags';
 
 /**
@@ -105,6 +106,8 @@ function WhatsAppInbox() {
   const [managing, setManaging] = useState(false);
   const [contacts, setContacts] = useState(false);
   const [newContact, setNewContact] = useState(false);
+  const [library, setLibrary] = useState(false);
+  const [libVersion, setLibVersion] = useState(0);
   const stages = useApi<StageLite[]>('/stages');
   const allTags = useApi<Tag[]>('/tags');
   const [list, setList] = useState<ConvRow[] | null>(null);
@@ -184,6 +187,7 @@ function WhatsAppInbox() {
                   <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(false); setContacts(false); setTimeout(() => newRef.current?.focus()); }}>＋ Novo atendimento</button>
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setNewContact(true); }}>＋ Novo contato</button>
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
+                  {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLibrary(true); }}>⚡ Respostas e modelos</button>}
                 </div>
               )}
             </div>
@@ -243,9 +247,10 @@ function WhatsAppInbox() {
       </aside>
 
       {openId
-        ? <Thread key={openId} id={openId} isMgr={isMgr} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
+        ? <Thread key={openId} id={openId} isMgr={isMgr} libVersion={libVersion} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
+      {library && <LibraryManager onClose={() => setLibrary(false)} onChanged={() => setLibVersion((v) => v + 1)} />}
       {managing && <TagManager onClose={() => setManaging(false)} onChanged={() => { allTags.reload(); loadList(); }} />}
       {newContact && <NewContact onClose={() => setNewContact(false)} onCreated={() => { setNewContact(false); setContacts(true); }}
         onOpen={(convId) => { setNewContact(false); setContacts(false); setBox('meus'); setOpenId(convId); }} />}
@@ -416,14 +421,31 @@ function timeline(conv: ConvDetail): TimelineItem[] {
   return items.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 }
 
-function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUrl = null }: {
-  id: string; isMgr: boolean; onBack: () => void; onChanged: () => void; onClaimed: () => void; draft?: string | null; draftUrl?: string | null;
+function Thread({ id, isMgr, libVersion = 0, onBack, onChanged, onClaimed, draft = null, draftUrl = null }: {
+  id: string; isMgr: boolean; libVersion?: number; onBack: () => void; onChanged: () => void; onClaimed: () => void; draft?: string | null; draftUrl?: string | null;
 }) {
   const { data: conv, error, reload } = useApi<ConvDetail>(`/whatsapp/conversations/${id}`);
   const users = useApi<{ id: string; name: string; status: string }[]>(isMgr ? '/users' : null);
   const [text, setText] = useState(draft ?? '');
   const [linkCopied, setLinkCopied] = useState(false);
   const [tpl, setTpl] = useState({ template: '', params: '' });
+  const { me } = useSession();
+  const quick = useApi<QuickReply[]>(`/whatsapp/quick-replies?v=${libVersion}`);
+  const catalog = useApi<WaTemplate[]>(`/whatsapp/templates?v=${libVersion}`);
+  const [quickIdx, setQuickIdx] = useState(0);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const quickQuery = /^\/([^\s]*)$/.exec(text)?.[1] ?? null;
+  const showQuick = (quickQuery !== null || quickOpen) && !!quick.data;
+  const quickList = showQuick ? filterQuick(quick.data ?? [], quickQuery ?? '') : [];
+  const pickQuick = (q: QuickReply) => {
+    const filled = fillQuick(q.body, { contact: conv?.lead?.name ?? conv?.contact_name ?? null, me: me.user.name });
+    setText((t) => (quickQuery !== null ? filled : t ? `${t} ${filled}` : filled));
+    setQuickOpen(false);
+    setQuickIdx(0);
+  };
+  const [tplId, setTplId] = useState('');
+  const [tplVals, setTplVals] = useState<string[]>([]);
+  const chosen = catalog.data?.find((t) => t.id === tplId) ?? null;
   const [sendErr, setSendErr] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const lastCount = useRef(0);
@@ -456,10 +478,13 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
     }
   });
   const sendTpl = useSubmit(async () => {
-    const params = tpl.params.split('|').map((s) => s.trim()).filter(Boolean);
+    const params = chosen ? tplVals.slice(0, chosen.params).map((s) => (s ?? '').trim()) : tpl.params.split('|').map((s) => s.trim()).filter(Boolean);
+    if (chosen && params.some((p) => !p)) throw new Error('Preencha todas as variáveis do modelo.');
+    const body = chosen ? { template: chosen.name, language: chosen.language, params } : { template: tpl.template.trim(), params };
     try {
-      const r = await api(`/whatsapp/conversations/${id}/template`, { method: 'POST', body: { template: tpl.template.trim(), params } });
+      const r = await api(`/whatsapp/conversations/${id}/template`, { method: 'POST', body });
       setTpl({ template: '', params: '' });
+      setTplVals([]);
       after(r);
     } catch (e: any) {
       if (e?.status === 502) { after({ status: 'failed', error: null }); return; }
@@ -609,8 +634,20 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
         {sendErr && <p className="error" style={{ margin: '0 1rem' }}>{sendErr}</p>}
         {waiting && !isMgr ? null : conv.window_open ? (
           <form className="wa-compose" onSubmit={(e: FormEvent) => { e.preventDefault(); sendText.run(); }}>
-            <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Escreva uma mensagem" rows={2} maxLength={4096} aria-label="Mensagem"
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText.run(); } }} />
+            {showQuick && <QuickPicker items={quick.data ?? []} query={quickQuery ?? ''} active={quickIdx} onPick={pickQuick} />}
+            <button type="button" className="icon-btn" title="Respostas rápidas (ou digite /)" aria-label="Respostas rápidas" aria-expanded={showQuick}
+              onClick={() => setQuickOpen(!quickOpen)}>⚡</button>
+            <textarea value={text} onChange={(e) => { setText(e.target.value); setQuickIdx(0); }} placeholder="Escreva uma mensagem ou / para respostas rápidas" rows={2} maxLength={4096} aria-label="Mensagem"
+              onBlur={() => setQuickOpen(false)}
+              onKeyDown={(e) => {
+                if (showQuick && quickList.length) {
+                  if (e.key === 'ArrowDown') { e.preventDefault(); setQuickIdx((i) => (i + 1) % quickList.length); return; }
+                  if (e.key === 'ArrowUp') { e.preventDefault(); setQuickIdx((i) => (i - 1 + quickList.length) % quickList.length); return; }
+                  if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickQuick(quickList[Math.min(quickIdx, quickList.length - 1)]); return; }
+                }
+                if (e.key === 'Escape' && showQuick) { setQuickOpen(false); if (quickQuery !== null) setText(''); return; }
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText.run(); }
+              }} />
             <button disabled={sendText.busy || !text.trim()}>{sendText.busy ? 'Enviando…' : 'Enviar'}</button>
             {sendText.error && <p className="error">{sendText.error}</p>}
           </form>
@@ -626,11 +663,28 @@ function Thread({ id, isMgr, onBack, onChanged, onClaimed, draft = null, draftUr
             <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>
               Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um <strong>modelo aprovado</strong> pela Meta. Quando o cliente responder, a conversa livre volta.
             </p>
-            <div className="row wrap" style={{ gap: '.5rem' }}>
+            {!!catalog.data?.length && (
+              <div className="wa-tpl-pick">
+                <select aria-label="Modelo" value={tplId} onChange={(e) => { setTplId(e.target.value); setTplVals([]); }}>
+                  <option value="">Escolha um modelo…</option>
+                  {catalog.data.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                  <option value="__manual">Outro (digitar o nome)</option>
+                </select>
+                {chosen && <>
+                  {Array.from({ length: chosen.params }, (_, i) => (
+                    <input key={i} required maxLength={1024} aria-label={`Variável ${i + 1}`} placeholder={`{{${i + 1}}}${i === 0 && (conv.lead?.name ?? conv.contact_name) ? ` (ex.: ${(conv.lead?.name ?? conv.contact_name ?? '').split(' ')[0]})` : ''}`}
+                      value={tplVals[i] ?? ''} onChange={(e) => setTplVals((v) => { const n = [...v]; n[i] = e.target.value; return n; })} />
+                  ))}
+                  <p className="wa-tpl-preview" aria-label="Prévia do modelo">{previewTemplate(chosen.body, tplVals)}</p>
+                  <div className="row end"><button disabled={sendTpl.busy}>{sendTpl.busy ? 'Enviando…' : 'Enviar modelo'}</button></div>
+                </>}
+              </div>
+            )}
+            {(!catalog.data?.length || tplId === '__manual') && <div className="row wrap" style={{ gap: '.5rem' }}>
               <input value={tpl.template} onChange={(e) => setTpl({ ...tpl, template: e.target.value })} placeholder="Nome do modelo (ex.: retomar_contato)" aria-label="Nome do modelo" required pattern="[a-z0-9_]+" />
               <input value={tpl.params} onChange={(e) => setTpl({ ...tpl, params: e.target.value })} placeholder="Variáveis separadas por | (opcional)" aria-label="Variáveis do modelo" />
               <button disabled={sendTpl.busy}>{sendTpl.busy ? 'Enviando…' : 'Enviar modelo'}</button>
-            </div>
+            </div>}
             {sendTpl.error && <p className="error">{sendTpl.error}</p>}
           </form>
         )}

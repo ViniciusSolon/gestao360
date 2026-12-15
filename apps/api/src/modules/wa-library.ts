@@ -49,8 +49,68 @@ const DEFAULT_AWAY = 'Olá! Recebemos sua mensagem fora do nosso horário de ate
 const MONTH_START = `(($1::date)::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
 const MONTH_END = `((($1::date + interval '1 month'))::timestamp AT TIME ZONE 'America/Sao_Paulo')`;
 
+const menuOption = z.object({
+  label: z.string().trim().min(1).max(60),
+  target: z.enum(['novos', 'rotation', 'user']),
+  userId: z.string().uuid().nullable().optional(),
+  tagId: z.string().uuid().nullable().optional(),
+  reply: z.string().trim().max(1000).nullable().optional().transform((v) => v || null),
+}).refine((o) => o.target !== 'user' || !!o.userId, { message: 'Escolha o vendedor da opção', path: ['userId'] });
+const menuBody = z.object({
+  enabled: z.boolean(),
+  greeting: z.string().trim().min(1).max(600),
+  options: z.array(menuOption).max(9),
+}).refine((b) => !b.enabled || b.options.length > 0, { message: 'Cadastre ao menos uma opção para ligar o menu', path: ['options'] });
+const DEFAULT_GREETING = 'Olá! Obrigado pelo contato. Responda com o número da opção:';
+
 export async function waLibraryRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
+
+  // ---------- Menu automático ----------
+  app.get('/whatsapp/menu', { preHandler: guard(deps, 'manager') }, async (req) =>
+    db.withAuth(authOf(req), async (c) => {
+      const st = (await c.query('SELECT menu_enabled, menu_greeting FROM wa_inbox_settings')).rows[0];
+      const options = (await c.query('SELECT position, label, target, user_id, tag_id, reply FROM wa_menu_options ORDER BY position')).rows;
+      return {
+        enabled: st?.menu_enabled ?? false,
+        greeting: st?.menu_greeting ?? DEFAULT_GREETING,
+        options: options.map((o) => ({ position: o.position, label: o.label, target: o.target, userId: o.user_id, tagId: o.tag_id, reply: o.reply })),
+      };
+    }),
+  );
+
+  /** Salva o menu inteiro (as opções são numeradas na ordem enviada). */
+  app.put('/whatsapp/menu', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    const b = menuBody.parse(req.body);
+    return db.withAuth(a, async (c) => {
+      const userIds = [...new Set(b.options.filter((o) => o.target === 'user').map((o) => o.userId!))];
+      if (userIds.length) {
+        const n = (await c.query('SELECT count(*)::int AS n FROM users WHERE id = ANY($1) AND active', [userIds])).rows[0].n;
+        if (n !== userIds.length) throw unprocessable('Vendedor inválido ou inativo numa das opções', 'invalid_user');
+      }
+      const tagIds = [...new Set(b.options.map((o) => o.tagId).filter(Boolean) as string[])];
+      if (tagIds.length) {
+        const n = (await c.query('SELECT count(*)::int AS n FROM tags WHERE id = ANY($1)', [tagIds])).rows[0].n;
+        if (n !== tagIds.length) throw unprocessable('Etiqueta inválida numa das opções', 'invalid_tag');
+      }
+      await c.query(
+        `INSERT INTO wa_inbox_settings (tenant_id, menu_enabled, menu_greeting, updated_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tenant_id) DO UPDATE SET menu_enabled = EXCLUDED.menu_enabled, menu_greeting = EXCLUDED.menu_greeting,
+                updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [a.tenantId, b.enabled, b.greeting, a.userId],
+      );
+      await c.query('DELETE FROM wa_menu_options');
+      for (const [i, o] of b.options.entries()) {
+        await c.query(
+          'INSERT INTO wa_menu_options (tenant_id, position, label, target, user_id, tag_id, reply) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+          [a.tenantId, i + 1, o.label, o.target, o.target === 'user' ? o.userId : null, o.tagId ?? null, o.reply],
+        );
+      }
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.menu', metadata: { enabled: b.enabled, options: b.options.length } });
+      return { ok: true };
+    });
+  });
 
   // ---------- Configuração do atendimento (fora do horário) ----------
   app.get('/whatsapp/settings', { preHandler: guard(deps) }, async (req) =>

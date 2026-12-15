@@ -67,6 +67,11 @@ async function findLead(c: Client, tenantId: string, phone: string) {
  */
 async function nextAssignee(c: Client, tenantId: string): Promise<string | null> {
   if (!(await loadAttendanceSettings(c, tenantId)).autoAssign) return null;
+  return rotationPick(c, tenantId);
+}
+
+/** Rodízio: vendedor ativo com menos conversas abertas; sem vendedores, o proprietário. */
+async function rotationPick(c: Client, tenantId: string): Promise<string | null> {
   const r = await c.query(
     `SELECT u.id FROM users u
        LEFT JOIN wa_conversations w ON w.assigned_to = u.id AND w.status = 'open'
@@ -116,19 +121,21 @@ async function createLeadFromWhatsApp(c: Client, tenantId: string, phone: string
  * simultâneos; se não existir, liga ao lead pelo telefone (ou cria o lead) e escolhe o
  * responsável.
  */
-async function ensureConversation(c: Client, tenantId: string, phone: string, name: string | null) {
+async function ensureConversation(c: Client, tenantId: string, phone: string, name: string | null, menuOn: boolean) {
   const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND phone = $2 FOR UPDATE', [tenantId, phone])).rows[0];
   if (found) return found;
   const lead = await findLead(c, tenantId, phone);
-  const assignee = lead?.owner_id ?? (await nextAssignee(c, tenantId));
+  // Com o menu automático ligado, o contato novo escolhe a opção antes de ir para alguém
+  const menu = menuOn && !lead?.owner_id;
+  const assignee = lead?.owner_id ?? (menu ? null : await nextAssignee(c, tenantId));
   const leadId = lead?.id ?? (await createLeadFromWhatsApp(c, tenantId, phone, name, assignee));
   return (
     await c.query(
-      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to, menu_state)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (tenant_id, phone) DO UPDATE SET contact_name = coalesce(EXCLUDED.contact_name, wa_conversations.contact_name)
-       RETURNING *`,
-      [tenantId, phone, name, leadId, assignee],
+       RETURNING *, (xmax = 0) AS just_created`,
+      [tenantId, phone, name, leadId, assignee, menu ? 'pending' : null],
     )
   ).rows[0];
 }
@@ -164,7 +171,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
       );
       if (upd.rowCount) continue;
       // O aviso chegou antes de a API gravar a ligação: grava já com a resposta; a API completa quem ligou
-      const conv = await ensureConversation(c, tenantId, phone, name);
+      const conv = await ensureConversation(c, tenantId, phone, name, false);
       await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_answer, created_at)
          VALUES ($1, $2, $3, 'out', 'calling', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
@@ -173,7 +180,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
     } else if (call.event === 'connect') {
       const sdp = call.session?.sdp_type === 'offer' && typeof call.session.sdp === 'string' ? call.session.sdp : null;
       if (!sdp || sdp.length > 20000) continue;
-      const conv = await ensureConversation(c, tenantId, phone, name);
+      const conv = await ensureConversation(c, tenantId, phone, name, false);
       const ins = await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_offer, created_at)
          VALUES ($1, $2, $3, 'in', 'ringing', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING RETURNING id`,
@@ -214,7 +221,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
       // Fim chegou antes do início (ou ligação desconhecida): registra já encerrada
       const exists = (await c.query('SELECT 1 FROM wa_calls WHERE tenant_id = $1 AND wa_call_id = $2', [tenantId, call.id])).rowCount;
       if (exists) continue;
-      const conv = await ensureConversation(c, tenantId, phone, name);
+      const conv = await ensureConversation(c, tenantId, phone, name, false);
       await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, started_at, ended_at, duration_seconds, error, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
@@ -252,6 +259,98 @@ export const AWAY_COOLDOWN_HOURS = 12;
  * aviso atrasado da Meta não dispara resposta), uma vez a cada 12 h por conversa. A conversa
  * está travada (ensureConversation), então dois avisos simultâneos não mandam duas vezes.
  */
+/** Grava a mensagem automática como "enviando" e enfileira o envio (fora desta transação). */
+async function queueAuto(c: Client, tenantId: string, conversationId: string, body: string, auto: 'away' | 'menu') {
+  const msg = (await c.query(
+    `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, status, auto)
+     VALUES ($1, $2, 'out', 'text', $3, 'sending', $4) RETURNING id`,
+    [tenantId, conversationId, body, auto],
+  )).rows[0];
+  await enqueue(c, { type: 'whatsapp.auto_reply', tenantId, payload: { messageId: String(msg.id) }, dedupeKey: `wa-auto:${msg.id}` });
+}
+
+/** Texto do menu: saudação + "1 - Vendas" por linha. */
+export function menuText(greeting: string, options: { position: number; label: string }[]) {
+  return `${greeting}\n\n${options.map((o) => `${o.position} - ${o.label}`).join('\n')}`;
+}
+/** Número da opção na resposta: "2", "2.", "2)", "opção 2" ou "2 - suporte". */
+export function menuChoice(body: string | null): number | null {
+  const m = /^\s*(?:op[cç][aã]o\s*)?([1-9])(?:\s*[.)\-–:]\s*.{0,60}|\s+.{0,60})?$/i.exec(body ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+const MENU_RETRY = 'Não entendi. Responda só com o número de uma das opções:';
+const MENU_TTL_HOURS = 24;
+
+/**
+ * Menu automático. Devolve true quando cuidou da mensagem (enviou o menu, o lembrete ou a
+ * confirmação), para não mandar também o aviso de fora do horário.
+ *  - Conversa recém-criada com menu: manda a saudação com as opções.
+ *  - Esperando o número: aplica a opção (encaminha, etiqueta, confirma); senão lembra uma
+ *    vez e depois desiste (a conversa fica em "Novos" para a equipe).
+ * A conversa está travada (ensureConversation): duas mensagens juntas não disparam duas vezes.
+ */
+async function handleMenu(c: Client, tenantId: string, conv: any, settings: any, text: string | null, at: Date): Promise<boolean> {
+  if (!conv.menu_state || conv.menu_state === 'done') return false;
+  const options = (await c.query('SELECT * FROM wa_menu_options WHERE tenant_id = $1 ORDER BY position', [tenantId])).rows;
+  const close = () => c.query(`UPDATE wa_conversations SET menu_state = 'done' WHERE id = $1`, [conv.id]);
+  // Menu desligado no meio do caminho, sem opções, ou esperando há mais de 24 h: fica em "Novos"
+  // Alguém da equipe já assumiu a conversa: o menu sai de cena
+  if (!conv.just_created && conv.assigned_to) {
+    await close();
+    return false;
+  }
+  if (!settings?.menu_enabled || !options.length || (conv.menu_at && Date.now() - new Date(conv.menu_at).getTime() > MENU_TTL_HOURS * 3600000)) {
+    await close();
+    return false;
+  }
+  if (Date.now() - at.getTime() > 10 * 60 * 1000) return true; // aviso atrasado: não responde, mas não manda outro automático
+  if (conv.just_created || !conv.menu_at) {
+    await queueAuto(c, tenantId, conv.id, menuText(settings.menu_greeting, options), 'menu');
+    await c.query(`UPDATE wa_conversations SET menu_at = now() WHERE id = $1`, [conv.id]);
+    return true;
+  }
+  const n = menuChoice(text);
+  const opt = options.find((o) => o.position === n);
+  if (!opt) {
+    if (conv.menu_state === 'pending') {
+      await queueAuto(c, tenantId, conv.id, menuText(MENU_RETRY, options), 'menu');
+      await c.query(`UPDATE wa_conversations SET menu_state = 'retry' WHERE id = $1`, [conv.id]);
+      return true;
+    }
+    await close();
+    return false;
+  }
+  await close();
+  // Encaminha: vendedor escolhido (se ainda ativo), rodízio, ou "Novos"
+  let to: string | null = null;
+  if (opt.target === 'user' && opt.user_id) {
+    to = (await c.query('SELECT id FROM users WHERE tenant_id = $1 AND id = $2 AND active', [tenantId, opt.user_id])).rows[0]?.id ?? null;
+  } else if (opt.target === 'rotation') {
+    to = await rotationPick(c, tenantId);
+  }
+  if (to) {
+    await c.query('UPDATE wa_conversations SET assigned_to = $2 WHERE id = $1 AND assigned_to IS NULL', [conv.id, to]);
+    if (conv.lead_id) {
+      const upd = await c.query('UPDATE leads SET owner_id = $3, updated_at = now() WHERE tenant_id = $1 AND id = $2 AND owner_id IS NULL', [tenantId, conv.lead_id, to]);
+      if (upd.rowCount) {
+        await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, NULL, 'updated', '["ownerId","menu"]')`, [tenantId, conv.lead_id]);
+      }
+    }
+  }
+  if (opt.tag_id && conv.lead_id) {
+    const ins = await c.query(
+      'INSERT INTO lead_tags (tenant_id, lead_id, tag_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING tag_id', [tenantId, conv.lead_id, opt.tag_id]);
+    if (ins.rowCount) {
+      const tag = (await c.query('SELECT name FROM tags WHERE id = $1', [opt.tag_id])).rows[0];
+      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, NULL, 'tags_changed', $3)`,
+        [tenantId, conv.lead_id, JSON.stringify({ added: [tag?.name ?? ''], removed: [] })]);
+    }
+  }
+  if (opt.reply) await queueAuto(c, tenantId, conv.id, opt.reply, 'menu');
+  return true;
+}
+
 async function maybeAwayReply(c: Client, tenantId: string, conversationId: string, at: Date) {
   if (Date.now() - at.getTime() > 10 * 60 * 1000) return;
   const st = (await c.query('SELECT away_enabled, away_message FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0];
@@ -262,13 +361,8 @@ async function maybeAwayReply(c: Client, tenantId: string, conversationId: strin
     [conversationId, AWAY_COOLDOWN_HOURS],
   );
   if (recent.rowCount) return;
-  const msg = (await c.query(
-    `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, status, auto)
-     VALUES ($1, $2, 'out', 'text', $3, 'sending', 'away') RETURNING id`,
-    [tenantId, conversationId, st.away_message],
-  )).rows[0];
   // a conversa continua mostrando a mensagem do cliente (e segue sem resposta do vendedor)
-  await enqueue(c, { type: 'whatsapp.auto_reply', tenantId, payload: { messageId: String(msg.id) }, dedupeKey: `wa-auto:${msg.id}` });
+  await queueAuto(c, tenantId, conversationId, st.away_message, 'away');
 }
 
 /**
@@ -299,7 +393,8 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
           const at = m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date();
           const name = names.get(String(m.from)) || null;
 
-          const conv = await ensureConversation(c, tenantId, phone, name);
+          const settings = (await c.query('SELECT * FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0] ?? null;
+          const conv = await ensureConversation(c, tenantId, phone, name, !!settings?.menu_enabled);
           const ins = await c.query(
             `INSERT INTO wa_messages (tenant_id, conversation_id, direction, wa_message_id, type, body, status, created_at)
              VALUES ($1, $2, 'in', $3, $4, $5, 'received', $6) ON CONFLICT (tenant_id, wa_message_id) DO NOTHING RETURNING id`,
@@ -314,7 +409,8 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
               WHERE id = $1`,
             [conv.id, at, (body ?? PREVIEW[type]).slice(0, 200), name],
           );
-          await maybeAwayReply(c, tenantId, conv.id, at);
+          // Menu automático primeiro (o contato novo recebe as opções); senão, aviso de fora do horário
+          if (!(await handleMenu(c, tenantId, conv, settings, type === 'text' ? body : null, at))) await maybeAwayReply(c, tenantId, conv.id, at);
         }
 
         for (const st of Array.isArray(v.statuses) ? v.statuses : []) {

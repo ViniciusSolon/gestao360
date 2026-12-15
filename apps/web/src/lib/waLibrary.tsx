@@ -164,9 +164,9 @@ interface Usage {
 const WEEK = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 const thisMonth = () => new Date(Date.now() - 3 * 3600000).toISOString().slice(0, 7);
 
-/** Gerente: resposta fora do horário e consumo do WhatsApp no mês. */
+/** Gerente: fora do horário, menu automático e consumo do WhatsApp no mês. */
 export function InboxSettings({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<'away' | 'usage'>('away');
+  const [tab, setTab] = useState<'away' | 'menu' | 'usage'>('away');
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', k);
@@ -174,13 +174,14 @@ export function InboxSettings({ onClose }: { onClose: () => void }) {
   }, [onClose]);
   return (
     <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal card stack" role="dialog" aria-modal="true" aria-label="Horário e consumo">
-        <div className="row between"><h2 style={{ margin: 0 }}>Horário e consumo</h2><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
+      <div className="modal card stack" role="dialog" aria-modal="true" aria-label="Automação e consumo">
+        <div className="row between"><h2 style={{ margin: 0 }}>Automação e consumo</h2><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
         <div className="seg" role="tablist">
           <button type="button" role="tab" aria-selected={tab === 'away'} className={tab === 'away' ? 'on' : ''} onClick={() => setTab('away')}>Fora do horário</button>
+          <button type="button" role="tab" aria-selected={tab === 'menu'} className={tab === 'menu' ? 'on' : ''} onClick={() => setTab('menu')}>Menu automático</button>
           <button type="button" role="tab" aria-selected={tab === 'usage'} className={tab === 'usage' ? 'on' : ''} onClick={() => setTab('usage')}>Consumo</button>
         </div>
-        {tab === 'away' ? <AwaySettings /> : <UsageReport />}
+        {tab === 'away' ? <AwaySettings /> : tab === 'menu' ? <MenuSettings /> : <UsageReport />}
       </div>
     </div>
   );
@@ -258,5 +259,92 @@ function UsageReport() {
       )}
       <p className="muted" style={{ margin: 0, fontSize: '.8rem' }}>O valor cobrado aparece na fatura da Meta (Gerenciador do WhatsApp). Aqui é a contagem pelo Lever 360.</p>
     </div>
+  );
+}
+
+interface MenuOpt { label: string; target: 'novos' | 'rotation' | 'user'; userId: string | null; tagId: string | null; reply: string | null }
+interface MenuData { enabled: boolean; greeting: string; options: MenuOpt[] }
+
+/** Menu automático: saudação com opções numeradas para o contato novo escolher o destino. */
+function MenuSettings() {
+  const menu = useApi<MenuData>('/whatsapp/menu');
+  const users = useApi<{ id: string; name: string; role: string; status: string }[]>('/users');
+  const tags = useApi<{ id: string; name: string }[]>('/tags');
+  const [f, setF] = useState<MenuData | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { if (menu.data && !f) setF(menu.data); }, [menu.data, f]);
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api('/whatsapp/menu', { method: 'PUT', body: f });
+    setSaved(true);
+  });
+  if (!f) return <p className="muted">{menu.error?.message ?? 'Carregando…'}</p>;
+  const up = (patch: Partial<MenuData>) => { setF({ ...f, ...patch }); setSaved(false); };
+  const setOpt = (i: number, patch: Partial<MenuOpt>) => up({ options: f.options.map((o, j) => (j === i ? { ...o, ...patch } : o)) });
+  const move = (i: number, d: number) => { const o = [...f.options]; [o[i], o[i + d]] = [o[i + d], o[i]]; up({ options: o }); };
+  const active = (users.data ?? []).filter((u) => u.status === 'active');
+  const preview = `${f.greeting}\n\n${f.options.map((o, i) => `${i + 1} - ${o.label || '…'}`).join('\n')}`;
+  return (
+    <form className="stack" onSubmit={save.run}>
+      <label className="row nowrap" style={{ gap: '.5rem' }}>
+        <input type="checkbox" checked={f.enabled} onChange={(e) => up({ enabled: e.target.checked })} />
+        Mandar o menu para contatos novos
+      </label>
+      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>
+        Vale para quem escreve pela primeira vez (ou cujo lead ainda não tem vendedor). O cliente responde com o número e a conversa vai para o destino da opção. Se responder outra coisa, o menu é lembrado uma vez; depois a conversa fica em Novos.
+      </p>
+      <label>Saudação<textarea rows={2} maxLength={600} required value={f.greeting} onChange={(e) => up({ greeting: e.target.value })} /></label>
+      <ol className="menu-opts">
+        {f.options.map((o, i) => (
+          <li key={i} className="menu-opt">
+            <div className="row between nowrap">
+              <strong>Opção {i + 1}</strong>
+              <span className="row nowrap" style={{ gap: '.2rem' }}>
+                <button type="button" className="icon-btn" aria-label={`Subir opção ${i + 1}`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                <button type="button" className="icon-btn" aria-label={`Descer opção ${i + 1}`} disabled={i === f.options.length - 1} onClick={() => move(i, 1)}>↓</button>
+                <button type="button" className="icon-btn" aria-label={`Remover opção ${i + 1}`} onClick={() => up({ options: f.options.filter((_, j) => j !== i) })}>🗑</button>
+              </span>
+            </div>
+            <label>Texto da opção<input required maxLength={60} value={o.label} onChange={(e) => setOpt(i, { label: e.target.value })} placeholder="Vendas" /></label>
+            <div className="form-grid">
+              <label>Enviar para
+                <select value={o.target} onChange={(e) => setOpt(i, { target: e.target.value as MenuOpt['target'], userId: e.target.value === 'user' ? o.userId : null })}>
+                  <option value="novos">Novos (qualquer vendedor pega)</option>
+                  <option value="rotation">Rodízio entre vendedores</option>
+                  <option value="user">Um vendedor</option>
+                </select>
+              </label>
+              {o.target === 'user' && (
+                <label>Vendedor
+                  <select required value={o.userId ?? ''} onChange={(e) => setOpt(i, { userId: e.target.value || null })}>
+                    <option value="">Escolha…</option>
+                    {active.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <label>Etiqueta (opcional)
+                <select value={o.tagId ?? ''} onChange={(e) => setOpt(i, { tagId: e.target.value || null })}>
+                  <option value="">Nenhuma</option>
+                  {tags.data?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <label>Resposta ao escolher (opcional)<input maxLength={1000} value={o.reply ?? ''} onChange={(e) => setOpt(i, { reply: e.target.value || null })} placeholder="Certo! Um vendedor já vai te atender." /></label>
+          </li>
+        ))}
+      </ol>
+      {f.options.length < 9 && (
+        <button type="button" className="secondary" onClick={() => up({ options: [...f.options, { label: '', target: 'novos', userId: null, tagId: null, reply: null }] })}>＋ Adicionar opção</button>
+      )}
+      <div>
+        <div className="muted" style={{ fontSize: '.8rem', marginBottom: '.2rem' }}>Como o cliente vê</div>
+        <p className="wa-tpl-preview" aria-label="Prévia do menu">{preview}</p>
+      </div>
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+      <div className="row end" style={{ gap: '.5rem' }}>
+        {saved && <span className="muted" role="status">Salvo</span>}
+        <button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar'}</button>
+      </div>
+    </form>
   );
 }

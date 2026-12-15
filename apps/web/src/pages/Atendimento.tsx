@@ -189,7 +189,7 @@ function WhatsAppInbox() {
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setNewContact(true); }}>＋ Novo contato</button>
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLibrary(true); }}>⚡ Respostas e modelos</button>}
-                  {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSettings(true); }}>⚙ Horário e consumo</button>}
+                  {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSettings(true); }}>⚙ Automação e consumo</button>}
                 </div>
               )}
             </div>

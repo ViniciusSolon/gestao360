@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useOutletContext, useParams } from 'react-router-dom';
 import { api, brl, dateBR, dateTimeBR, useApi, useSubmit } from '../lib/api';
 import type { PlatformMe } from './AdminLayout';
+import { AdminProspect } from './AdminProspect';
 
 /** Responsável que ainda não definiu a senha: mostra o link pendente e permite gerar outro. */
 function PendingOwner({ tenantId, owner, canAct }: { tenantId: string; owner: { name: string; email: string; expires_at: string }; canAct: boolean }) {
@@ -83,6 +84,8 @@ export function AdminTenant() {
           {action.error && <div className="error">{action.error}</div>}
         </div>
       ) : <div className="muted">Seu papel (suporte) é somente leitura.</div>}
+
+      <AdminProspect tenantId={t.id} canEdit={isSuper} />
 
       <h2>Usuários</h2>
       <table><thead><tr><th>Nome</th><th>E-mail</th><th>Papel</th><th>Ativo</th></tr></thead>

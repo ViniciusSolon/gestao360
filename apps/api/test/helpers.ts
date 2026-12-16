@@ -10,6 +10,7 @@ import type { EmailMessage, EmailSender } from '../src/email/email.js';
 import type { Deps } from '../src/deps.js';
 import { provisionTenant } from '../src/lib/tenants.js';
 import { FakeProviders } from '../src/messaging/providers.js';
+import { FakePlaces } from '../src/prospect/places.js';
 import type { AiMessage, AiModel, AiRequest } from '../src/ai/model.js';
 
 /** Modelo do LeverAI roteirizado: o único dublê é o serviço externo; banco e regras são reais. */
@@ -59,6 +60,7 @@ export interface TestCtx {
   email: RecordingEmail;
   db: Db;
   messaging: FakeProviders;
+  places: FakePlaces;
   ai: ScriptedAi;
 }
 
@@ -83,9 +85,10 @@ export async function createTestApp(env: Record<string, string | undefined> = {}
   const email = new RecordingEmail();
   const messaging = new FakeProviders();
   const ai = new ScriptedAi();
-  const deps: Deps = { config, db, gateway, email, messaging, ai };
+  const places = new FakePlaces();
+  const deps: Deps = { config, db, gateway, email, messaging, ai, places };
   const app = await buildApp(deps);
-  const ctx = { app, deps, gateway, email, db, messaging, ai };
+  const ctx = { app, deps, gateway, email, db, messaging, ai, places };
   ctxByApp.set(app, ctx);
   return ctx;
 }

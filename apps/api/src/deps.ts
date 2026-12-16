@@ -4,6 +4,7 @@ import type { BillingGateway } from './billing/gateway.js';
 import type { EmailSender } from './email/email.js';
 import type { MessagingProviders } from './messaging/providers.js';
 import type { AiModel } from './ai/model.js';
+import type { PlacesProvider } from './prospect/places.js';
 
 /** Dependências injetadas (facilita trocar serviços externos nos testes). */
 export interface Deps {
@@ -15,4 +16,6 @@ export interface Deps {
   messaging: MessagingProviders;
   /** LeverAI (null = sem chave configurada) */
   ai?: AiModel | null;
+  /** Caçadas: Google Places (sem ele, escolhe pelo MESSAGING_MODE) */
+  places?: PlacesProvider;
 }

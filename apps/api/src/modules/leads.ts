@@ -52,7 +52,7 @@ const leadFields = z.object({
   notes: optionalText(2000),
 });
 /** Criação: aqui (e só aqui) entram os padrões. */
-const leadBody = leadFields.extend({
+export const leadBody = leadFields.extend({
   channel: z.enum(CHANNELS).default('outro'),
   valueCents: z.number().int().min(0).max(1e13).default(0),
   isRecurring: z.boolean().default(false),
@@ -157,6 +157,30 @@ export async function moveLead(c: Client, a: TenantAuth, id: string, stageId: st
   return r.rows[0];
 }
 
+/** Cria o lead (etapa inicial, cota do plano, pontuação). Usado pela tela de leads e pelas Caçadas. */
+export async function insertLead(c: Client, a: TenantAuth, b: z.infer<typeof leadBody>) {
+  const ownerId = resolveOwner(a, b.ownerId);
+  const score = scoreLead(b);
+  const stage = b.stageId
+    ? (await c.query('SELECT id, kind FROM pipeline_stages WHERE id = $1', [b.stageId])).rows[0]
+    : (
+        await c.query(
+          `SELECT s.id, s.kind FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id
+            WHERE s.kind = 'open' ORDER BY p.position, p.created_at, s.position LIMIT 1`,
+        )
+      ).rows[0];
+  if (!stage) throw unprocessable('Etapa inválida', 'invalid_stage');
+  if (stage.kind !== 'open') throw unprocessable('Novos leads entram em etapa aberta', 'invalid_stage');
+  await consumeLeadQuota(c);
+  const r = await c.query(
+    `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring, instagram, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+    [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring, b.instagram ?? null, b.notes ?? null],
+  );
+  await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'created', '{}')`, [a.tenantId, r.rows[0].id, a.userId]);
+  return r.rows[0];
+}
+
 export async function leadRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
 
@@ -235,28 +259,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/leads', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const b = leadBody.parse(req.body);
-    const ownerId = resolveOwner(a, b.ownerId);
-    const score = scoreLead(b);
-    const lead = await db.withAuth(a, async (c) => {
-      const stage = b.stageId
-        ? (await c.query('SELECT id, kind FROM pipeline_stages WHERE id = $1', [b.stageId])).rows[0]
-        : (
-            await c.query(
-              `SELECT s.id, s.kind FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id
-                WHERE s.kind = 'open' ORDER BY p.position, p.created_at, s.position LIMIT 1`,
-            )
-          ).rows[0];
-      if (!stage) throw unprocessable('Etapa inválida', 'invalid_stage');
-      if (stage.kind !== 'open') throw unprocessable('Novos leads entram em etapa aberta', 'invalid_stage');
-      await consumeLeadQuota(c);
-      const r = await c.query(
-        `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring, instagram, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
-        [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring, b.instagram ?? null, b.notes ?? null],
-      );
-      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'created', '{}')`, [a.tenantId, r.rows[0].id, a.userId]);
-      return r.rows[0];
-    });
+    const lead = await db.withAuth(a, (c) => insertLead(c, a, b));
     return reply.status(201).send(lead);
   });
 

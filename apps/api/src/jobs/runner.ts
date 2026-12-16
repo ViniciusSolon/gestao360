@@ -7,6 +7,7 @@ import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
 import { syncMailboxes } from '../messaging/mailbox-sync.js';
 import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
+import { huntStep } from '../prospect/hunt.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -22,6 +23,8 @@ export const handlers: Record<string, Handler> = {
   'leverai.email': (deps, p) => sendLeverAiEmail(deps, p),
   // resposta automática (fora do horário, menu): mesmo envio seguro, sem repetir
   'whatsapp.auto_reply': (deps, p) => sendLeverAiWhatsApp(deps, p),
+  // Caçadas: uma chamada ao Google por passo; o passo agenda o próximo
+  'prospect.step': (deps, p) => huntStep(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

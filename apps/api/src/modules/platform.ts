@@ -15,6 +15,8 @@ import { decryptSecret, normalizeRecoveryCode, verifyTotp } from '../lib/totp.js
 import { audit } from '../lib/limits.js';
 import { assertTenantExists, issueOwnerAccessLink, provisionTenant } from '../lib/tenants.js';
 import { idParam, params } from './common.js';
+import { secretHint, sealSecret } from '../lib/secretbox.js';
+import { requireChannelKey } from './channels.js';
 
 /**
  * Painel da PLATAFORMA (nossa equipe controlando os clientes).
@@ -40,6 +42,14 @@ const newTenantBody = z.object({
   ownerName: z.string().trim().min(1).max(120),
   ownerEmail: z.string().trim().toLowerCase().email().max(200),
   planCode: z.string().min(1).max(40),
+});
+/** Caçadas: chave do Google Places da empresa (opcional ao editar), limite diário e custo estimado. */
+const prospectBody = z.object({
+  enabled: z.boolean(),
+  apiKey: z.string().trim().regex(/^[A-Za-z0-9_\-]{20,200}$/, 'Chave do Google inválida').optional(),
+  clearKey: z.boolean().optional(),
+  dailyLimit: z.number().int().min(0).max(100000),
+  costPer1000Cents: z.number().int().min(0).max(1000000),
 });
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
@@ -301,6 +311,59 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
       if (!pending) throw unprocessable('Não há responsável aguardando definir senha', 'no_pending_owner');
       const r = await issueOwnerAccessLink(c, id, { name: pending.name, email: pending.email }, config.APP_PUBLIC_URL, req.platformAuth!.adminId);
       return { accessUrl: r.url };
+    });
+  });
+
+  /**
+   * Caçadas (prospecção): chave do Google Places de cada empresa, limite diário e consumo.
+   * A chave nunca volta para a tela (só os 4 últimos caracteres) e não entra na auditoria.
+   */
+  app.get('/tenants/:id/prospect', pre, async (req) => {
+    const { id } = params(idParam, req);
+    if (!(await db.platform.query('SELECT 1 FROM tenants WHERE id = $1', [id])).rowCount) throw notFound('Cliente não encontrado');
+    const [s, days, month] = await Promise.all([
+      db.platform.query(
+        `SELECT enabled, secret_hint, (secret_enc IS NOT NULL) AS has_key, daily_limit, cost_per_1000_cents, updated_at
+           FROM prospect_settings WHERE tenant_id = $1`, [id]),
+      db.platform.query(
+        `SELECT day, requests, places FROM prospect_usage WHERE tenant_id = $1 AND day > current_date - 31 ORDER BY day DESC`, [id]),
+      db.platform.query(
+        `SELECT to_char(date_trunc('month', day), 'YYYY-MM') AS month, sum(requests)::int AS requests, sum(places)::int AS places
+           FROM prospect_usage WHERE tenant_id = $1 AND day >= date_trunc('month', current_date) - interval '5 months'
+          GROUP BY 1 ORDER BY 1 DESC`, [id]),
+    ]);
+    const st = s.rows[0] ?? { enabled: false, secret_hint: null, has_key: false, daily_limit: 300, cost_per_1000_cents: 3500, updated_at: null };
+    const cost = (n: number) => Math.round((n * Number(st.cost_per_1000_cents)) / 1000);
+    return {
+      settings: st,
+      days: days.rows.map((d) => ({ ...d, costCents: cost(Number(d.requests)) })),
+      months: month.rows.map((m) => ({ ...m, costCents: cost(Number(m.requests)) })),
+    };
+  });
+
+  app.put('/tenants/:id/prospect', preWrite, async (req) => {
+    const { id } = params(idParam, req);
+    const b = prospectBody.parse(req.body);
+    const sealed = b.apiKey ? sealSecret(b.apiKey, requireChannelKey(deps)) : null;
+    return db.withPlatform(async (c) => {
+      await assertTenantExists(c, id);
+      const cur = (await c.query('SELECT secret_enc FROM prospect_settings WHERE tenant_id = $1 FOR UPDATE', [id])).rows[0];
+      const willHaveKey = !b.clearKey && (!!sealed || !!cur?.secret_enc);
+      if (b.enabled && !willHaveKey) throw unprocessable('Cadastre a chave do Google antes de ativar', 'key_required');
+      await c.query(
+        `INSERT INTO prospect_settings (tenant_id, enabled, secret_enc, secret_hint, daily_limit, cost_per_1000_cents, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+         ON CONFLICT (tenant_id) DO UPDATE SET enabled = EXCLUDED.enabled,
+           secret_enc = CASE WHEN $8 THEN NULL WHEN $3::text IS NOT NULL THEN $3 ELSE prospect_settings.secret_enc END,
+           secret_hint = CASE WHEN $8 THEN NULL WHEN $3::text IS NOT NULL THEN $4 ELSE prospect_settings.secret_hint END,
+           daily_limit = EXCLUDED.daily_limit, cost_per_1000_cents = EXCLUDED.cost_per_1000_cents,
+           updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [id, b.enabled && willHaveKey, b.clearKey ? null : sealed, b.clearKey || !b.apiKey ? null : secretHint(b.apiKey),
+          b.dailyLimit, b.costPer1000Cents, req.platformAuth!.adminId, !!b.clearKey],
+      );
+      await audit(c, { tenantId: id, actorType: 'platform_admin', actorId: req.platformAuth!.adminId, action: 'platform.prospect_settings',
+        metadata: { enabled: b.enabled, dailyLimit: b.dailyLimit, costPer1000Cents: b.costPer1000Cents, keyChanged: !!b.apiKey, keyRemoved: !!b.clearKey }, ip: req.ip });
+      return { ok: true };
     });
   });
 

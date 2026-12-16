@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, can, useApi } from '../lib/api';
 import { useSession } from '../lib/session';
+import { Cacada } from './Cacada';
 
 /**
  * LeverAI: chat com o assistente que consulta os dados da empresa, com as permissões de quem
@@ -17,7 +18,7 @@ interface ActionCard {
 }
 const SENDS = new Set(['send_whatsapp', 'send_email']);
 interface Msg { role: 'user' | 'assistant'; content: string; error?: boolean; voice?: boolean; attachments?: Attachment[]; actions?: ActionCard[] }
-type Mode = 'pergunta' | 'agente';
+type Mode = 'pergunta' | 'agente' | 'cacada';
 const STATUS_PT: Record<ActionStatus, string> = { pending: 'aguardando confirmação', done: 'confirmada e executada', cancelled: 'cancelada', expired: 'vencida, não executada' };
 
 /** Proposta do modo Agente: nada acontece até a pessoa clicar em Confirmar (chamada direta, sem a IA). */
@@ -231,7 +232,10 @@ export function LeverAI() {
   });
   const modeKey = `leverai-mode:${me.user.id}`;
   const [mode, setModeState] = useState<Mode>(() => {
-    try { return sessionStorage.getItem(modeKey) === 'agente' ? 'agente' : 'pergunta'; } catch { return 'pergunta'; }
+    try {
+      const m = sessionStorage.getItem(modeKey);
+      return m === 'agente' || m === 'cacada' ? m : 'pergunta';
+    } catch { return 'pergunta'; }
   });
   const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(modeKey, m); } catch { /* só na tela */ } input.current?.focus(); };
   const [text, setText] = useState('');
@@ -309,22 +313,31 @@ export function LeverAI() {
         <div>
           <h1 style={{ marginBottom: '.15rem' }}>LeverAI</h1>
           <small className="muted">
-            {mode === 'agente'
+            {mode === 'cacada'
+              ? 'Caçada de clientes: busque negócios por tipo e cidade e veja os lugares chegando no mapa, bairro a bairro.'
+              : mode === 'agente'
               ? `Peça ações: mandar WhatsApp e e-mail, mover cards, criar tarefas, atualizar leads. Ele prepara e você confirma cada uma${isMgr ? '' : ' (só nos seus leads)'}.`
               : `Pergunte sobre vendas, leads, clientes, produtos e agenda. Ele só consulta ${isMgr ? 'os dados da empresa' : 'os seus dados'} e não altera nada.`}
           </small>
         </div>
-        {msgs.length > 0 && <button type="button" className="secondary" onClick={() => setMsgs([])} disabled={busy}>Nova conversa</button>}
+        {msgs.length > 0 && mode !== 'cacada' && <button type="button" className="secondary" onClick={() => setMsgs([])} disabled={busy}>Nova conversa</button>}
       </div>
 
-      <div className="ai-mode" role="radiogroup" aria-label="Modo do LeverAI">
+      <div className={`ai-mode${isMgr ? ' three' : ''}`} role="radiogroup" aria-label="Modo do LeverAI">
         <button type="button" role="radio" aria-checked={mode === 'pergunta'} className={mode === 'pergunta' ? 'on' : ''} onClick={() => setMode('pergunta')} disabled={busy}>
           <b>💬 Pergunta</b><small>Só consulta os dados</small>
         </button>
         <button type="button" role="radio" aria-checked={mode === 'agente'} className={mode === 'agente' ? 'on agent' : ''} onClick={() => setMode('agente')} disabled={busy}>
           <b>⚡ Agente</b><small>Executa ações com a sua confirmação</small>
         </button>
+        {isMgr && (
+          <button type="button" role="radio" aria-checked={mode === 'cacada'} className={mode === 'cacada' ? 'on hunt-mode' : ''} onClick={() => setMode('cacada')} disabled={busy}>
+            <b>🎯 Caçada</b><small>Prospecção ao vivo no mapa</small>
+          </button>
+        )}
       </div>
+
+      {mode === 'cacada' && isMgr ? <Cacada /> : <>
 
       {off && <p className="card muted" role="status">O LeverAI ainda não foi ativado nesta instalação. Fale com o administrador do sistema.</p>}
 
@@ -385,6 +398,7 @@ export function LeverAI() {
       <p className="muted" style={{ fontSize: '.78rem' }}>
         O LeverAI pode errar: confira os números importantes nas telas do sistema e a lista de cada proposta antes de confirmar. As perguntas e os números consultados são enviados ao provedor de IA (OpenAI) para gerar a resposta. Telefones, e-mails e documentos nunca são enviados: quando você pede contatos, a lista sai do sistema direto para esta tela (marcada com 🔒). Áudios gravados no 🎤 vão para a OpenAI só para virar texto e não ficam guardados; evite ditar telefones ou documentos.
       </p>
+      </>}
     </div>
   );
 }

@@ -19,6 +19,7 @@ import { guard, idParam, optionalText, params } from './common.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadVisibleLead } from './leads.js';
 import { takeIfUnassigned } from './whatsapp.js';
+import { ensureOutboundConversation } from './wa-numbers.js';
 
 const proposalBody = z.object({
   leadId: z.string().uuid(),
@@ -355,7 +356,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
+      if (!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount) {
         throw unprocessable('Conecte o WhatsApp da empresa em Marketing › Canais', 'channel_not_configured');
       }
       await loadVisibleProposal(c, a, id);
@@ -364,15 +365,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       if (!lead || !phone) throw unprocessable('O lead não tem um celular válido para o WhatsApp', 'missing_phone');
       const p = await shareLink(c, a, id, req.ip, 'whatsapp');
       const assignee = a.role === 'seller' ? a.userId : (lead.owner_id ?? a.userId);
-      await c.query(
-        `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (tenant_id, phone) DO NOTHING`,
-        [a.tenantId, phone, String(lead.name).slice(0, 120), lead.id, assignee],
-      );
-      const conv = (await c.query(
-        `SELECT id, assigned_to, (last_inbound_at > now() - interval '24 hours') AS window_open FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`,
-        [a.tenantId, phone],
-      )).rows[0];
+      const conv = await ensureOutboundConversation(c, a, { phone, name: String(lead.name), leadId: lead.id, assignee });
       if (!conv) throw conflict('A conversa de WhatsApp deste cliente está com outro vendedor', 'conversation_taken');
       await takeIfUnassigned(c, a, conv);
       return { status: p.status, url: p.url, conversationId: conv.id, windowOpen: !!conv.window_open, text: messageFor(p, lead, a.tenantName, p.url) };

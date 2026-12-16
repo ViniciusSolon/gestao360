@@ -18,6 +18,7 @@ import { newToken } from '../messaging/email-inbox.js';
 import { newMessageId } from '../messaging/mailbox.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { requireChannelKey } from './channels.js';
+import { ensureOutboundConversation } from './wa-numbers.js';
 
 /**
  * LeverAI modo Agente (migration 031).
@@ -302,7 +303,7 @@ export const ACTION_TOOLS: AgentTool[] = [
            SELECT m.template, m.created_at AS at FROM wa_messages m WHERE m.direction = 'out' AND m.template IS NOT NULL
            UNION ALL SELECT k.content->>'template', k.created_at FROM campaigns k WHERE k.channel = 'whatsapp' AND k.content ? 'template') x
           WHERE template IS NOT NULL GROUP BY template ORDER BY max(at) DESC LIMIT 30`)).rows;
-      const connected = !!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount;
+      const connected = !!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount;
       return { whatsapp_conectado: connected, modelos: r.map((x) => ({ nome: x.template, ultimo_uso: dmy(x.last) })),
         aviso: r.length ? undefined : 'Nenhum modelo usado ainda: pergunte o nome exato do modelo aprovado na Meta.' };
     },
@@ -324,7 +325,7 @@ export const ACTION_TOOLS: AgentTool[] = [
       texto: z.string().trim().min(1).max(4096).optional(),
     }).refine((i) => !!i.modelo !== !!i.texto, 'Informe modelo OU texto (um dos dois)'),
     run: async (c, a, i) => {
-      if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) return { erro: 'O WhatsApp da empresa não está conectado (Marketing › Canais).' };
+      if (!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount) return { erro: 'O WhatsApp da empresa não está conectado (Marketing › Canais).' };
       const leads = await pickLeads(c, a, i.lead_ids, i.filtro && !i.filtro.situacao ? { ...i.filtro, situacao: 'open' } : i.filtro);
       if ('erro' in leads) return leads;
       const phones = leads.map((l) => normalizeBrPhone(l.phone)).filter((x): x is string => !!x);
@@ -481,17 +482,14 @@ async function execute(deps: Deps, c: Client, a: TenantAuth, kind: string, p: an
  * nada entra na fila.
  */
 async function queueWhatsApp(c: Client, a: TenantAuth, p: any): Promise<ExecResult> {
-  if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) throw unprocessable('O WhatsApp da empresa não está conectado (Marketing › Canais).', 'channel_not_configured');
+  if (!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount) throw unprocessable('O WhatsApp da empresa não está conectado (Marketing › Canais).', 'channel_not_configured');
   return each(c, p.leads, (l: any) => l.name, async (l: any) => {
     const lead = await loadVisibleLead(c, a, l.id);
     const phone = normalizeBrPhone(lead.phone);
     if (!phone) throw unprocessable('Sem celular válido');
     if ((await c.query(`SELECT 1 FROM contact_opt_outs WHERE channel = 'whatsapp' AND address = $1`, [phone])).rowCount) throw unprocessable('Pediu para não receber mensagens');
     const assignee = a.role === 'seller' ? a.userId : (lead.owner_id ?? a.userId);
-    await c.query(
-      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, phone) DO NOTHING`,
-      [a.tenantId, phone, String(lead.name).slice(0, 120), lead.id, assignee]);
-    const conv = (await c.query(`SELECT id, assigned_to, last_inbound_at FROM wa_conversations WHERE tenant_id = $1 AND phone = $2`, [a.tenantId, phone])).rows[0];
+    const conv = await ensureOutboundConversation(c, a, { phone, name: String(lead.name), leadId: lead.id, assignee });
     if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor');
     await takeIfUnassigned(c, a, conv);
     if (p.text && !(conv.last_inbound_at && Date.now() - new Date(conv.last_inbound_at).getTime() < 24 * 3600 * 1000)) {

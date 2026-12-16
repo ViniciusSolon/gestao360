@@ -192,7 +192,7 @@ export async function computeActuals(c: Client, month: string, userIds: string[]
     )).rows;
   }
   // WhatsApp: conversas respondidas e tempo até a 1ª resposta (só o 1º pedido de cada rodada do cliente)
-  const waConnected = !!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount;
+  const waConnected = !!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount;
   const pending: Record<string, string> = waConnected ? {} : Object.fromEntries(METRICS.filter((m) => m.needsWhatsApp).map((m) => [m.key, WA_PENDING]));
   const waReplied = !waConnected ? [] : (await c.query(
     `SELECT sent_by AS u, count(DISTINCT conversation_id) AS n FROM wa_messages

@@ -218,7 +218,9 @@ export async function campaignRoutes(app: FastifyInstance, deps: Deps) {
     const result = await db.withAuth(a, async (c) => {
       const camp = (await c.query('SELECT * FROM campaigns WHERE id = $1', [id])).rows[0];
       if (!camp) throw notFound('Campanha não encontrada');
-      const connected = (await c.query('SELECT 1 FROM tenant_channels WHERE channel = $1', [camp.channel])).rowCount;
+      const connected = camp.channel === 'whatsapp'
+        ? (await c.query('SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL')).rowCount
+        : (await c.query('SELECT 1 FROM tenant_channels WHERE channel = $1', [camp.channel])).rowCount;
       if (!connected) throw unprocessable('Conecte este canal em Marketing → Canais antes de enviar', 'channel_not_configured');
       const upd = await c.query(
         `UPDATE campaigns SET status = 'scheduled', updated_at = now() WHERE id = $1 AND status = 'draft' RETURNING scheduled_at`,

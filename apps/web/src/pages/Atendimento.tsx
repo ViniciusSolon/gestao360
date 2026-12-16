@@ -6,6 +6,7 @@ import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 import { initials, usePoll, when } from '../lib/inbox';
 import { EmailInbox } from './EmailInbox';
 import { InboxSettings, LibraryManager, QuickPicker, fillQuick, filterQuick, previewTemplate, type QuickReply, type WaTemplate } from '../lib/waLibrary';
+import { fmtWaPhone, type WaNumber } from './WaNumbers';
 import { LeadTagsEditor, StageChip, TagChip, TagFilter, TagManager, type StageLite, type Tag } from '../lib/tags';
 
 /**
@@ -22,6 +23,7 @@ interface ConvRow {
   assigned_to: string | null; assigned_name: string | null; status: 'open' | 'closed'; unread_count: number;
   last_message_at: string | null; last_message_preview: string | null; window_open: boolean;
   stage_id?: string | null; stage_name?: string | null; stage_kind?: string | null; tags?: Tag[];
+  number_id?: string | null; number_name?: string | null; number_connected?: boolean;
 }
 interface Msg {
   id: string; direction: 'in' | 'out'; type: string; body: string | null; template: string | null;
@@ -33,7 +35,7 @@ interface CallRow {
   created_at: string; duration_seconds: number | null; answered_by_name: string | null;
 }
 interface ConvDetail extends ConvRow {
-  window_open: boolean; window_closes_at: string | null;
+  window_open: boolean; window_closes_at: string | null; number_display?: string | null;
   lead: { id: string; name: string; company: string | null; email: string | null; phone: string | null; status: string; value_cents: number; stage_id: string; stage_name: string; owner_name: string | null; tags: Tag[] } | null;
   messages: Msg[];
   calls: CallRow[];
@@ -111,6 +113,11 @@ function WhatsAppInbox() {
   const [libVersion, setLibVersion] = useState(0);
   const stages = useApi<StageLite[]>('/stages');
   const allTags = useApi<Tag[]>('/tags');
+  // Vários números: filtro, chip na lista e escolha do número ao iniciar conversa
+  const numbers = useApi<WaNumber[]>('/whatsapp/numbers');
+  const multi = (numbers.data?.length ?? 0) > 1;
+  const [fNumber, setFNumber] = useState('');
+  const [newNumber, setNewNumber] = useState('');
   const [list, setList] = useState<ConvRow[] | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
   const [listErr, setListErr] = useState<string | null>(null);
@@ -129,7 +136,7 @@ function WhatsAppInbox() {
 
   const loadList = useCallback(async () => {
     const qs = new URLSearchParams({ box, sort, ...(onlyUnread ? { unread: 'true' } : {}), ...(q.trim() ? { q: q.trim() } : {}),
-      ...(fStages.length ? { stages: fStages.join(',') } : {}), ...(fTags.length ? { tags: fTags.join(',') } : {}) });
+      ...(fStages.length ? { stages: fStages.join(',') } : {}), ...(fTags.length ? { tags: fTags.join(',') } : {}), ...(fNumber ? { number: fNumber } : {}) });
     try {
       const [l, c] = await Promise.all([api<ConvRow[]>(`/whatsapp/conversations?${qs}`), api<Counts>('/whatsapp/conversations/counts')]);
       setList(l);
@@ -138,7 +145,7 @@ function WhatsAppInbox() {
     } catch (e) {
       setListErr((e as Error).message);
     }
-  }, [box, sort, onlyUnread, q, fStages, fTags]);
+  }, [box, sort, onlyUnread, q, fStages, fTags, fNumber]);
   useEffect(() => { setList(null); }, [box]);
   useEffect(() => { const t = setTimeout(loadList, q ? 300 : 0); return () => clearTimeout(t); }, [loadList, q]);
   usePoll(loadList, POLL_MS);
@@ -146,7 +153,7 @@ function WhatsAppInbox() {
   // Novo atendimento digitando o número
   const [newPhone, setNewPhone] = useState('');
   const startNew = useSubmit(async () => {
-    const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: { phone: `55${newPhone.replace(/\D/g, '')}` } });
+    const r = await api<{ conversationId: string }>('/whatsapp/conversations/open', { method: 'POST', body: { phone: `55${newPhone.replace(/\D/g, '')}`, ...(newNumber ? { numberId: newNumber } : {}) } });
     setNewPhone('');
     setBox('meus');
     setOpenId(r.conversationId);
@@ -190,6 +197,7 @@ function WhatsAppInbox() {
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLibrary(true); }}>⚡ Respostas e modelos</button>}
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSettings(true); }}>⚙ Automação e consumo</button>}
+                  {can(me.user.role, 'admin') && <Link role="menuitem" className="wa-menu-link" to="/app/marketing/canais" onClick={() => setMenu(false)}>📱 Números de WhatsApp</Link>}
                 </div>
               )}
             </div>
@@ -207,6 +215,12 @@ function WhatsAppInbox() {
           </div>
           <TagFilter stages={stages.data ?? []} tags={allTags.data ?? []} selStages={fStages} selTags={fTags}
             onChange={(s, t) => { setFStages(s); setFTags(t); }} onManage={isMgr ? () => setManaging(true) : undefined} />
+          {multi && (
+            <select className="wa-sort" aria-label="Número da empresa" value={fNumber} onChange={(e) => setFNumber(e.target.value)}>
+              <option value="">Todos os números</option>
+              {numbers.data!.map((n) => <option key={n.id} value={n.id}>{n.name}{n.connected ? '' : ' (desconectado)'}</option>)}
+            </select>
+          )}
           <select className="wa-sort" aria-label="Ordenar" value={sort} onChange={(e) => setSort(e.target.value as 'recent' | 'oldest')}>
             <option value="recent">Últimas interações primeiro</option>
             <option value="oldest">Mais antigos primeiro</option>
@@ -225,6 +239,7 @@ function WhatsAppInbox() {
                     {c.unread_count > 0 && <span className="wa-unread" aria-label={`${c.unread_count} não lidas`}>{c.unread_count}</span>}
                   </span>
                   <span className="wa-conv-tags">
+                    {multi && c.number_name && <span className={`wan-chip${c.number_connected === false ? ' off' : ''}`} title="Número da empresa">📱 {c.number_name}</span>}
                     {(box === 'outros' || box === 'concluidos') && <span className="wa-owner">{c.assigned_name ?? 'Sem responsável'}</span>}
                     {c.stage_name && <StageChip name={c.stage_name} kind={c.stage_kind ?? undefined} small />}
                     {(c.tags ?? []).slice(0, 2).map((t) => <TagChip key={t.id} tag={t} small />)}
@@ -239,6 +254,12 @@ function WhatsAppInbox() {
           <p className="muted" style={{ fontSize: '.88rem' }}>{q || onlyUnread || fStages.length || fTags.length ? 'Nenhuma conversa encontrada.' : BOX_EMPTY[box]}</p>
         )}
         <form className="wa-new" onSubmit={(e: FormEvent) => { e.preventDefault(); startNew.run(); }}>
+          {multi && (
+            <select aria-label="Conversar pelo número" value={newNumber} onChange={(e) => setNewNumber(e.target.value)} style={{ flexBasis: '100%' }}>
+              <option value="">Pelo número da última conversa (ou o principal)</option>
+              {numbers.data!.filter((n) => n.connected).map((n) => <option key={n.id} value={n.id}>Pelo número {n.name}</option>)}
+            </select>
+          )}
           <span className="wa-ddi" aria-hidden>+55</span>
           <input ref={newRef} type="tel" inputMode="tel" placeholder="(00) 00000-0000" aria-label="Novo atendimento: DDD e número" value={newPhone}
             onChange={(e) => setNewPhone(e.target.value)} maxLength={20} />
@@ -249,7 +270,7 @@ function WhatsAppInbox() {
       </aside>
 
       {openId
-        ? <Thread key={openId} id={openId} isMgr={isMgr} libVersion={libVersion} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
+        ? <Thread key={openId} id={openId} isMgr={isMgr} multi={multi} libVersion={libVersion} onBack={() => setOpenId(null)} onChanged={loadList} onClaimed={() => setBox('meus')}
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
       {settings && <InboxSettings onClose={() => setSettings(false)} />}
@@ -424,8 +445,8 @@ function timeline(conv: ConvDetail): TimelineItem[] {
   return items.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 }
 
-function Thread({ id, isMgr, libVersion = 0, onBack, onChanged, onClaimed, draft = null, draftUrl = null }: {
-  id: string; isMgr: boolean; libVersion?: number; onBack: () => void; onChanged: () => void; onClaimed: () => void; draft?: string | null; draftUrl?: string | null;
+function Thread({ id, isMgr, multi = false, libVersion = 0, onBack, onChanged, onClaimed, draft = null, draftUrl = null }: {
+  id: string; isMgr: boolean; multi?: boolean; libVersion?: number; onBack: () => void; onChanged: () => void; onClaimed: () => void; draft?: string | null; draftUrl?: string | null;
 }) {
   const { data: conv, error, reload } = useApi<ConvDetail>(`/whatsapp/conversations/${id}`);
   const users = useApi<{ id: string; name: string; status: string }[]>(isMgr ? '/users' : null);
@@ -546,7 +567,12 @@ function Thread({ id, isMgr, libVersion = 0, onBack, onChanged, onClaimed, draft
           <span className="wa-avatar" aria-hidden>{initials(name)}</span>
           <div className="wa-thread-title">
             <strong>{name}</strong>
-            <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}</small>
+            <small className="muted">{prettyPhone(conv.phone)}{conv.assigned_name ? ` · com ${conv.assigned_name}` : ''}
+              {(multi || conv.number_connected === false) && conv.number_name && (
+                <> · <span className={`wan-chip${conv.number_connected === false ? ' off' : ''}`} title={fmtWaPhone(conv.number_display ?? null) ?? 'Número da empresa'}>
+                  📱 {conv.number_name}{conv.number_connected === false ? ' (desconectado)' : ''}</span></>
+              )}
+            </small>
           </div>
           <div className="row nowrap" style={{ gap: '.4rem' }}>
             <button type="button" className="secondary sm wa-side-toggle" aria-expanded={showSide} onClick={() => setShowSide(!showSide)}>Lead</button>

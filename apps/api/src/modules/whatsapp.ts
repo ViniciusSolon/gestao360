@@ -7,7 +7,8 @@ import { atLeast } from '../auth/roles.js';
 import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
-import { loadChannelCreds, requireChannelKey } from './channels.js';
+import { requireChannelKey } from './channels.js';
+import { ensureOutboundConversation, loadWaCreds, numberLabelSql } from './wa-numbers.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { loadVisibleLead, updateLead } from './leads.js';
 import { audit } from '../lib/limits.js';
@@ -28,6 +29,8 @@ const listQuery = z.object({
   /** Etiquetas e etapas do funil (ids separados por vírgula): conversa cujo lead tem QUALQUER uma */
   tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
   stages: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
+  /** Só as conversas de um número da empresa */
+  number: z.string().uuid().optional(),
   filter: z.enum(['mine', 'unread', 'all']).default('all'),
   status: z.enum(['open', 'closed']).default('open'),
   q: z.string().trim().max(100).optional(),
@@ -47,6 +50,8 @@ const openBody = z.union([
   /** Novo atendimento digitando o número */
   z.object({ phone: z.string().trim().min(8).max(30), name: z.string().trim().min(1).max(120).optional() }).strict(),
 ]);
+/** Por qual número da empresa abrir (opcional; sem ele, a conversa mais recente ou o número padrão) */
+const openNumber = z.object({ numberId: z.string().uuid().optional() });
 const callTextBody = z.object({ text: z.string().trim().min(1).max(1024).optional() });
 const patchBody = z
   .object({
@@ -59,6 +64,14 @@ const patchBody = z
   .refine((b) => b.assignedTo !== undefined || b.status !== undefined, 'Nada para alterar');
 
 /** Conversa visível para a pessoa (o banco já esconde as de outros vendedores). */
+/** Credenciais do número da conversa; número desconectado ou removido: 422 com o motivo. */
+async function convCreds(c: Client, a: TenantAuth, conv: { number_id: string | null }, key: string) {
+  const ch = await loadWaCreds(c, a.tenantId, conv.number_id, key);
+  if (ch) return ch;
+  if (conv.number_id) throw unprocessable('O número desta conversa está desconectado. Reconecte em Canais de atendimento.', 'number_disconnected');
+  throw unprocessable('Conecte o WhatsApp em Canais de atendimento', 'channel_not_configured');
+}
+
 async function loadConversation(c: Client, id: string, lock = false) {
   const r = await c.query(`SELECT * FROM wa_conversations WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`, [id]);
   if (!r.rows[0]) throw notFound('Conversa não encontrada');
@@ -105,7 +118,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
   /** Situação do atendimento (sem nenhum segredo). */
   app.get('/whatsapp/status', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
-    const connected = await db.withAuth(a, async (c) => !!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount);
+    const connected = await db.withAuth(a, async (c) => !!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount);
     return {
       connected,
       serverReady: !!deps.config.CHANNEL_SECRETS_KEY,
@@ -142,6 +155,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       if (q.filter === 'mine' || !mgr) { p.push(a.userId); where.push(`w.assigned_to = $${p.length}`); }
       if (q.filter === 'unread') where.push('w.unread_count > 0');
     }
+    if (q.number) { p.push(q.number); where.push(`w.number_id = $${p.length}`); }
     if (q.q) {
       p.push(`%${q.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
       const n = p.length;
@@ -154,8 +168,10 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         `SELECT w.id, w.phone, w.contact_name, w.lead_id, l.name AS lead_name, w.assigned_to, u.name AS assigned_name,
                 w.status, w.unread_count, w.last_message_at, w.last_message_preview, w.last_inbound_at,
                 (w.last_inbound_at > now() - interval '24 hours') AS window_open,
-                s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, ${tagsJsonSql('l')} AS tags
+                s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, ${tagsJsonSql('l')} AS tags,
+                w.number_id, ${numberLabelSql('n')} AS number_name, (n.secret_enc IS NOT NULL) AS number_connected
            FROM wa_conversations w
+           LEFT JOIN wa_numbers n ON n.id = w.number_id
            LEFT JOIN leads l ON l.id = w.lead_id
            LEFT JOIN pipeline_stages s ON s.id = l.stage_id
            LEFT JOIN users u ON u.id = w.assigned_to
@@ -214,6 +230,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
           )
         : null;
       const assignee = conv.assigned_to ? await c.query('SELECT name FROM users WHERE id = $1', [conv.assigned_to]) : null;
+      const num = conv.number_id
+        ? (await c.query(`SELECT ${numberLabelSql('n')} AS name, n.display_phone, (n.secret_enc IS NOT NULL) AS connected FROM wa_numbers n WHERE n.id = $1`, [conv.number_id])).rows[0]
+        : null;
       const calls = await c.query(
         `SELECT k.id, k.direction, k.status, k.created_at, k.started_at, k.ended_at, k.duration_seconds, u.name AS answered_by_name
            FROM wa_calls k LEFT JOIN users u ON u.id = k.answered_by WHERE k.conversation_id = $1 ORDER BY k.created_at DESC LIMIT 100`,
@@ -222,6 +241,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       return {
         ...conv,
         assigned_name: assignee?.rows[0]?.name ?? null,
+        number_name: num?.name ?? null,
+        number_display: num?.display_phone ?? null,
+        number_connected: num ? !!num.connected : false,
         window_open: windowOpen(conv.last_inbound_at),
         window_closes_at: conv.last_inbound_at ? new Date(new Date(conv.last_inbound_at).getTime() + WINDOW_MS) : null,
         lead: lead?.rows[0] ? { ...lead.rows[0], tags: await leadTags(c, lead.rows[0].id) } : null,
@@ -256,8 +278,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       if (kind !== 'template' && !windowOpen(conv.last_inbound_at)) {
         throw unprocessable('Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um modelo aprovado.', 'window_closed');
       }
-      const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', key);
-      if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Marketing › Canais', 'channel_not_configured');
+      const ch = await convCreds(c, a, conv, key);
       const { body, template } = build(conv);
       const msg = (await c.query(
         `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, template, status, sent_by)
@@ -333,9 +354,15 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
 
-  async function creds(c: Client, a: TenantAuth) {
-    const ch = await loadChannelCreds(c, a.tenantId, 'whatsapp', requireChannelKey(deps));
-    if (!ch || ch.channel !== 'whatsapp') throw unprocessable('Conecte o WhatsApp em Marketing › Canais', 'channel_not_configured');
+  /** Credenciais do número da conversa (`convId`) ou, sem conversa, do número padrão. */
+  async function creds(c: Client, a: TenantAuth, convId?: string) {
+    const key = requireChannelKey(deps);
+    if (convId) {
+      const conv = (await c.query('SELECT number_id FROM wa_conversations WHERE id = $1', [convId])).rows[0];
+      return (await convCreds(c, a, conv ?? { number_id: null }, key)).creds;
+    }
+    const ch = await loadWaCreds(c, a.tenantId, null, key);
+    if (!ch) throw unprocessable('Conecte o WhatsApp em Canais de atendimento', 'channel_not_configured');
     return ch.creds;
   }
 
@@ -367,11 +394,11 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const prep = await db.withAuth(a, async (c) => {
       const k = (await c.query(
         `UPDATE wa_calls SET status = 'answering', answered_by = $2, updated_at = now()
-          WHERE id = $1 AND status = 'ringing' AND created_at > now() - interval '60 seconds' RETURNING wa_call_id`,
+          WHERE id = $1 AND status = 'ringing' AND created_at > now() - interval '60 seconds' RETURNING wa_call_id, conversation_id`,
         [id, a.userId],
       )).rows[0];
       if (!k) return unavailable(c, id);
-      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+      return { callId: k.wa_call_id as string, creds: await creds(c, a, k.conversation_id) };
     });
     try {
       await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'pre_accept', sdp });
@@ -387,9 +414,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const { sdp } = sdpBody.parse(req.body);
     const prep = await db.withAuth(a, async (c) => {
-      const k = (await c.query(`SELECT wa_call_id FROM wa_calls WHERE id = $1 AND status = 'answering' AND answered_by = $2`, [id, a.userId])).rows[0];
+      const k = (await c.query(`SELECT wa_call_id, conversation_id FROM wa_calls WHERE id = $1 AND status = 'answering' AND answered_by = $2`, [id, a.userId])).rows[0];
       if (!k) throw conflict('Esta ligação não está sendo atendida por você', 'call_not_yours');
-      return { callId: k.wa_call_id as string, creds: await creds(c, a) };
+      return { callId: k.wa_call_id as string, creds: await creds(c, a, k.conversation_id) };
     });
     try {
       await deps.messaging.whatsAppCallAction(prep.creds, { callId: prep.callId, action: 'accept', sdp });
@@ -409,7 +436,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const prep = await db.withAuth(a, async (c) => {
       const k = (await c.query(
         `UPDATE wa_calls SET status = 'rejected', answered_by = $2, ended_at = now(), sdp_offer = NULL, updated_at = now()
-          WHERE id = $1 AND status = 'ringing' RETURNING wa_call_id`,
+          WHERE id = $1 AND status = 'ringing' RETURNING wa_call_id, conversation_id`,
         [id, a.userId],
       )).rows[0];
       if (!k) return unavailable(c, id);
@@ -432,7 +459,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const prep = await db.withAuth(a, async (c) => {
       const k = (await c.query(
         `UPDATE wa_calls SET status = 'ended', ended_at = now(), sdp_offer = NULL, sdp_answer = NULL, updated_at = now()
-          WHERE id = $1 AND status IN ('calling','answering','active') AND answered_by = $2 RETURNING wa_call_id`,
+          WHERE id = $1 AND status IN ('calling','answering','active') AND answered_by = $2 RETURNING wa_call_id, conversation_id`,
         [id, a.userId],
       )).rows[0];
       if (!k) throw conflict('Esta ligação não está com você', 'call_not_yours');
@@ -457,7 +484,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/whatsapp/conversations/:id/call-permission', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
-    const prep = await db.withAuth(a, async (c) => ({ phone: (await loadConversation(c, id)).phone as string, creds: await creds(c, a) }));
+    const prep = await db.withAuth(a, async (c) => ({ phone: (await loadConversation(c, id)).phone as string, creds: await creds(c, a, id) }));
     try {
       return await deps.messaging.getWhatsAppCallPermission(prep.creds, prep.phone);
     } catch (e) {
@@ -500,7 +527,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     const prep = await db.withAuth(a, async (c) => {
       const conv = await loadConversation(c, id);
       requireStarted(a, conv);
-      return { phone: conv.phone as string, creds: await creds(c, a) };
+      return { phone: conv.phone as string, creds: await creds(c, a, id) };
     });
     let waCallId: string;
     try {
@@ -559,9 +586,10 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
    */
   app.post('/whatsapp/conversations/open', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
-    const b = openBody.parse(req.body);
+    const { numberId, ...rest } = openNumber.passthrough().parse(req.body ?? {});
+    const b = openBody.parse(rest);
     return db.withAuth(a, async (c) => {
-      if (!(await c.query(`SELECT 1 FROM tenant_channels WHERE channel = 'whatsapp'`)).rowCount) {
+      if (!(await c.query(`SELECT 1 FROM wa_numbers WHERE secret_enc IS NOT NULL`)).rowCount) {
         throw unprocessable('Conecte o WhatsApp da empresa em Marketing › Canais para conversar pelo Atendimento', 'channel_not_configured');
       }
       let contact: { name: string | null; phone: string | null; leadId: string | null; ownerId: string | null };
@@ -590,12 +618,9 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       const phone = normalizeBrPhone(contact.phone);
       if (!phone) throw unprocessable('Sem celular válido (DDD + número) para o WhatsApp', 'missing_phone');
       const assignee = a.role === 'seller' ? a.userId : (contact.ownerId ?? a.userId);
-      await c.query(
-        `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (tenant_id, phone) DO NOTHING`,
-        [a.tenantId, phone, contact.name ? String(contact.name).slice(0, 120) : null, contact.leadId, assignee],
-      );
-      const conv = (await c.query('SELECT id, assigned_to FROM wa_conversations WHERE tenant_id = $1 AND phone = $2', [a.tenantId, phone])).rows[0];
+      const conv = await ensureOutboundConversation(c, a, {
+        phone, name: contact.name ? String(contact.name) : null, leadId: contact.leadId, assignee, numberId,
+      });
       if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor', 'conversation_taken');
       await takeIfUnassigned(c, a, conv);
       return { conversationId: conv.id as string };

@@ -1,0 +1,237 @@
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { api, dateTimeBR, useApi, useSubmit } from '../lib/api';
+
+/** Número de WhatsApp da empresa (sem o token, que nunca volta para a tela). */
+export interface WaNumber {
+  id: string;
+  name: string;
+  label: string | null;
+  provider: string;
+  connection: 'manual' | 'embedded' | 'coexistence';
+  phone_number_id: string;
+  default_language: string;
+  secret_hint: string | null;
+  connected: boolean;
+  is_default: boolean;
+  display_phone: string | null;
+  verified_name: string | null;
+  quality: 'GREEN' | 'YELLOW' | 'RED' | 'UNKNOWN' | null;
+  checked_at: string | null;
+  check_error: string | null;
+  conversations: number;
+  updated_at: string;
+}
+
+const QUALITY: Record<string, { label: string; cls: string; help: string }> = {
+  GREEN: { label: 'Estável', cls: 'wan-q-green', help: 'Qualidade alta na Meta' },
+  YELLOW: { label: 'Atenção', cls: 'wan-q-yellow', help: 'Qualidade média: clientes estão bloqueando ou denunciando' },
+  RED: { label: 'Crítico', cls: 'wan-q-red', help: 'Qualidade baixa: risco de limite de envios' },
+  UNKNOWN: { label: 'Sem avaliação', cls: '', help: 'A Meta ainda não avaliou este número' },
+};
+const CONNECTION: Record<WaNumber['connection'], string> = {
+  manual: 'Cloud API (ID + token)',
+  embedded: 'Conectado com a Meta',
+  coexistence: 'WhatsApp Business App (QR)',
+};
+
+export const fmtWaPhone = (d: string | null) => {
+  if (!d) return null;
+  const x = d.replace(/\D/g, '');
+  if (x.startsWith('55') && (x.length === 12 || x.length === 13)) {
+    const ddd = x.slice(2, 4);
+    const n = x.slice(4);
+    return `+55 (${ddd}) ${n.slice(0, n.length - 4)}-${n.slice(-4)}`;
+  }
+  return `+${x}`;
+};
+
+/** “Canais de atendimento”: um cartão por número de WhatsApp + “Novo canal”. */
+export function WaNumbers({ editable, extra }: { editable: boolean; extra?: ReactNode }) {
+  const { data, error, reload } = useApi<WaNumber[]>('/whatsapp/numbers');
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="wan" aria-labelledby="wan-title">
+      <div className="row between wrap" style={{ gap: '.5rem' }}>
+        <div>
+          <h2 id="wan-title" style={{ margin: 0 }}>Canais de atendimento (WhatsApp)</h2>
+          <small className="muted">Cada número tem as próprias conversas; a resposta sai pelo mesmo número. O principal é usado nas campanhas e no LeverAI.</small>
+        </div>
+        {editable && <button onClick={() => setAdding(true)}>+ Novo canal</button>}
+      </div>
+      {error && <p className="error">{error.message}</p>}
+      {data && data.length === 0 && (
+        <div className="card wan-empty">
+          <p style={{ margin: 0 }}>Nenhum número de WhatsApp conectado.</p>
+          {editable ? <small className="muted">Clique em “Novo canal” para conectar o primeiro.</small> : <small className="muted">Peça a um administrador para conectar.</small>}
+        </div>
+      )}
+      <div className="wan-grid">
+        {data?.map((n) => <NumberCard key={n.id} n={n} editable={editable} onChanged={reload} />)}
+      </div>
+      {data?.some((n) => n.connected) && extra}
+      {adding && <NewChannel onClose={() => setAdding(false)} onCreated={() => { setAdding(false); reload(); }} />}
+    </section>
+  );
+}
+
+function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean; onChanged: () => void }) {
+  const [mode, setMode] = useState<null | 'edit' | 'test'>(null);
+  const [label, setLabel] = useState(n.label ?? '');
+  const [token, setToken] = useState('');
+  const [testTo, setTestTo] = useState('');
+  const [msg, setMsg] = useState<string | null>(null);
+  const q = QUALITY[n.quality ?? 'UNKNOWN'] ?? QUALITY.UNKNOWN;
+  const act = useSubmit(async (path: string, method?: string, body?: unknown) => {
+    setMsg(null);
+    await api(`/whatsapp/numbers/${n.id}${path}`, { method: method ?? 'POST', body });
+    onChanged();
+  });
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api(`/whatsapp/numbers/${n.id}`, { method: 'PATCH', body: { label: label.trim() || null, ...(token.trim() ? { accessToken: token.trim() } : {}) } });
+    setMode(null);
+    setToken('');
+    onChanged();
+  });
+  const test = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    await api(`/whatsapp/numbers/${n.id}/test`, { method: 'POST', body: { to: testTo } });
+    setMsg('Enviado! (modelo “hello_world” da Meta)');
+  });
+  const err = act.error ?? save.error ?? test.error;
+  return (
+    <article className={`card wan-card${n.connected ? '' : ' off'}`} aria-label={`WhatsApp ${n.name}`}>
+      <div className="row between" style={{ alignItems: 'flex-start' }}>
+        <div className="row" style={{ gap: '.6rem', alignItems: 'flex-start' }}>
+          <div className="cp-icon cp-icon-whatsapp" aria-hidden>🟢</div>
+          <div style={{ minWidth: 0 }}>
+            <strong className="wan-name">{n.name}</strong>
+            <small className="muted wan-sub">
+              {[fmtWaPhone(n.display_phone), n.verified_name].filter(Boolean).join(' · ') || `ID ${n.phone_number_id}`}
+            </small>
+          </div>
+        </div>
+        {n.is_default && <span className="badge wan-default">Principal</span>}
+      </div>
+      <div className="row wrap wan-badges">
+        <span className={`badge ${n.connected ? 'active' : 'lost'}`}>{n.connected ? 'Conectado' : 'Desconectado'}</span>
+        {n.connected && <span className={`badge ${q.cls}`} title={q.help}>{q.label}</span>}
+        <span className="badge draft">Meta · {CONNECTION[n.connection]}</span>
+      </div>
+      <dl className="wan-dl">
+        <div><dt>ID do número</dt><dd>{n.phone_number_id}</dd></div>
+        {n.secret_hint && n.connected && <div><dt>Token</dt><dd><code>{n.secret_hint}</code></dd></div>}
+        <div><dt>Conversas</dt><dd>{n.conversations}</dd></div>
+        {n.checked_at && <div><dt>Conferido</dt><dd>{dateTimeBR(n.checked_at)}</dd></div>}
+      </dl>
+      {n.check_error && <p className="error" style={{ fontSize: '.85rem' }}>A Meta recusou a conferência: {n.check_error}</p>}
+
+      {mode === 'edit' && (
+        <form className="stack wan-form" onSubmit={save.run}>
+          <label>Nome do canal<input maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ex.: Vendas, Suporte" /></label>
+          <label>{n.connected ? 'Token novo (opcional)' : 'Token de acesso permanente'}
+            <input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required={!n.connected}
+              placeholder={n.connected ? 'Deixe em branco para manter o atual' : ''} />
+          </label>
+          <div className="row">
+            <button disabled={save.busy}>{save.busy ? 'Salvando…' : n.connected ? 'Salvar' : 'Reconectar'}</button>
+            <button type="button" className="secondary" onClick={() => setMode(null)}>Cancelar</button>
+          </div>
+        </form>
+      )}
+      {mode === 'test' && (
+        <form className="cp-test" onSubmit={test.run}>
+          <label>Enviar teste para<input value={testTo} onChange={(e) => setTestTo(e.target.value)} required inputMode="tel" placeholder="(11) 98888-7777" /></label>
+          <button className="secondary" disabled={test.busy}>{test.busy ? 'Enviando…' : 'Enviar'}</button>
+        </form>
+      )}
+
+      {editable && !mode && (
+        <div className="row wrap wan-actions">
+          {n.connected ? (
+            <>
+              <button className="secondary sm" onClick={() => setMode('test')}>Testar</button>
+              <button className="secondary sm" disabled={act.busy} onClick={() => act.run('/check')}>Conferir na Meta</button>
+              <button className="secondary sm" onClick={() => setMode('edit')}>Editar</button>
+              {!n.is_default && <button className="secondary sm" disabled={act.busy} onClick={() => act.run('/default')}>Tornar principal</button>}
+              <button className="secondary sm" disabled={act.busy}
+                onClick={() => confirm(`Desconectar ${n.name}? As conversas ficam guardadas, mas não dá para responder por este número até reconectar.`) && act.run('/disconnect')}>
+                Desconectar
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="sm" onClick={() => setMode('edit')}>Reconectar</button>
+              {n.conversations === 0 && (
+                <button className="secondary sm" disabled={act.busy} onClick={() => confirm(`Remover ${n.name} da lista?`) && act.run('', 'DELETE')}>Remover</button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {err && <p className="error">{err}</p>}
+      {msg && <p className="cp-ok">{msg}</p>}
+    </article>
+  );
+}
+
+type Kind = 'cloud' | 'meta' | 'coexistence' | 'unofficial';
+const KINDS: { kind: Kind; title: string; desc: string; tag?: string; disabled?: string }[] = [
+  { kind: 'cloud', title: 'WhatsApp Cloud API', desc: 'API oficial da Meta. Cole o ID do número e o token permanente do painel da Meta.', tag: 'Recomendado' },
+  { kind: 'meta', title: 'Conectar com a Meta', desc: 'Entre com sua conta do Facebook e escolha o número, sem copiar token.', disabled: 'Aguardando aprovação da Meta' },
+  { kind: 'coexistence', title: 'WhatsApp Business App (QR Code)', desc: 'Use o número que já está no app WhatsApp Business do celular, ao mesmo tempo que no sistema.', disabled: 'Aguardando aprovação da Meta' },
+  { kind: 'unofficial', title: 'API não oficial (QR Code)', desc: 'Conexão por QR sem a Meta (EvolutionAPI e similares). O número pode ser bloqueado pelo WhatsApp.', disabled: 'Não recomendado · indisponível' },
+];
+
+/** “Novo canal”: hoje só a Cloud API (ID + token). As outras opções ficam visíveis, desativadas. */
+function NewChannel({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [kind, setKind] = useState<Kind | null>(null);
+  const [f, setF] = useState({ label: '', phoneNumberId: '', accessToken: '', defaultLanguage: 'pt_BR' });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api('/whatsapp/numbers', { method: 'POST', body: { ...f, label: f.label.trim() || null, phoneNumberId: f.phoneNumberId.trim(), accessToken: f.accessToken.trim() } });
+    onCreated();
+  });
+  return (
+    <div className="modal-bg" role="presentation" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="card modal stack" role="dialog" aria-modal="true" aria-label="Novo canal" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+        <div className="row between"><strong>Novo canal</strong><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
+        {kind !== 'cloud' ? (
+          <div className="wan-kinds" role="list">
+            {KINDS.map((k) => (
+              <button key={k.kind} type="button" role="listitem" className="wan-kind" disabled={!!k.disabled} onClick={() => setKind(k.kind)}>
+                <span className="row between" style={{ gap: '.5rem' }}>
+                  <strong>{k.title}</strong>
+                  {k.tag && <span className="badge active">{k.tag}</span>}
+                  {k.disabled && <span className={`badge ${k.kind === 'unofficial' ? 'lost' : 'past_due'}`}>{k.disabled}</span>}
+                </span>
+                <small className="muted">{k.desc}</small>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <form className="stack" onSubmit={save.run}>
+            <button type="button" className="link-btn" onClick={() => setKind(null)} style={{ alignSelf: 'flex-start' }}>← Outras formas de conectar</button>
+            <label>Nome do canal<input autoFocus maxLength={60} value={f.label} onChange={set('label')} placeholder="Ex.: Vendas, Suporte, Filial SP" /></label>
+            <label>ID do número (Phone number ID)
+              <input required inputMode="numeric" pattern="\d{5,30}" value={f.phoneNumberId} onChange={set('phoneNumberId')} placeholder="Ex.: 109876543210" />
+              <small className="muted">No painel da Meta: WhatsApp → Configuração da API.</small>
+            </label>
+            <label>Token de acesso permanente
+              <input required type="password" autoComplete="off" minLength={8} value={f.accessToken} onChange={set('accessToken')} />
+              <small className="muted">Meta Business → Usuários do sistema → Gerar token (whatsapp_business_messaging). Fica cifrado e não aparece mais.</small>
+            </label>
+            <label>Idioma dos modelos<input value={f.defaultLanguage} onChange={set('defaultLanguage')} pattern="[a-z]{2}(_[A-Z]{2})?" /></label>
+            {save.error && <p className="error">{save.error}</p>}
+            <div className="row">
+              <button disabled={save.busy}>{save.busy ? 'Conectando…' : 'Conectar'}</button>
+              <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

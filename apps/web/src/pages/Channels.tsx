@@ -3,6 +3,7 @@ import { api, can, dateTimeBR, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CHANNEL_INFO, type Channel, type ChannelInfo } from './Campaigns';
 import { MarketingMailbox, TeamMailboxes } from './Mailboxes';
+import { WaNumbers } from './WaNumbers';
 
 /**
  * Canais: cada empresa conecta as PRÓPRIAS contas (Resend, WhatsApp da Meta, Zenvia).
@@ -25,8 +26,11 @@ export function Channels() {
       )}
       {data?.[0]?.mode === 'fake' && <div className="banner">Modo de teste: os envios são simulados e não saem de verdade.</div>}
       {!isAdmin && <p className="muted">Só administradores conectam ou alteram canais.</p>}
+      <WaNumbers editable={isAdmin && !!data?.[0]?.serverReady}
+        extra={<div className="card wan-extra"><WaReceive />{isAdmin && <WaCalling />}</div>} />
+      <h2 style={{ marginBottom: '.3rem' }}>Campanhas: e-mail e SMS</h2>
       <div className="cp-channels">
-        {data?.map((c) => <ChannelCard key={c.channel} info={c} editable={isAdmin && c.serverReady} onChanged={reload} />)}
+        {data?.filter((c) => c.channel !== 'whatsapp').map((c) => <ChannelCard key={c.channel} info={c} editable={isAdmin && c.serverReady} onChanged={reload} />)}
       </div>
       <MarketingMailbox />
       <TeamMailboxes />
@@ -260,7 +264,7 @@ function WaCalling() {
   };
   return (
     <div className="cp-receive">
-      <h3>Ligações pelo WhatsApp</h3>
+      <h3>Ligações pelo WhatsApp (número principal)</h3>
       <p className="muted">
         Com as ligações ligadas, o cliente vê o botão de ligar na conversa com a empresa e a ligação toca aqui no sistema,
         para quem cuida da conversa. A Meta só libera ligações em números com limite de mensagens de pelo menos 2.000 clientes por dia (o número de teste não precisa).

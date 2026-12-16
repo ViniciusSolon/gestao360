@@ -45,6 +45,8 @@ export interface SmsCreds { apiToken: string; from: string }
 
 export interface SendResult { id: string }
 
+export interface WhatsAppNumberInfo { displayNumber: string | null; verifiedName: string | null; quality: 'GREEN' | 'YELLOW' | 'RED' | 'UNKNOWN' }
+
 export interface MessagingProviders {
   readonly mode: 'live' | 'fake';
   sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string): Promise<SendResult>;
@@ -58,6 +60,8 @@ export interface MessagingProviders {
   whatsAppCallAction(c: WhatsAppCreds, a: WhatsAppCallAction): Promise<void>;
   /** Ligações ligadas no número? (configuração do número na Meta) */
   getWhatsAppCalling(c: WhatsAppCreds): Promise<{ enabled: boolean; callback: boolean; displayNumber: string | null }>;
+  /** Dados do número na Meta: número exibido, nome verificado e qualidade (verde/amarelo/vermelho). */
+  getWhatsAppNumberInfo(c: WhatsAppCreds): Promise<WhatsAppNumberInfo>;
   /** Liga para o cliente com a oferta de conexão (SDP) do navegador. Devolve o id da ligação na Meta. */
   startWhatsAppCall(c: WhatsAppCreds, m: { to: string; sdp: string }): Promise<SendResult>;
   getWhatsAppCallPermission(c: WhatsAppCreds, to: string): Promise<WhatsAppCallPermission>;
@@ -243,6 +247,21 @@ export class LiveProviders implements MessagingProviders {
     };
   }
 
+  async getWhatsAppNumberInfo(c: WhatsAppCreds): Promise<WhatsAppNumberInfo> {
+    const r = await getJson(
+      `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating`,
+      { Authorization: `Bearer ${c.accessToken}` },
+    );
+    if (!r.ok) throw metaError(r);
+    const display = String(r.json?.display_phone_number ?? '').replace(/\D/g, '');
+    const q = String(r.json?.quality_rating ?? '').toUpperCase();
+    return {
+      displayNumber: /^\d{8,15}$/.test(display) ? display : null,
+      verifiedName: typeof r.json?.verified_name === 'string' ? r.json.verified_name : null,
+      quality: q === 'GREEN' || q === 'YELLOW' || q === 'RED' ? q : 'UNKNOWN',
+    };
+  }
+
   async startWhatsAppCall(c: WhatsAppCreds, m: { to: string; sdp: string }) {
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/calls`,
@@ -303,7 +322,8 @@ export class LiveProviders implements MessagingProviders {
 /** Desenvolvimento/testes: não envia nada; endereços com "falha" simulam erro do provedor. */
 export class FakeProviders implements MessagingProviders {
   readonly mode = 'fake' as const;
-  sent: { channel: Channel; to: string; payload: unknown; idempotencyKey?: string }[] = [];
+  /** `from`: ID do número de WhatsApp que enviou (vários números por empresa). */
+  sent: { channel: Channel; to: string; payload: unknown; idempotencyKey?: string; from?: string }[] = [];
   private n = 0;
   /** Ids únicos entre reinícios do servidor de desenvolvimento (o banco guarda os ids antigos). */
   private readonly run = Date.now().toString(36);
@@ -323,14 +343,14 @@ export class FakeProviders implements MessagingProviders {
     if (!e) throw new ProviderError('E-mail não encontrado (simulado)', 404);
     return e;
   }
-  async sendWhatsApp(_c: WhatsAppCreds, m: WhatsAppMessage) {
+  async sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage) {
     this.maybeFail(m.to);
-    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
+    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m, from: c.phoneNumberId });
     return { id: `fake-wa-${this.nextId()}` };
   }
-  async sendWhatsAppText(_c: WhatsAppCreds, m: WhatsAppText) {
+  async sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText) {
     this.maybeFail(m.to);
-    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m });
+    this.sent.push({ channel: 'whatsapp', to: m.to, payload: m, from: c.phoneNumberId });
     return { id: `fake-wa-${this.nextId()}` };
   }
   async sendSms(_c: SmsCreds, m: SmsMessage) {
@@ -347,6 +367,11 @@ export class FakeProviders implements MessagingProviders {
   async whatsAppCallAction(c: WhatsAppCreds, a: WhatsAppCallAction) {
     if (a.sdp?.includes('falha')) throw new ProviderError('Conexão da ligação recusada pelo provedor (simulado)', 400);
     this.callActions.push({ ...a, phoneNumberId: c.phoneNumberId });
+  }
+  /** Token com "invalido" simula token recusado pela Meta. */
+  async getWhatsAppNumberInfo(c: WhatsAppCreds): Promise<WhatsAppNumberInfo> {
+    if (c.accessToken.includes('invalido')) throw new ProviderError('Token inválido ou expirado (simulado)', 401);
+    return { displayNumber: `55219${c.phoneNumberId.slice(-8).padStart(8, '0')}`, verifiedName: 'Empresa Teste', quality: 'GREEN' };
   }
   async getWhatsAppCalling(c: WhatsAppCreds) {
     const on = this.calling.get(c.phoneNumberId) ?? false;

@@ -121,8 +121,8 @@ async function createLeadFromWhatsApp(c: Client, tenantId: string, phone: string
  * simultâneos; se não existir, liga ao lead pelo telefone (ou cria o lead) e escolhe o
  * responsável.
  */
-async function ensureConversation(c: Client, tenantId: string, phone: string, name: string | null, menuOn: boolean) {
-  const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND phone = $2 FOR UPDATE', [tenantId, phone])).rows[0];
+async function ensureConversation(c: Client, tenantId: string, numberId: string, phone: string, name: string | null, menuOn: boolean) {
+  const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 AND phone = $3 FOR UPDATE', [tenantId, numberId, phone])).rows[0];
   if (found) return found;
   const lead = await findLead(c, tenantId, phone);
   // Com o menu automático ligado, o contato novo escolhe a opção antes de ir para alguém
@@ -131,11 +131,11 @@ async function ensureConversation(c: Client, tenantId: string, phone: string, na
   const leadId = lead?.id ?? (await createLeadFromWhatsApp(c, tenantId, phone, name, assignee));
   return (
     await c.query(
-      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to, menu_state)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (tenant_id, phone) DO UPDATE SET contact_name = coalesce(EXCLUDED.contact_name, wa_conversations.contact_name)
+      `INSERT INTO wa_conversations (tenant_id, phone, contact_name, lead_id, assigned_to, menu_state, number_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (tenant_id, number_id, phone) DO UPDATE SET contact_name = coalesce(EXCLUDED.contact_name, wa_conversations.contact_name)
        RETURNING *, (xmax = 0) AS just_created`,
-      [tenantId, phone, name, leadId, assignee, menu ? 'pending' : null],
+      [tenantId, phone, name, leadId, assignee, menu ? 'pending' : null, numberId],
     )
   ).rows[0];
 }
@@ -152,7 +152,7 @@ const unixDate = (s: unknown) => (s && /^\d{1,12}$/.test(String(s)) ? new Date(N
  * A ordem dos avisos pode vir trocada: o fim que chega antes do início cria a ligação já
  * encerrada, e o início que chega depois não a reabre.
  */
-async function processCalls(c: Client, tenantId: string, v: any, names: Map<string, string>) {
+async function processCalls(c: Client, tenantId: string, numberId: string, v: any, names: Map<string, string>) {
   for (const call of Array.isArray(v.calls) ? v.calls : []) {
     if (typeof call?.id !== 'string' || call.id.length > 200) continue;
     const outbound = call.direction === 'BUSINESS_INITIATED' || call.session?.sdp_type === 'answer';
@@ -171,7 +171,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
       );
       if (upd.rowCount) continue;
       // O aviso chegou antes de a API gravar a ligação: grava já com a resposta; a API completa quem ligou
-      const conv = await ensureConversation(c, tenantId, phone, name, false);
+      const conv = await ensureConversation(c, tenantId, numberId, phone, name, false);
       await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_answer, created_at)
          VALUES ($1, $2, $3, 'out', 'calling', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
@@ -180,7 +180,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
     } else if (call.event === 'connect') {
       const sdp = call.session?.sdp_type === 'offer' && typeof call.session.sdp === 'string' ? call.session.sdp : null;
       if (!sdp || sdp.length > 20000) continue;
-      const conv = await ensureConversation(c, tenantId, phone, name, false);
+      const conv = await ensureConversation(c, tenantId, numberId, phone, name, false);
       const ins = await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, sdp_offer, created_at)
          VALUES ($1, $2, $3, 'in', 'ringing', $4, $5) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING RETURNING id`,
@@ -221,7 +221,7 @@ async function processCalls(c: Client, tenantId: string, v: any, names: Map<stri
       // Fim chegou antes do início (ou ligação desconhecida): registra já encerrada
       const exists = (await c.query('SELECT 1 FROM wa_calls WHERE tenant_id = $1 AND wa_call_id = $2', [tenantId, call.id])).rowCount;
       if (exists) continue;
-      const conv = await ensureConversation(c, tenantId, phone, name, false);
+      const conv = await ensureConversation(c, tenantId, numberId, phone, name, false);
       await c.query(
         `INSERT INTO wa_calls (tenant_id, conversation_id, wa_call_id, direction, status, started_at, ended_at, duration_seconds, error, created_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (tenant_id, wa_call_id) DO NOTHING`,
@@ -378,12 +378,13 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
       const phoneNumberId = String(v.metadata.phone_number_id);
       await deps.db.withPlatform(async (c) => {
         const ch = (
-          await c.query(`SELECT tenant_id FROM tenant_channels WHERE channel = 'whatsapp' AND settings->>'phoneNumberId' = $1`, [phoneNumberId])
+          await c.query(`SELECT id, tenant_id FROM wa_numbers WHERE phone_number_id = $1 AND secret_enc IS NOT NULL`, [phoneNumberId])
         ).rows;
         if (ch.length !== 1) return; // número não conectado (ou ambíguo): ignora
         const tenantId = ch[0].tenant_id as string;
+        const numberId = ch[0].id as string;
         const names = new Map<string, string>((Array.isArray(v.contacts) ? v.contacts : []).map((k: any) => [String(k.wa_id), String(k.profile?.name ?? '')]));
-        if (change.field === 'calls') return processCalls(c, tenantId, v, names);
+        if (change.field === 'calls') return processCalls(c, tenantId, numberId, v, names);
 
         for (const m of Array.isArray(v.messages) ? v.messages : []) {
           const phone = canonicalWaPhone(String(m.from ?? ''));
@@ -394,7 +395,7 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
           const name = names.get(String(m.from)) || null;
 
           const settings = (await c.query('SELECT * FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0] ?? null;
-          const conv = await ensureConversation(c, tenantId, phone, name, !!settings?.menu_enabled);
+          const conv = await ensureConversation(c, tenantId, numberId, phone, name, !!settings?.menu_enabled);
           const ins = await c.query(
             `INSERT INTO wa_messages (tenant_id, conversation_id, direction, wa_message_id, type, body, status, created_at)
              VALUES ($1, $2, 'in', $3, $4, $5, 'received', $6) ON CONFLICT (tenant_id, wa_message_id) DO NOTHING RETURNING id`,

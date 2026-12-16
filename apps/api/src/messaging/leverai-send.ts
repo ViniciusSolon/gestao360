@@ -1,6 +1,7 @@
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { loadChannelCreds } from '../modules/channels.js';
+import { loadWaCreds } from '../modules/wa-numbers.js';
 import { inboundReplyTo, textToHtml } from '../modules/email.js';
 import { mailboxConfigOf, type MailboxRow } from './mailbox-sync.js';
 import { ProviderError, type EmailCreds } from './providers.js';
@@ -43,7 +44,7 @@ export async function sendLeverAiWhatsApp(deps: Deps, p: { messageId: string; pa
   const key = deps.config.CHANNEL_SECRETS_KEY;
   if (!(await claim(deps, 'wa_messages', p.messageId))) return;
   const m = (await deps.db.platform.query(
-    `SELECT m.id, m.tenant_id, m.type, m.body, m.template, c.phone, c.last_inbound_at, t.status AS tenant_status
+    `SELECT m.id, m.tenant_id, m.type, m.body, m.template, c.phone, c.last_inbound_at, c.number_id, t.status AS tenant_status
        FROM wa_messages m JOIN wa_conversations c ON c.id = m.conversation_id JOIN tenants t ON t.id = m.tenant_id WHERE m.id = $1`, [p.messageId])).rows[0];
   if (!m) return;
   try {
@@ -53,8 +54,8 @@ export async function sendLeverAiWhatsApp(deps: Deps, p: { messageId: string; pa
     if (m.type === 'text' && !(m.last_inbound_at && Date.now() - new Date(m.last_inbound_at).getTime() < 24 * 3600 * 1000)) {
       return await finish(deps, 'wa_messages', m.id, { ok: false, error: 'Passaram 24 h desde a última mensagem do cliente: só dá para enviar um modelo aprovado.' });
     }
-    const ch = key ? await deps.db.withPlatform((c: Client) => loadChannelCreds(c, m.tenant_id, 'whatsapp', key)) : null;
-    if (!ch || ch.channel !== 'whatsapp') return await finish(deps, 'wa_messages', m.id, { ok: false, error: 'WhatsApp da empresa não está conectado' });
+    const ch = key ? await deps.db.withPlatform((c: Client) => loadWaCreds(c, m.tenant_id, m.number_id, key)) : null;
+    if (!ch) return await finish(deps, 'wa_messages', m.id, { ok: false, error: m.number_id ? 'O número desta conversa está desconectado' : 'WhatsApp da empresa não está conectado' });
     const r = m.type === 'text'
       ? await deps.messaging.sendWhatsAppText(ch.creds, { to: m.phone, text: m.body })
       : await deps.messaging.sendWhatsApp(ch.creds, { to: m.phone, template: m.template, language: p.language || ch.language, params: p.params ?? [] });

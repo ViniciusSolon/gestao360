@@ -17,6 +17,7 @@ export const GROUPS: Record<string, { label: string; base: string }> = {
   agenda: { label: 'Agenda', base: '/app/agenda' },
   propostas: { label: 'Propostas', base: '/app/propostas' },
   leverai: { label: 'LeverAI', base: '/app/leverai' },
+  automacoes: { label: 'Automações', base: '/app/automacoes' },
 };
 
 export const ITEMS: Record<string, { group: string; label: string; to: string }> = {
@@ -38,6 +39,7 @@ export const ITEMS: Record<string, { group: string; label: string; to: string }>
   agenda: { group: 'agenda', label: 'Agenda', to: '/app/agenda' },
   propostas: { group: 'propostas', label: 'Propostas', to: '/app/propostas' },
   leverai: { group: 'leverai', label: 'LeverAI', to: '/app/leverai' },
+  automacoes: { group: 'automacoes', label: 'Automações', to: '/app/automacoes' },
 };
 
 /** Menu do cargo: grupos na ordem, cada um com as abas visíveis na ordem. Grupo sem aba visível some. */

@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useSession } from '../lib/session';
+import { RunAutomationButton } from './RunAutomation';
 import { WaButton } from '../lib/whatsapp';
 import { EmailLeadButton } from './EmailInbox';
 import { usePipelines } from '../lib/pipelines';
@@ -213,6 +214,7 @@ export function LeadDetail() {
       <div className="row between">
         <h1>{lead.name} <span className={`badge ${lead.status}`}>{lead.status}</span></h1>
         <div className="row" style={{ gap: '.5rem' }}>
+          <RunAutomationButton leadId={lead.id} />
           <EmailLeadButton leadId={lead.id} email={lead.email} leadName={lead.name} />
           <Link to={`/app/propostas/nova?leadId=${lead.id}`}><button>Nova proposta</button></Link>
         </div>

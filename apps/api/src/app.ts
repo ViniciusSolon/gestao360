@@ -23,6 +23,7 @@ import { tagRoutes } from './modules/tags.js';
 import { waLibraryRoutes } from './modules/wa-library.js';
 import { waNumberRoutes } from './modules/wa-numbers.js';
 import { prospectRoutes } from './modules/prospect.js';
+import { automationRoutes } from './modules/automations.js';
 import { carteiraRoutes } from './modules/carteira.js';
 import { emailRoutes } from './modules/email.js';
 import { mailboxRoutes } from './modules/mailboxes.js';
@@ -108,6 +109,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await waLibraryRoutes(api, deps);
         await waNumberRoutes(api, deps);
         await prospectRoutes(api, deps);
+        await automationRoutes(api, deps);
         await emailRoutes(api, deps);
         await mailboxRoutes(api, deps);
         await accessRoutes(api, deps);

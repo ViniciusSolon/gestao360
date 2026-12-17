@@ -8,6 +8,7 @@ import { runCarteiraAutomations } from './carteira.js';
 import { syncMailboxes } from '../messaging/mailbox-sync.js';
 import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
 import { huntStep } from '../prospect/hunt.js';
+import { automationStep, dispatchAutomationEvent } from '../automation/engine.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -25,6 +26,9 @@ export const handlers: Record<string, Handler> = {
   'whatsapp.auto_reply': (deps, p) => sendLeverAiWhatsApp(deps, p),
   // Caçadas: uma chamada ao Google por passo; o passo agenda o próximo
   'prospect.step': (deps, p) => huntStep(deps, p),
+  // Automações: o evento cria a execução; cada passo executa blocos e agenda a espera
+  'automation.event': (deps, p) => dispatchAutomationEvent(deps, p),
+  'automation.step': (deps, p) => automationStep(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 

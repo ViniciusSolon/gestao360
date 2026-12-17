@@ -28,8 +28,9 @@ export const ACCESS_ITEMS: AccessItem[] = [
   { key: 'agenda', group: 'agenda', min: 'seller', floor: 'seller' },
   { key: 'propostas', group: 'propostas', min: 'seller', floor: 'seller' },
   { key: 'leverai', group: 'leverai', min: 'seller', floor: 'seller' },
+  { key: 'automacoes', group: 'automacoes', min: 'manager', floor: 'manager' },
 ];
-export const ACCESS_GROUPS = ['atendimento', 'carteira', 'indicadores', 'marketing', 'organizacao', 'funil', 'cadastros', 'agenda', 'propostas', 'leverai'];
+export const ACCESS_GROUPS = ['atendimento', 'carteira', 'indicadores', 'marketing', 'organizacao', 'funil', 'cadastros', 'agenda', 'propostas', 'leverai', 'automacoes'];
 export const CONFIG_ROLES = ['seller', 'manager', 'admin'] as const;
 export type ConfigRole = (typeof CONFIG_ROLES)[number];
 const BY_KEY = new Map(ACCESS_ITEMS.map((i) => [i.key, i]));

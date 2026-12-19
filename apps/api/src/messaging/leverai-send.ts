@@ -1,7 +1,7 @@
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { loadChannelCreds } from '../modules/channels.js';
-import { loadWaCreds } from '../modules/wa-numbers.js';
+import { loadWaCreds, windowOpenSql } from '../modules/wa-numbers.js';
 import { inboundReplyTo, textToHtml } from '../modules/email.js';
 import { mailboxConfigOf, type MailboxRow } from './mailbox-sync.js';
 import { ProviderError, type EmailCreds } from './providers.js';
@@ -44,14 +44,16 @@ export async function sendLeverAiWhatsApp(deps: Deps, p: { messageId: string; pa
   const key = deps.config.CHANNEL_SECRETS_KEY;
   if (!(await claim(deps, 'wa_messages', p.messageId))) return;
   const m = (await deps.db.platform.query(
-    `SELECT m.id, m.tenant_id, m.type, m.body, m.template, c.phone, c.last_inbound_at, c.number_id, t.status AS tenant_status
-       FROM wa_messages m JOIN wa_conversations c ON c.id = m.conversation_id JOIN tenants t ON t.id = m.tenant_id WHERE m.id = $1`, [p.messageId])).rows[0];
+    `SELECT m.id, m.tenant_id, m.type, m.body, m.template, c.phone, c.last_inbound_at, c.number_id, t.status AS tenant_status,
+            ${windowOpenSql('c', 'n')} AS window_open
+       FROM wa_messages m JOIN wa_conversations c ON c.id = m.conversation_id JOIN tenants t ON t.id = m.tenant_id
+       LEFT JOIN wa_numbers n ON n.id = c.number_id WHERE m.id = $1`, [p.messageId])).rows[0];
   if (!m) return;
   try {
     if (!ACTIVE_TENANT.includes(m.tenant_status)) return await finish(deps, 'wa_messages', m.id, { ok: false, error: 'Conta suspensa ou cancelada' });
     const opted = await deps.db.platform.query(`SELECT 1 FROM contact_opt_outs WHERE tenant_id = $1 AND channel = 'whatsapp' AND address = $2`, [m.tenant_id, m.phone]);
     if (opted.rowCount) return await finish(deps, 'wa_messages', m.id, { ok: false, error: 'O contato pediu para não receber mensagens' });
-    if (m.type === 'text' && !(m.last_inbound_at && Date.now() - new Date(m.last_inbound_at).getTime() < 24 * 3600 * 1000)) {
+    if (m.type === 'text' && !m.window_open) {
       return await finish(deps, 'wa_messages', m.id, { ok: false, error: 'Passaram 24 h desde a última mensagem do cliente: só dá para enviar um modelo aprovado.' });
     }
     const ch = key ? await deps.db.withPlatform((c: Client) => loadWaCreds(c, m.tenant_id, m.number_id, key)) : null;

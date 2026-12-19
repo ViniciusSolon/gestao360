@@ -3,6 +3,7 @@ import { syncSubscription } from '../billing/sync.js';
 import { templates } from '../email/email.js';
 import { dispatchCampaign } from '../messaging/dispatch.js';
 import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
+import { processEvolutionWebhook } from '../messaging/evolution-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
 import { syncMailboxes } from '../messaging/mailbox-sync.js';
@@ -19,6 +20,7 @@ export const handlers: Record<string, Handler> = {
   'email.owner_access': (deps, p) => deps.email.send({ to: p.to, ...templates.ownerAccess(p) }),
   'email.password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.passwordReset(p) }),
   'whatsapp.webhook': (deps, p) => processWhatsAppWebhook(deps, p),
+  'whatsapp.evolution': (deps, p) => processEvolutionWebhook(deps, p),
   'email.received': (deps, p) => processEmailReceived(deps, p),
   'leverai.whatsapp': (deps, p) => sendLeverAiWhatsApp(deps, p),
   'leverai.email': (deps, p) => sendLeverAiEmail(deps, p),

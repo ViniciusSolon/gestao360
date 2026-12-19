@@ -36,6 +36,8 @@ interface CallRow {
 }
 interface ConvDetail extends ConvRow {
   window_open: boolean; window_closes_at: string | null; number_display?: string | null;
+  /** 'evolution' = número por QR Code (não oficial): só texto, sem ligações nem modelos. */
+  number_provider?: 'meta' | 'evolution' | null;
   lead: { id: string; name: string; company: string | null; email: string | null; phone: string | null; status: string; value_cents: number; stage_id: string; stage_name: string; owner_name: string | null; tags: Tag[] } | null;
   messages: Msg[];
   calls: CallRow[];
@@ -558,6 +560,7 @@ function Thread({ id, isMgr, multi = false, libVersion = 0, onBack, onChanged, o
   if (!conv) return <section className="inbox-thread"><p className="muted">Carregando…</p></section>;
   const name = convName(conv);
   const waiting = conv.status === 'open' && !conv.assigned_to;
+  const official = conv.number_provider !== 'evolution';
 
   return (
     <>
@@ -576,7 +579,7 @@ function Thread({ id, isMgr, multi = false, libVersion = 0, onBack, onChanged, o
           </div>
           <div className="row nowrap" style={{ gap: '.4rem' }}>
             <button type="button" className="secondary sm wa-side-toggle" aria-expanded={showSide} onClick={() => setShowSide(!showSide)}>Lead</button>
-            {perm?.canCall && !(waiting && !isMgr) && (
+            {perm?.canCall && official && !(waiting && !isMgr) && (
               <button type="button" className="sm call-accept" title="Ligar pelo WhatsApp"
                 onClick={() => startWhatsAppCall({ conversationId: conv.id, phone: conv.phone, name })}>📞 Ligar</button>
             )}
@@ -619,7 +622,7 @@ function Thread({ id, isMgr, multi = false, libVersion = 0, onBack, onChanged, o
           </div>
         )}
         {(patch.error || claim.error) && <p className="error" style={{ margin: '.5rem 1rem' }}>{patch.error || claim.error}</p>}
-        {perm && !(waiting && !isMgr) && <CallBar perm={perm} windowOpen={conv.window_open} busy={askPerm.busy || sendCallBtn.busy}
+        {perm && official && !(waiting && !isMgr) && <CallBar perm={perm} windowOpen={conv.window_open} busy={askPerm.busy || sendCallBtn.busy}
           onAsk={() => askPerm.run()} onButton={() => sendCallBtn.run()}
           note={askPerm.error || sendCallBtn.error || callMsg} isError={!!(askPerm.error || sendCallBtn.error)} />}
 
@@ -741,7 +744,7 @@ function Thread({ id, isMgr, multi = false, libVersion = 0, onBack, onChanged, o
             <Link to={`/app/propostas/nova?leadId=${conv.lead.id}`}><button type="button" className="sm" style={{ width: '100%' }}>Nova proposta</button></Link>
           </div>
         )}
-        {conv.window_open && conv.window_closes_at && (
+        {conv.window_open && official && conv.window_closes_at && (
           <p className="muted" style={{ fontSize: '.8rem', marginTop: '1rem' }}>
             Conversa livre até {new Date(conv.window_closes_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.
           </p>

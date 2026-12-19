@@ -46,7 +46,7 @@ describe('Conectar com a Meta (cadastro incorporado)', () => {
   it('entrega só os ids públicos, e só para administrador', async () => {
     const s = await signup(t.app, { planCode: 'pro' });
     const r = await call(t.app, s, 'GET', '/api/whatsapp/meta-signup');
-    expect(r.json()).toEqual({ ready: true, appId: APP_ID, configId: CONFIG_ID, graphVersion: 'v23.0' });
+    expect(r.json()).toEqual({ ready: true, appId: APP_ID, configId: CONFIG_ID, graphVersion: 'v23.0', unofficialReady: false });
     expect(r.body).not.toContain(APP_SECRET);
     const seller = await addMember(t.app, s, 'seller');
     expect((await call(t.app, seller, 'GET', '/api/whatsapp/meta-signup')).statusCode).toBe(403);

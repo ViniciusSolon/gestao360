@@ -68,6 +68,11 @@ const schema = z
     // também os recebe. Vazios = o botão fica como "indisponível".
     WHATSAPP_APP_ID: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().regex(/^\d{5,30}$/).optional()),
     WHATSAPP_ES_CONFIG_ID: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().regex(/^\d{5,30}$/).optional()),
+    // Conexão não oficial (QR Code) pela EvolutionAPI interna. Sem a chave = opção desligada.
+    EVOLUTION_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(32).max(200).optional()),
+    EVOLUTION_URL: z.string().url().default('http://evolution:8080'),
+    /** Para onde a EvolutionAPI manda os avisos (rede interna; o nginx bloqueia esse caminho de fora). */
+    EVOLUTION_WEBHOOK_URL: z.string().url().default('http://api:3333/api/webhooks/evolution'),
     WHATSAPP_VERIFY_TOKEN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).max(200).optional()),
     /**
      * Caixa de e-mail do Atendimento (recebimento pela Resend, conta da plataforma).

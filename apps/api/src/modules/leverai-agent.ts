@@ -18,7 +18,7 @@ import { newToken } from '../messaging/email-inbox.js';
 import { newMessageId } from '../messaging/mailbox.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { requireChannelKey } from './channels.js';
-import { ensureOutboundConversation } from './wa-numbers.js';
+import { ensureOutboundConversation, windowOpenSql } from './wa-numbers.js';
 
 /**
  * LeverAI modo Agente (migration 031).
@@ -331,7 +331,7 @@ export const ACTION_TOOLS: AgentTool[] = [
       const phones = leads.map((l) => normalizeBrPhone(l.phone)).filter((x): x is string => !!x);
       const opted = new Set((await c.query(`SELECT address FROM contact_opt_outs WHERE channel = 'whatsapp' AND address = ANY($1)`, [phones])).rows.map((r) => r.address));
       const windowOpen = new Set((await c.query(
-        `SELECT phone FROM wa_conversations WHERE phone = ANY($1) AND last_inbound_at > now() - interval '24 hours'`, [phones])).rows.map((r) => r.phone));
+        `SELECT w.phone FROM wa_conversations w LEFT JOIN wa_numbers n ON n.id = w.number_id WHERE w.phone = ANY($1) AND ${windowOpenSql('w', 'n')}`, [phones])).rows.map((r) => r.phone));
       const seen = new Set<string>();
       const rows: ActionCard['rows'] = [];
       const targets: PickedLead[] = [];
@@ -492,7 +492,7 @@ async function queueWhatsApp(c: Client, a: TenantAuth, p: any): Promise<ExecResu
     const conv = await ensureOutboundConversation(c, a, { phone, name: String(lead.name), leadId: lead.id, assignee });
     if (!conv) throw conflict('A conversa de WhatsApp deste contato está com outro vendedor');
     await takeIfUnassigned(c, a, conv);
-    if (p.text && !(conv.last_inbound_at && Date.now() - new Date(conv.last_inbound_at).getTime() < 24 * 3600 * 1000)) {
+    if (p.text && !conv.window_open) {
       throw unprocessable('Fora da janela de 24 h: só dá para enviar um modelo aprovado');
     }
     const v = varsFor(lead);

@@ -8,8 +8,11 @@ export function createGateway(config: Config): BillingGateway {
 }
 
 export function createMessaging(config: Config): MessagingProviders {
-  if (config.MESSAGING_MODE !== 'fake') return new LiveProviders(config.WHATSAPP_GRAPH_VERSION);
+  if (config.MESSAGING_MODE !== 'fake') {
+    return new LiveProviders(config.WHATSAPP_GRAPH_VERSION, config.EVOLUTION_API_KEY ? { url: config.EVOLUTION_URL, apiKey: config.EVOLUTION_API_KEY } : null);
+  }
   const f = new FakeProviders();
+  f.evoAutoOpenAfter = 3;
   // Desenvolvimento: uma conta do WhatsApp simulada para testar o "Conectar com a Meta" e os modelos
   f.metaWabas.set('1000000000001', {
     phones: [{ id: '1000000000101', displayNumber: '5521999990101', verifiedName: 'Loja Demonstração' }],

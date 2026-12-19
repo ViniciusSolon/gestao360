@@ -8,7 +8,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { requireChannelKey } from './channels.js';
-import { ensureOutboundConversation, loadWaCreds, numberLabelSql } from './wa-numbers.js';
+import { ensureOutboundConversation, loadWaCreds, numberLabelSql, windowOpenSql } from './wa-numbers.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { loadVisibleLead, updateLead } from './leads.js';
 import { audit } from '../lib/limits.js';
@@ -167,7 +167,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       (await c.query(
         `SELECT w.id, w.phone, w.contact_name, w.lead_id, l.name AS lead_name, w.assigned_to, u.name AS assigned_name,
                 w.status, w.unread_count, w.last_message_at, w.last_message_preview, w.last_inbound_at,
-                (w.last_inbound_at > now() - interval '24 hours') AS window_open,
+                ${windowOpenSql('w', 'n')} AS window_open, n.provider AS number_provider,
                 s.id AS stage_id, s.name AS stage_name, s.kind AS stage_kind, ${tagsJsonSql('l')} AS tags,
                 w.number_id, ${numberLabelSql('n')} AS number_name, (n.secret_enc IS NOT NULL) AS number_connected
            FROM wa_conversations w
@@ -231,7 +231,7 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         : null;
       const assignee = conv.assigned_to ? await c.query('SELECT name FROM users WHERE id = $1', [conv.assigned_to]) : null;
       const num = conv.number_id
-        ? (await c.query(`SELECT ${numberLabelSql('n')} AS name, n.display_phone, (n.secret_enc IS NOT NULL) AS connected FROM wa_numbers n WHERE n.id = $1`, [conv.number_id])).rows[0]
+        ? (await c.query(`SELECT ${numberLabelSql('n')} AS name, n.display_phone, n.provider, (n.secret_enc IS NOT NULL) AS connected FROM wa_numbers n WHERE n.id = $1`, [conv.number_id])).rows[0]
         : null;
       const calls = await c.query(
         `SELECT k.id, k.direction, k.status, k.created_at, k.started_at, k.ended_at, k.duration_seconds, u.name AS answered_by_name
@@ -244,7 +244,8 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
         number_name: num?.name ?? null,
         number_display: num?.display_phone ?? null,
         number_connected: num ? !!num.connected : false,
-        window_open: windowOpen(conv.last_inbound_at),
+        window_open: windowOpen(conv.last_inbound_at) || num?.provider === 'evolution',
+        number_provider: num?.provider ?? null,
         window_closes_at: conv.last_inbound_at ? new Date(new Date(conv.last_inbound_at).getTime() + WINDOW_MS) : null,
         lead: lead?.rows[0] ? { ...lead.rows[0], tags: await leadTags(c, lead.rows[0].id) } : null,
         messages: messages.rows.map((m) => ({ ...m, id: String(m.id) })),
@@ -275,10 +276,14 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       // Sem trava primeiro: em "Novos" o vendedor vê mas não pode travar (é gravação)
       requireStarted(a, await loadConversation(c, id));
       const conv = await loadConversation(c, id, true);
-      if (kind !== 'template' && !windowOpen(conv.last_inbound_at)) {
+      const ch = await convCreds(c, a, conv, key);
+      // número por QR Code: sem janela de 24 h, mas também sem modelos e ligações
+      if (ch.creds.provider === 'evolution' && kind !== 'text') {
+        throw unprocessable('Este número é não oficial (QR Code): só envia texto. Modelos e ligações só pelo WhatsApp oficial.', 'not_official');
+      }
+      if (kind !== 'template' && ch.creds.provider !== 'evolution' && !windowOpen(conv.last_inbound_at)) {
         throw unprocessable('Passaram 24 h desde a última mensagem do cliente. Pela regra do WhatsApp, agora só dá para enviar um modelo aprovado.', 'window_closed');
       }
-      const ch = await convCreds(c, a, conv, key);
       const { body, template } = build(conv);
       const msg = (await c.query(
         `INSERT INTO wa_messages (tenant_id, conversation_id, direction, type, body, template, status, sent_by)

@@ -40,7 +40,26 @@ export interface WhatsAppCallPermission {
 export interface WhatsAppCallAction { callId: string; action: 'pre_accept' | 'accept' | 'reject' | 'terminate'; sdp?: string }
 
 export interface EmailCreds { apiKey: string; fromEmail: string; fromName: string }
-export interface WhatsAppCreds { accessToken: string; phoneNumberId: string }
+/**
+ * Credenciais de um número. `provider` 'evolution' = conexão não oficial (QR Code pela
+ * EvolutionAPI): `instance` é o nome da instância e `accessToken` a chave dela.
+ */
+export interface WhatsAppCreds { accessToken: string; phoneNumberId: string; provider?: 'meta' | 'evolution'; instance?: string }
+
+/** Estado de uma conexão não oficial na EvolutionAPI. */
+export interface EvoStatus { state: 'qr' | 'connecting' | 'open' | 'close'; qr: string | null; pairingCode: string | null }
+
+/** Funções da EvolutionAPI (servidor interno, conexão não oficial por QR Code). */
+export interface EvolutionSetup {
+  /** Cria a instância com o webhook interno (o token vai num cabeçalho). Devolve a chave da instância. */
+  evoCreate(instance: string, webhook: { url: string; token: string }): Promise<{ key: string }>;
+  /** Pede/atualiza o QR Code (ou diz que já está conectado). */
+  evoConnect(instance: string, key: string): Promise<EvoStatus>;
+  evoLogout(instance: string, key: string): Promise<void>;
+  evoDelete(instance: string): Promise<void>;
+}
+const NOT_OFFICIAL = 'Número não oficial (QR Code): só envia texto. Modelos, campanhas e ligações só pelo WhatsApp oficial.';
+const isEvo = (c: WhatsAppCreds) => c.provider === 'evolution';
 export interface SmsCreds { apiToken: string; from: string }
 
 export interface SendResult { id: string }
@@ -110,7 +129,7 @@ export function parseMetaTemplate(j: any): MetaTemplate | null {
   };
 }
 
-export interface MessagingProviders extends MetaSetup {
+export interface MessagingProviders extends MetaSetup, EvolutionSetup {
   readonly mode: 'live' | 'fake';
   sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string): Promise<SendResult>;
   /** Conteúdo de um e-mail recebido (conta de recebimento da plataforma). */
@@ -223,7 +242,60 @@ export function parseReceivedEmail(j: any): ReceivedEmail {
 
 export class LiveProviders implements MessagingProviders {
   readonly mode = 'live' as const;
-  constructor(private readonly graphVersion: string) {}
+  constructor(private readonly graphVersion: string, private readonly evo: { url: string; apiKey: string } | null = null) {}
+
+  // ---------- EvolutionAPI (conexão não oficial) ----------
+  private evoBase() {
+    if (!this.evo) throw new ProviderError('A conexão não oficial não está ativada no servidor');
+    return this.evo.url.replace(/\/+$/, '');
+  }
+  private async evoCall(method: 'GET' | 'POST' | 'DELETE', path: string, key: string, body?: unknown) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetch(`${this.evoBase()}${path}`, {
+        method, signal: ctrl.signal,
+        headers: { apikey: key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let json: any = null;
+      try { json = text ? JSON.parse(text) : null; } catch { /* não-JSON */ }
+      if (!res.ok) {
+        const msg = json?.response?.message ?? json?.message ?? json?.error ?? 'erro';
+        throw new ProviderError(`Servidor de QR Code ${res.status}: ${String(Array.isArray(msg) ? msg[0] : msg).slice(0, 200)}`, res.status);
+      }
+      return json;
+    } catch (e) {
+      if (e instanceof ProviderError) throw e;
+      throw new ProviderError((e as Error).name === 'AbortError' ? 'O servidor de QR Code não respondeu a tempo' : 'O servidor de QR Code está fora do ar');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async evoCreate(instance: string, webhook: { url: string; token: string }) {
+    const j = await this.evoCall('POST', '/instance/create', this.evo?.apiKey ?? '', {
+      instanceName: instance, integration: 'WHATSAPP-BAILEYS', qrcode: false,
+      groupsIgnore: true, rejectCall: false, alwaysOnline: false, readMessages: false, readStatus: false, syncFullHistory: false,
+      webhook: { enabled: true, url: webhook.url, byEvents: false, base64: false, headers: { 'x-lever-token': webhook.token },
+        events: ['CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE'] },
+    });
+    const key = typeof j?.hash === 'string' ? j.hash : j?.hash?.apikey;
+    if (typeof key !== 'string' || key.length < 8) throw new ProviderError('O servidor de QR Code não devolveu a chave da instância');
+    return { key };
+  }
+  async evoConnect(instance: string, key: string): Promise<EvoStatus> {
+    const j = await this.evoCall('GET', `/instance/connect/${encodeURIComponent(instance)}`, key);
+    if (j?.instance?.state === 'open') return { state: 'open', qr: null, pairingCode: null };
+    const qr = typeof j?.base64 === 'string' && j.base64.startsWith('data:image/') ? j.base64 : null;
+    return { state: qr ? 'qr' : 'connecting', qr, pairingCode: typeof j?.pairingCode === 'string' ? j.pairingCode : null };
+  }
+  async evoLogout(instance: string, key: string) {
+    await this.evoCall('DELETE', `/instance/logout/${encodeURIComponent(instance)}`, key);
+  }
+  async evoDelete(instance: string) {
+    await this.evoCall('DELETE', `/instance/delete/${encodeURIComponent(instance)}`, this.evo?.apiKey ?? '');
+  }
 
   verifyMailbox(c: MailboxConfig) { return liveVerifyMailbox(c); }
   fetchMailbox(c: MailboxConfig, s: MailboxState, o?: FetchOptions) { return liveFetchMailbox(c, s, o); }
@@ -252,6 +324,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/messages`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -272,6 +345,12 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText) {
+    if (isEvo(c)) {
+      const j = await this.evoCall('POST', `/message/sendText/${encodeURIComponent(c.instance ?? '')}`, c.accessToken, { number: m.to, text: m.text });
+      const id = j?.key?.id;
+      if (typeof id !== 'string' || !id) throw new ProviderError('O servidor de QR Code não confirmou o envio');
+      return { id: id.slice(0, 200) };
+    }
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/messages`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -283,6 +362,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async whatsAppCallAction(c: WhatsAppCreds, a: WhatsAppCallAction) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/calls`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -297,6 +377,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async getWhatsAppCalling(c: WhatsAppCreds) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const auth = { Authorization: `Bearer ${c.accessToken}` };
     const base = `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}`;
     const r = await getJson(`${base}/settings`, auth);
@@ -311,6 +392,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async getWhatsAppNumberInfo(c: WhatsAppCreds): Promise<WhatsAppNumberInfo> {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await getJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}?fields=display_phone_number,verified_name,quality_rating`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -326,6 +408,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async startWhatsAppCall(c: WhatsAppCreds, m: { to: string; sdp: string }) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/calls`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -339,6 +422,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async getWhatsAppCallPermission(c: WhatsAppCreds, to: string) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await getJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/call_permissions?user_wa_id=${encodeURIComponent(to)}`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -348,6 +432,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async sendWhatsAppCallMessage(c: WhatsAppCreds, m: WhatsAppCallMessage) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const interactive = m.kind === 'call_permission'
       ? { type: 'call_permission_request', action: { name: 'call_permission_request' }, body: { text: m.text } }
       : { type: 'voice_call', body: { text: m.text }, action: { name: 'voice_call', parameters: { display_text: m.buttonText } } };
@@ -362,6 +447,7 @@ export class LiveProviders implements MessagingProviders {
   }
 
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     const r = await postJson(
       `https://graph.facebook.com/${this.graphVersion}/${encodeURIComponent(c.phoneNumberId)}/settings`,
       { Authorization: `Bearer ${c.accessToken}` },
@@ -476,12 +562,20 @@ export class FakeProviders implements MessagingProviders {
     return e;
   }
   async sendWhatsApp(c: WhatsAppCreds, m: WhatsAppMessage) {
+    if (isEvo(c)) throw new ProviderError(NOT_OFFICIAL, 400);
     this.maybeFail(m.to);
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m, from: c.phoneNumberId });
     return { id: `fake-wa-${this.nextId()}` };
   }
   async sendWhatsAppText(c: WhatsAppCreds, m: WhatsAppText) {
     this.maybeFail(m.to);
+    if (isEvo(c)) {
+      const inst = this.evoInstances.get(c.instance ?? '');
+      if (!inst || inst.key !== c.accessToken) throw new ProviderError('Servidor de QR Code 401: Unauthorized', 401);
+      if (inst.state !== 'open') throw new ProviderError('Servidor de QR Code 400: instância não conectada', 400);
+      this.sent.push({ channel: 'whatsapp', to: m.to, payload: m, from: c.instance });
+      return { id: `3EB0${this.nextId().replace(/[^a-z0-9]/gi, '').toUpperCase()}` };
+    }
     this.sent.push({ channel: 'whatsapp', to: m.to, payload: m, from: c.phoneNumberId });
     return { id: `fake-wa-${this.nextId()}` };
   }
@@ -535,6 +629,39 @@ export class FakeProviders implements MessagingProviders {
    * Código com "invalido" = recusado; `metaGrants` limita as contas que um código libera
    * (padrão: todas); `metaRegisterFail` = números cujo registro a Meta recusa.
    */
+  /** EvolutionAPI simulada: instâncias criadas (com o webhook) e o estado de cada uma. */
+  evoInstances = new Map<string, { key: string; webhook: { url: string; token: string }; state: EvoStatus['state'] }>();
+  evoDown = false;
+  private evoUp() { if (this.evoDown) throw new ProviderError('O servidor de QR Code está fora do ar'); }
+  async evoCreate(instance: string, webhook: { url: string; token: string }) {
+    this.evoUp();
+    const key = `EVOKEY-${this.nextId()}`;
+    this.evoInstances.set(instance, { key, webhook, state: 'qr' });
+    return { key };
+  }
+  async evoConnect(instance: string, key: string): Promise<EvoStatus> {
+    this.evoUp();
+    const i = this.evoInstances.get(instance);
+    if (!i || i.key !== key) throw new ProviderError('Servidor de QR Code 401: Unauthorized', 401);
+    if (i.state === 'open') return { state: 'open', qr: null, pairingCode: null };
+    // só no ambiente de dev: simula o celular lendo o QR depois de algumas consultas
+    if (this.evoAutoOpenAfter > 0 && (this.evoPolls.set(instance, (this.evoPolls.get(instance) ?? 0) + 1).get(instance)! >= this.evoAutoOpenAfter)) {
+      i.state = 'open';
+      return { state: 'open', qr: null, pairingCode: null };
+    }
+    i.state = 'qr';
+    return { state: 'qr', qr: 'data:image/png;base64,iVBORw0KGgo=', pairingCode: null };
+  }
+  async evoLogout(instance: string, key: string) {
+    this.evoUp();
+    const i = this.evoInstances.get(instance);
+    if (i && i.key === key) { i.state = 'close'; this.evoPolls.delete(instance); }
+  }
+  async evoDelete(instance: string) { this.evoUp(); this.evoInstances.delete(instance); }
+  /** Dev: quantas consultas ao QR até “conectar” sozinho (0 = nunca; os testes mudam o estado direto). */
+  evoAutoOpenAfter = 0;
+  private evoPolls = new Map<string, number>();
+
   metaWabas = new Map<string, { phones: WabaPhone[]; templates: MetaTemplate[] }>();
   metaGrants = new Map<string, string[]>();
   metaRegisterFail = new Set<string>();

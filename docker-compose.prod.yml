@@ -36,6 +36,9 @@ services:
   web:
     restart: unless-stopped
 
+  evolution:
+    restart: unless-stopped
+
 volumes:
   caddy_data:
   caddy_config:

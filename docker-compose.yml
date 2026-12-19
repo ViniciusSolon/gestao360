@@ -24,6 +24,7 @@ services:
     command: >
       psql -h postgres -U postgres -v db=gestao360
       -v owner_pw=${DB_OWNER_PASSWORD:?} -v app_pw=${DB_APP_PASSWORD:?} -v platform_pw=${DB_PLATFORM_PASSWORD:?}
+      -v evo_pw=${EVOLUTION_DB_PASSWORD:-}
       -f /scripts/db-bootstrap.sql
 
   migrate:
@@ -66,6 +67,8 @@ services:
       # "Conectar com a Meta" (cadastro incorporado). IDs públicos do app da Lever na Meta (não são segredo).
       WHATSAPP_APP_ID: ${WHATSAPP_APP_ID:-3871576319686141}
       WHATSAPP_ES_CONFIG_ID: ${WHATSAPP_ES_CONFIG_ID:-2126850984701425}
+      # WhatsApp não oficial (QR Code). Vazia = opção desligada. Só no .env da VPS.
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
       # LeverAI (assistente). Vazia = aba mostra "ainda não ativado". Chave só no .env da VPS.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LEVERAI_MODEL: ${LEVERAI_MODEL:-gpt-5.4-nano,gpt-5-nano,gpt-4.1-nano}
@@ -91,6 +94,55 @@ services:
       DATABASE_PLATFORM_URL: postgres://g360_platform:${DB_PLATFORM_PASSWORD:?}@postgres:5432/gestao360
     command: ["npx", "tsx", "src/worker.ts"]
 
+  # WhatsApp NÃO OFICIAL por QR Code (EvolutionAPI). Só sobe com COMPOSE_PROFILES=evolution
+  # no .env. Sem porta publicada: só a API e o worker falam com ele pela rede interna.
+  # Sem Redis (cache local); banco próprio "evolution" no mesmo Postgres (scripts/db-bootstrap.sql).
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.7
+    profiles: [evolution]
+    depends_on: { bootstrap: { condition: service_completed_successfully } }
+    mem_limit: 768m
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://evolution:8080
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:${EVOLUTION_DB_PASSWORD:-}@postgres:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: lever360
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      # guarda a mensagem só para a EvolutionAPI achar o status (entregue/lido) depois
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      TELEMETRY_ENABLED: "false"
+      PROMETHEUS_METRICS: "false"
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      RABBITMQ_ENABLED: "false"
+      SQS_ENABLED: "false"
+      WEBSOCKET_ENABLED: "false"
+      S3_ENABLED: "false"
+      CHATWOOT_ENABLED: "false"
+      OPENAI_ENABLED: "false"
+      DIFY_ENABLED: "false"
+      TYPEBOT_ENABLED: "false"
+      CORS_ORIGIN: http://api:3333
+      CONFIG_SESSION_PHONE_CLIENT: Lever 360
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      QRCODE_LIMIT: "30"
+      DEL_INSTANCE: "false"
+      LOG_LEVEL: ERROR,WARN
+      LOG_BAILEYS: error
+    # recusa subir com a chave fraca ou vazia (o padrão da imagem é uma chave pública de exemplo)
+    entrypoint: ["/bin/bash", "-c", "[ $${#AUTHENTICATION_API_KEY} -ge 32 ] || { echo 'Defina EVOLUTION_API_KEY (32+ caracteres) no .env'; exit 1; }; . ./Docker/scripts/deploy_database.sh && npm run start:prod"]
+    volumes: [evolution_instances:/evolution/instances]
+
   web:
     build: ./apps/web
     depends_on: [api, api-platform]
@@ -99,3 +151,4 @@ services:
 
 volumes:
   pgdata:
+  evolution_instances:

@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
@@ -8,7 +8,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
-import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
+import { ProviderError, type EvoStatus, type WhatsAppCreds } from '../messaging/providers.js';
 import { requireChannelKey } from './channels.js';
 import { guard, idParam, params } from './common.js';
 
@@ -34,7 +34,8 @@ export async function waConnected(c: Client, tenantId?: string) {
 /** Número usado quando ninguém escolhe: o principal, se conectado; senão o primeiro conectado. */
 export async function defaultNumberId(c: Client, tenantId: string): Promise<string | null> {
   return (await c.query(
-    `SELECT id FROM wa_numbers WHERE tenant_id = $1 AND secret_enc IS NOT NULL ORDER BY is_default DESC, created_at LIMIT 1`,
+    // o QR Code (não oficial) nunca é o principal; só é usado sem nenhum número oficial conectado
+    `SELECT id FROM wa_numbers WHERE tenant_id = $1 AND secret_enc IS NOT NULL ORDER BY is_default DESC, (provider = 'meta') DESC, created_at LIMIT 1`,
     [tenantId],
   )).rows[0]?.id ?? null;
 }
@@ -47,11 +48,14 @@ export async function loadWaCreds(c: Client, tenantId: string, numberId: string 
   const id = numberId ?? (await defaultNumberId(c, tenantId));
   if (!id) return null;
   const r = (await c.query(
-    'SELECT id, phone_number_id, default_language, secret_enc FROM wa_numbers WHERE tenant_id = $1 AND id = $2 AND secret_enc IS NOT NULL',
+    'SELECT id, provider, evo_instance, phone_number_id, default_language, secret_enc FROM wa_numbers WHERE tenant_id = $1 AND id = $2 AND secret_enc IS NOT NULL',
     [tenantId, id],
   )).rows[0];
   if (!r) return null;
-  return { numberId: r.id, creds: { accessToken: openSecret(r.secret_enc, key), phoneNumberId: r.phone_number_id }, language: r.default_language };
+  const creds: WhatsAppCreds = r.provider === 'evolution'
+    ? { provider: 'evolution', instance: r.evo_instance, accessToken: openSecret(r.secret_enc, key), phoneNumberId: '' }
+    : { accessToken: openSecret(r.secret_enc, key), phoneNumberId: r.phone_number_id };
+  return { numberId: r.id, creds, language: r.default_language };
 }
 
 /**
@@ -82,11 +86,25 @@ export async function ensureOutboundConversation(
     [a.tenantId, numberId, o.phone, o.name ? o.name.slice(0, 120) : null, o.leadId, o.assignee],
   );
   return (await c.query(
-    `SELECT id, assigned_to, last_inbound_at, (last_inbound_at > now() - interval '24 hours') AS window_open
-       FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 AND phone = $3`,
+    `SELECT w.id, w.assigned_to, w.last_inbound_at, ${windowOpenSql('w', 'n')} AS window_open
+       FROM wa_conversations w JOIN wa_numbers n ON n.id = w.number_id WHERE w.tenant_id = $1 AND w.number_id = $2 AND w.phone = $3`,
     [a.tenantId, numberId, o.phone],
   )).rows[0] ?? null;
 }
+
+/**
+ * Pode mandar texto livre? Na Meta, só até 24 h depois da última mensagem do cliente. No
+ * número não oficial (QR Code) essa regra não existe.
+ */
+export const windowOpenSql = (conv: string, num: string) =>
+  `(${conv}.last_inbound_at > now() - interval '24 hours' OR coalesce(${num}.provider = 'evolution', false))`;
+
+const unofficialBody = z.object({
+  label: z.string().trim().max(60).optional().nullable().transform((v) => v || null),
+  /** O dono marcou "Entendo e aceito os riscos" */
+  acceptRisk: z.literal(true, { message: 'É preciso aceitar o termo de risco' }),
+});
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 const token = z.string().trim().min(8).max(2000);
 const wabaId = z.string().trim().regex(/^\d{5,30}$/, 'ID da conta do WhatsApp (WABA): só números');
@@ -115,7 +133,7 @@ const metaBody = z.object({
 });
 const testBody = z.object({ to: z.string().trim().min(8).max(30), template: z.string().trim().regex(/^[a-z0-9_]{1,512}$/).optional() });
 
-const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, waba_id, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
+const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, waba_id, evo_state, risk_accepted_at, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
   is_default, display_phone, verified_name, quality, checked_at, check_error, created_at, updated_at`;
 
 /** O mesmo ID de número não pode estar conectado em duas empresas (o webhook não saberia de quem é). */
@@ -126,7 +144,7 @@ async function assertFreeElsewhere(c: Client, phoneNumberId: string) {
 
 /** Nome do número na lista: apelido, número exibido ou o ID da Meta. */
 export const numberLabelSql = (alias: string) =>
-  `coalesce(${alias}.label, CASE WHEN ${alias}.display_phone IS NOT NULL THEN '+' || ${alias}.display_phone END, 'ID ' || ${alias}.phone_number_id)`;
+  `coalesce(${alias}.label, CASE WHEN ${alias}.display_phone IS NOT NULL THEN '+' || ${alias}.display_phone END, 'ID ' || ${alias}.phone_number_id, 'WhatsApp (QR Code)')`;
 
 export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
@@ -139,7 +157,7 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
         `SELECT ${PUBLIC_COLS}, (SELECT count(*)::int FROM wa_conversations w WHERE w.number_id = n.id) AS conversations
            FROM wa_numbers n ORDER BY is_default DESC, created_at`,
       )).rows;
-      return rows.map((r) => ({ ...r, name: r.label ?? (r.display_phone ? `+${r.display_phone}` : `ID ${r.phone_number_id}`) }));
+      return rows.map((r) => ({ ...r, name: r.label ?? (r.display_phone ? `+${r.display_phone}` : r.phone_number_id ? `ID ${r.phone_number_id}` : 'WhatsApp (QR Code)') }));
     });
   });
 
@@ -176,8 +194,9 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const b = numberPatch.parse(req.body);
     const key = b.accessToken ? requireChannelKey(deps) : null;
-    const cur = await db.withAuth(a, async (c) => (await c.query('SELECT phone_number_id FROM wa_numbers WHERE id = $1', [id])).rows[0]);
+    const cur = await db.withAuth(a, async (c) => (await c.query('SELECT phone_number_id, provider FROM wa_numbers WHERE id = $1', [id])).rows[0]);
     if (!cur) throw notFound('Número não encontrado');
+    if (cur.provider === 'evolution' && (b.accessToken || b.wabaId)) throw unprocessable('Número por QR Code não usa token nem conta da Meta. Para reconectar, gere um novo QR Code.', 'not_meta');
     await db.withAuth(a, async (c) => {
       if (b.accessToken) await assertFreeElsewhere(c, cur.phone_number_id);
       await c.query(
@@ -202,9 +221,10 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/whatsapp/meta-signup', { preHandler: guard(deps, 'admin') }, async () => {
     const cfg = deps.config;
     const ready = !!(cfg.WHATSAPP_APP_ID && cfg.WHATSAPP_ES_CONFIG_ID && cfg.WHATSAPP_APP_SECRET && cfg.CHANNEL_SECRETS_KEY);
+    const unofficialReady = !!(cfg.EVOLUTION_API_KEY && cfg.CHANNEL_SECRETS_KEY);
     return ready
-      ? { ready, appId: cfg.WHATSAPP_APP_ID, configId: cfg.WHATSAPP_ES_CONFIG_ID, graphVersion: cfg.WHATSAPP_GRAPH_VERSION }
-      : { ready, appId: null, configId: null, graphVersion: cfg.WHATSAPP_GRAPH_VERSION };
+      ? { ready, appId: cfg.WHATSAPP_APP_ID, configId: cfg.WHATSAPP_ES_CONFIG_ID, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, unofficialReady }
+      : { ready, appId: null, configId: null, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, unofficialReady };
   });
 
   /**
@@ -299,13 +319,81 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     return reply.status(existing ? 200 : 201).send({ ...out, warning: registerError });
   });
 
+  /**
+   * Conexão NÃO OFICIAL por QR Code (EvolutionAPI interna). Só o dono, aceitando o termo de
+   * risco (fica na auditoria). Cria a instância com um token próprio para os avisos; o número
+   * só passa a "conectado" quando o QR Code for lido (aviso da EvolutionAPI).
+   */
+  app.post('/whatsapp/numbers/unofficial', { preHandler: guard(deps, 'owner') }, async (req, reply) => {
+    const a = authOf(req);
+    const b = unofficialBody.parse(req.body);
+    if (!deps.config.EVOLUTION_API_KEY) throw unprocessable('A conexão não oficial não está ativada no servidor', 'unofficial_off');
+    const key = requireChannelKey(deps);
+    const instance = `lv_${randomBytes(12).toString('hex')}`;
+    const hookToken = randomBytes(32).toString('hex');
+    const row = await db.withAuth(a, async (c) => {
+      if ((await c.query('SELECT count(*)::int AS n FROM wa_numbers')).rows[0].n >= MAX_WA_NUMBERS) {
+        throw unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
+      }
+      // nunca é o principal: campanhas e modelos usam o principal e precisam da API oficial
+      const r = (await c.query(
+        `INSERT INTO wa_numbers (tenant_id, label, provider, connection, evo_instance, evo_token_hash, evo_state, is_default,
+                                 risk_accepted_by, risk_accepted_at, created_by, updated_by)
+         VALUES ($1, $2, 'evolution', 'unofficial', $3, $4, 'qr', false, $5, now(), $5, $5) RETURNING ${PUBLIC_COLS}`,
+        [a.tenantId, b.label, instance, sha256(hookToken), a.userId],
+      )).rows[0];
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.unofficial_risk_accepted', targetType: 'wa_number', targetId: r.id,
+        metadata: { label: b.label }, ip: req.ip });
+      return r;
+    });
+    try {
+      const { key: evoKey } = await deps.messaging.evoCreate(instance, { url: deps.config.EVOLUTION_WEBHOOK_URL, token: hookToken });
+      await db.withAuth(a, (c) => c.query('UPDATE wa_numbers SET evo_key_enc = $2 WHERE id = $1', [row.id, sealSecret(evoKey, key)]));
+    } catch (e) {
+      // sem a instância o cadastro não serve: desfaz (o aceite do risco fica na auditoria)
+      await db.withAuth(a, (c) => c.query('DELETE FROM wa_numbers WHERE id = $1', [row.id]));
+      if (e instanceof ProviderError) throw unprocessable(e.message, 'provider_error');
+      throw e;
+    }
+    await db.withAuth(a, (c) => audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_added', targetType: 'wa_number', targetId: row.id,
+      metadata: { connection: 'unofficial', label: b.label }, ip: req.ip }));
+    return reply.status(201).send(row);
+  });
+
+  /** QR Code da conexão não oficial (a tela pede de novo a cada poucos segundos até conectar). */
+  app.get('/whatsapp/numbers/:id/qr', { preHandler: guard(deps, 'admin') }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const key = requireChannelKey(deps);
+    const n = await db.withAuth(a, async (c) => (await c.query(
+      `SELECT provider, evo_instance, evo_key_enc, (secret_enc IS NOT NULL) AS connected FROM wa_numbers WHERE id = $1`, [id])).rows[0]);
+    if (!n) throw notFound('Número não encontrado');
+    if (n.provider !== 'evolution' || !n.evo_key_enc) throw unprocessable('Este número não usa QR Code', 'not_unofficial');
+    let st: EvoStatus;
+    try {
+      st = await deps.messaging.evoConnect(n.evo_instance, openSecret(n.evo_key_enc, key));
+    } catch (e) {
+      if (e instanceof ProviderError) throw unprocessable(e.message, 'provider_error');
+      throw e;
+    }
+    // conectado (às vezes o aviso chega depois): já libera o número
+    await db.withAuth(a, (c) => c.query(
+      st.state === 'open'
+        ? `UPDATE wa_numbers SET evo_state = 'open', secret_enc = evo_key_enc, check_error = NULL, checked_at = now() WHERE id = $1`
+        : `UPDATE wa_numbers SET evo_state = $2 WHERE id = $1 AND secret_enc IS NULL`,
+      st.state === 'open' ? [id] : [id, st.state],
+    ));
+    return { state: st.state, qr: st.qr, pairingCode: st.pairingCode };
+  });
+
   /** Passa a ser o número principal (campanhas e conversas sem número escolhido). */
   app.post('/whatsapp/numbers/:id/default', { preHandler: guard(deps, 'admin') }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      const n = (await c.query('SELECT secret_enc IS NOT NULL AS connected FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      const n = (await c.query('SELECT secret_enc IS NOT NULL AS connected, provider FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!n) throw notFound('Número não encontrado');
+      if (n.provider === 'evolution') throw unprocessable('O número principal precisa ser da API oficial: ele é usado nas campanhas e nos modelos', 'not_official');
       if (!n.connected) throw unprocessable('Reconecte o número antes de torná-lo principal', 'number_disconnected');
       await c.query('UPDATE wa_numbers SET is_default = false WHERE is_default AND id <> $1', [id]);
       await c.query('UPDATE wa_numbers SET is_default = true, updated_by = $2, updated_at = now() WHERE id = $1', [id, a.userId]);
@@ -321,8 +409,13 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/whatsapp/numbers/:id/disconnect', { preHandler: guard(deps, 'admin') }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
+    const evo = await db.withAuth(a, async (c) => (await c.query(`SELECT evo_instance, evo_key_enc FROM wa_numbers WHERE id = $1 AND provider = 'evolution'`, [id])).rows[0]);
+    // QR Code: tira o aparelho do WhatsApp (o celular deixa de mostrar "Lever 360" em Aparelhos conectados)
+    if (evo?.evo_key_enc) await deps.messaging.evoLogout(evo.evo_instance, openSecret(evo.evo_key_enc, requireChannelKey(deps))).catch(() => {});
     return db.withAuth(a, async (c) => {
-      const r = await c.query('UPDATE wa_numbers SET secret_enc = NULL, secret_hint = NULL, updated_by = $2, updated_at = now() WHERE id = $1 RETURNING id', [id, a.userId]);
+      const r = await c.query(
+        `UPDATE wa_numbers SET secret_enc = NULL, secret_hint = NULL, evo_state = CASE WHEN provider = 'evolution' THEN 'close' END,
+                updated_by = $2, updated_at = now() WHERE id = $1 RETURNING id`, [id, a.userId]);
       if (!r.rowCount) throw notFound('Número não encontrado');
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_disconnected', targetType: 'wa_number', targetId: id, ip: req.ip });
       return { ok: true };
@@ -334,12 +427,13 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      const n = (await c.query('SELECT phone_number_id FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      const n = (await c.query('SELECT phone_number_id, evo_instance FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!n) throw notFound('Número não encontrado');
       if ((await c.query('SELECT 1 FROM wa_conversations WHERE number_id = $1 LIMIT 1', [id])).rowCount) {
         throw conflict('Este número tem conversas guardadas. Use “Desconectar” para parar de usá-lo sem perder o histórico.', 'number_has_conversations');
       }
       await c.query('DELETE FROM wa_numbers WHERE id = $1', [id]);
+      if (n.evo_instance) await deps.messaging.evoDelete(n.evo_instance).catch(() => {});
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_removed', targetType: 'wa_number', targetId: id,
         metadata: { phoneNumberId: n.phone_number_id }, ip: req.ip });
       return { ok: true };
@@ -351,6 +445,21 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const key = requireChannelKey(deps);
     const ch = await db.withAuth(a, (c) => loadWaCreds(c, a.tenantId, id, key));
     if (!ch) throw unprocessable('Número desconectado: informe um token novo para reconectar', 'number_disconnected');
+    if (ch.creds.provider === 'evolution') {
+      const st = await deps.messaging.evoConnect(ch.creds.instance!, ch.creds.accessToken).catch((e) => {
+        if (e instanceof ProviderError) throw unprocessable(e.message, 'provider_error');
+        throw e;
+      });
+      await db.withAuth(a, (c) => c.query(
+        st.state === 'open'
+          ? `UPDATE wa_numbers SET evo_state = 'open', checked_at = now(), check_error = NULL WHERE id = $1`
+          : st.state === 'connecting'
+            ? `UPDATE wa_numbers SET evo_state = 'connecting', checked_at = now() WHERE id = $1`
+            : `UPDATE wa_numbers SET evo_state = 'close', secret_enc = NULL, checked_at = now(), check_error = 'O WhatsApp desconectou este aparelho. Gere um novo QR Code.' WHERE id = $1`,
+        [id],
+      ));
+      return null;
+    }
     try {
       const info = await deps.messaging.getWhatsAppNumberInfo(ch.creds);
       await db.withAuth(a, (c) => c.query(

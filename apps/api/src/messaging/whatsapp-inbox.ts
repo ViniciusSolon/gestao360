@@ -121,7 +121,7 @@ async function createLeadFromWhatsApp(c: Client, tenantId: string, phone: string
  * simultâneos; se não existir, liga ao lead pelo telefone (ou cria o lead) e escolhe o
  * responsável.
  */
-async function ensureConversation(c: Client, tenantId: string, numberId: string, phone: string, name: string | null, menuOn: boolean) {
+export async function ensureConversation(c: Client, tenantId: string, numberId: string, phone: string, name: string | null, menuOn: boolean) {
   const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 AND phone = $3 FOR UPDATE', [tenantId, numberId, phone])).rows[0];
   if (found) return found;
   const lead = await findLead(c, tenantId, phone);
@@ -366,6 +366,44 @@ async function maybeAwayReply(c: Client, tenantId: string, conversationId: strin
 }
 
 /**
+ * Mensagem recebida de um cliente (Meta ou QR Code): acha/cria a conversa no número, grava
+ * (repetida não duplica), atualiza a conversa e roda o menu automático / fora do horário.
+ */
+export async function recordInbound(
+  c: Client, tenantId: string, numberId: string,
+  m: { phone: string; id: string; type: string; body: string | null; at: Date; name: string | null },
+) {
+  const settings = (await c.query('SELECT * FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0] ?? null;
+  const conv = await ensureConversation(c, tenantId, numberId, m.phone, m.name, !!settings?.menu_enabled);
+  const ins = await c.query(
+    `INSERT INTO wa_messages (tenant_id, conversation_id, direction, wa_message_id, type, body, status, created_at)
+     VALUES ($1, $2, 'in', $3, $4, $5, 'received', $6) ON CONFLICT (tenant_id, wa_message_id) DO NOTHING RETURNING id`,
+    [tenantId, conv.id, m.id.slice(0, 200), m.type, m.body, m.at],
+  );
+  if (!ins.rowCount) return; // repetido
+  await c.query(
+    `UPDATE wa_conversations SET last_inbound_at = greatest(coalesce(last_inbound_at, $2), $2), last_message_at = greatest(coalesce(last_message_at, $2), $2),
+            last_message_preview = $3, unread_count = unread_count + 1, status = 'open',
+            contact_name = coalesce($4, contact_name),
+            assigned_to = coalesce(assigned_to, (SELECT owner_id FROM leads WHERE id = lead_id))
+      WHERE id = $1`,
+    [conv.id, m.at, (m.body ?? PREVIEW[m.type] ?? 'Mensagem').slice(0, 200), m.name],
+  );
+  // Menu automático primeiro (o contato novo recebe as opções); senão, aviso de fora do horário
+  if (!(await handleMenu(c, tenantId, conv, settings, m.type === 'text' ? m.body : null, m.at))) await maybeAwayReply(c, tenantId, conv.id, m.at);
+}
+
+/** Status de uma mensagem enviada: só avança (lido não volta para entregue); falha vale sempre. */
+export async function recordStatus(c: Client, tenantId: string, waMessageId: string, status: string, err: string | null) {
+  await c.query(
+    `UPDATE wa_messages SET status = $3, error = coalesce($4, error)
+      WHERE tenant_id = $1 AND wa_message_id = $2 AND direction = 'out'
+        AND ($3 = 'failed' OR array_position($5::text[], status) < array_position($5::text[], $3))`,
+    [tenantId, waMessageId, status, err, STATUS_ORDER],
+  );
+}
+
+/**
  * Processa um aviso da Meta (job "whatsapp.webhook", no worker, papel da plataforma).
  * Mensagem repetida não duplica (UNIQUE tenant + wa_message_id); status só avança.
  */
@@ -404,40 +442,16 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
           const phone = canonicalWaPhone(String(m.from ?? ''));
           if (!/^\d{10,15}$/.test(phone) || typeof m.id !== 'string') continue;
           const type = isPermissionReply(m) ? 'call_permission' : KNOWN.has(m.type) ? m.type : 'other';
-          const body = bodyOf(m);
-          const at = m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date();
-          const name = names.get(String(m.from)) || null;
-
-          const settings = (await c.query('SELECT * FROM wa_inbox_settings WHERE tenant_id = $1', [tenantId])).rows[0] ?? null;
-          const conv = await ensureConversation(c, tenantId, numberId, phone, name, !!settings?.menu_enabled);
-          const ins = await c.query(
-            `INSERT INTO wa_messages (tenant_id, conversation_id, direction, wa_message_id, type, body, status, created_at)
-             VALUES ($1, $2, 'in', $3, $4, $5, 'received', $6) ON CONFLICT (tenant_id, wa_message_id) DO NOTHING RETURNING id`,
-            [tenantId, conv.id, m.id.slice(0, 200), type, body, at],
-          );
-          if (!ins.rowCount) continue; // repetido pela Meta
-          await c.query(
-            `UPDATE wa_conversations SET last_inbound_at = greatest(coalesce(last_inbound_at, $2), $2), last_message_at = greatest(coalesce(last_message_at, $2), $2),
-                    last_message_preview = $3, unread_count = unread_count + 1, status = 'open',
-                    contact_name = coalesce($4, contact_name),
-                    assigned_to = coalesce(assigned_to, (SELECT owner_id FROM leads WHERE id = lead_id))
-              WHERE id = $1`,
-            [conv.id, at, (body ?? PREVIEW[type]).slice(0, 200), name],
-          );
-          // Menu automático primeiro (o contato novo recebe as opções); senão, aviso de fora do horário
-          if (!(await handleMenu(c, tenantId, conv, settings, type === 'text' ? body : null, at))) await maybeAwayReply(c, tenantId, conv.id, at);
+          await recordInbound(c, tenantId, numberId, {
+            phone, id: m.id, type, body: bodyOf(m),
+            at: m.timestamp ? new Date(Number(m.timestamp) * 1000) : new Date(), name: names.get(String(m.from)) || null,
+          });
         }
 
         for (const st of Array.isArray(v.statuses) ? v.statuses : []) {
           if (typeof st?.id !== 'string' || !['sent', 'delivered', 'read', 'failed'].includes(st.status)) continue;
           const err = st.status === 'failed' ? String(st.errors?.[0]?.title ?? st.errors?.[0]?.message ?? 'Falha na entrega').slice(0, 500) : null;
-          // Status só avança (lido não volta para entregue); falha vale sempre
-          await c.query(
-            `UPDATE wa_messages SET status = $3, error = coalesce($4, error)
-              WHERE tenant_id = $1 AND wa_message_id = $2 AND direction = 'out'
-                AND ($3 = 'failed' OR array_position($5::text[], status) < array_position($5::text[], $3))`,
-            [tenantId, st.id, st.status, err, STATUS_ORDER],
-          );
+          await recordStatus(c, tenantId, st.id, st.status, err);
         }
       });
     }

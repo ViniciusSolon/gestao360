@@ -1030,6 +1030,11 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .wan-kind:hover:not(:disabled) { border-color: var(--primary); }
 .wan-kind:disabled { cursor: not-allowed; opacity: .7; }
 .wan-steps { margin: 0; padding-left: 1.2rem; display: grid; gap: .25rem; font-size: .9rem; }
+.wan-risk { border: 1px solid var(--danger); background: var(--bad-bg); color: var(--bad-fg); border-radius: 10px; padding: .6rem .8rem; font-size: .88rem; }
+.wan-risk ul { margin: .35rem 0 0; padding-left: 1.1rem; display: grid; gap: .25rem; }
+.wan-qr-box { display: grid; place-items: center; min-height: 240px; background: #fff; border-radius: 10px; padding: .5rem; align-self: center; width: min(100%, 260px); }
+.wan-qr-box img { width: 100%; height: auto; image-rendering: pixelated; }
+.wan-qr-box .muted { color: #555; }
 .lib-submit { border: 1px solid var(--border); border-radius: 10px; padding: .75rem; }
 .wan-chip { display: inline-block; font-size: .7rem; padding: 0 .4rem; border-radius: 999px; background: var(--neutral-bg); color: var(--neutral-fg); white-space: nowrap; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 .wan-chip.off { background: var(--bad-bg); color: var(--bad-fg); }

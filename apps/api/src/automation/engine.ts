@@ -9,7 +9,7 @@ import { fill, varsFor } from '../messaging/render.js';
 import { CHANNELS, moveLead, updateLead } from '../modules/leads.js';
 import { setLeadTags } from '../modules/tags.js';
 import { createActivity } from '../modules/activities.js';
-import { ensureOutboundConversation } from '../modules/wa-numbers.js';
+import { ensureOutboundConversation, windowOpenSql } from '../modules/wa-numbers.js';
 import {
   graphSchema, inWindow, nextNode, nextWindowStart, triggerOf,
   type Action, type FlowNode, type Graph, type Rule,
@@ -291,7 +291,7 @@ async function checkRule(c: Client, r: Rule, lead: any): Promise<boolean> {
     case 'owner_is': return !!lead.owner_id && r.userIds.includes(lead.owner_id);
     case 'time_window': return inWindow(r);
     case 'wa_window_open':
-      return !!(await c.query(`SELECT 1 FROM wa_conversations WHERE lead_id = $1 AND last_inbound_at > now() - interval '24 hours' LIMIT 1`, [lead.id])).rowCount;
+      return !!(await c.query(`SELECT 1 FROM wa_conversations w LEFT JOIN wa_numbers n ON n.id = w.number_id WHERE w.lead_id = $1 AND ${windowOpenSql('w', 'n')} LIMIT 1`, [lead.id])).rowCount;
     case 'has_conversation':
       return !!(await c.query(`SELECT 1 FROM wa_conversations WHERE lead_id = $1 AND status = 'open' LIMIT 1`, [lead.id])).rowCount;
     case 'field': {

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../deps.js';
 import { verifySignature, FakeGateway, signPayload } from '../billing/gateway.js';
@@ -114,6 +114,32 @@ export async function webhookRoutes(app: FastifyInstance, deps: Deps) {
     if (raw.length > 512 * 1024) throw badRequest('Corpo grande demais');
     const isNew = await db.withAnon(async (c) => (await c.query<{ n: boolean }>('SELECT record_whatsapp_webhook($1) AS n', [payload])).rows[0].n);
     return reply.status(200).send({ received: true, duplicate: !isNew });
+  });
+
+  // EvolutionAPI (WhatsApp não oficial por QR Code). Só a rede interna chama (o nginx bloqueia
+  // este caminho para fora). O token de cada número vem no cabeçalho; o banco só enfileira
+  // avisos de um token conhecido. A chave da instância que vem no corpo NÃO é guardada.
+  app.post('/evolution', async (req, reply) => {
+    if (!config.EVOLUTION_API_KEY) throw notFound('Não encontrado');
+    const tok = req.headers['x-lever-token'];
+    const token = String(Array.isArray(tok) ? tok[0] : tok ?? '');
+    if (!/^[a-f0-9]{64}$/.test(token)) throw unauthorized('Token inválido');
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw)) throw badRequest('Corpo inválido');
+    if (raw.length > 256 * 1024) throw badRequest('Corpo grande demais');
+    let payload: any;
+    try {
+      payload = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw badRequest('JSON inválido');
+    }
+    const event = String(payload?.event ?? '');
+    if (!['connection.update', 'messages.upsert', 'messages.update'].includes(event)) return reply.status(200).send({ received: true, ignored: true });
+    const clean = { event, data: payload?.data ?? null, date_time: typeof payload?.date_time === 'string' ? payload.date_time.slice(0, 40) : null };
+    const hash = createHash('sha256').update(token).digest('hex');
+    const r = await db.withAnon(async (c) => (await c.query<{ n: boolean | null }>('SELECT record_evolution_webhook($1, $2) AS n', [hash, clean])).rows[0].n);
+    if (r === null) throw unauthorized('Token inválido');
+    return reply.status(200).send({ received: true, duplicate: !r });
   });
 
   // Resend: e-mail recebido no domínio de recebimento. Confere a assinatura e só enfileira

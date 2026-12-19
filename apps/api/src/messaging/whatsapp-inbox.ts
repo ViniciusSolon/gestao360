@@ -374,6 +374,20 @@ export async function processWhatsAppWebhook(deps: Deps, payload: any) {
   for (const entry of Array.isArray(payload.entry) ? payload.entry : []) {
     for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
       const v = change?.value;
+      // Modelo aprovado/recusado/pausado na Meta: atualiza o status (a conta vem em entry.id)
+      if (change?.field === 'message_template_status_update') {
+        const metaId = String(v?.message_template_id ?? '');
+        const status = String(v?.event ?? '').toUpperCase();
+        if (!/^\d{1,30}$/.test(metaId) || !/^[A-Z_]{1,30}$/.test(status)) continue;
+        const reason = typeof v?.reason === 'string' && v.reason !== 'NONE' ? v.reason.slice(0, 500) : null;
+        const waba = /^\d{5,30}$/.test(String(entry?.id ?? '')) ? String(entry.id) : null;
+        await deps.db.withPlatform((c) => c.query(
+          `UPDATE wa_templates SET status = $2, rejected_reason = $3, synced_at = now()
+            WHERE meta_id = $1 AND ($4::text IS NULL OR waba_id IS NULL OR waba_id = $4)`,
+          [metaId, status, reason, waba],
+        ));
+        continue;
+      }
       if ((change?.field !== 'messages' && change?.field !== 'calls') || !v?.metadata?.phone_number_id) continue;
       const phoneNumberId = String(v.metadata.phone_number_id);
       await deps.db.withPlatform(async (c) => {

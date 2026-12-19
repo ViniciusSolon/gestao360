@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
@@ -88,7 +89,10 @@ export async function ensureOutboundConversation(
 }
 
 const token = z.string().trim().min(8).max(2000);
+const wabaId = z.string().trim().regex(/^\d{5,30}$/, 'ID da conta do WhatsApp (WABA): só números');
 const numberBody = z.object({
+  /** Conta do WhatsApp Business (opcional): serve para sincronizar os modelos da Meta */
+  wabaId: wabaId.optional().nullable().or(z.literal('').transform(() => null)),
   label: z.string().trim().max(60).optional().nullable().transform((v) => v || null),
   phoneNumberId: z.string().trim().regex(/^\d{5,30}$/, 'ID do número: só números, como aparece no painel da Meta'),
   defaultLanguage: z.string().trim().regex(/^[a-z]{2}(_[A-Z]{2})?$/, 'Ex.: pt_BR').default('pt_BR'),
@@ -99,10 +103,19 @@ const numberPatch = z.object({
   defaultLanguage: z.string().trim().regex(/^[a-z]{2}(_[A-Z]{2})?$/, 'Ex.: pt_BR').optional(),
   /** Reconectar: token novo (o número desconectado volta a funcionar) */
   accessToken: token.optional(),
+  wabaId: wabaId.optional().nullable().or(z.literal('').transform(() => null)),
+});
+/** "Conectar com a Meta": o que o cadastro incorporado devolveu no navegador. */
+const metaBody = z.object({
+  code: z.string().trim().min(10).max(2000),
+  wabaId,
+  phoneNumberId: z.string().trim().regex(/^\d{5,30}$/).optional().nullable(),
+  coexistence: z.boolean().default(false),
+  label: z.string().trim().max(60).optional().nullable().transform((v) => v || null),
 });
 const testBody = z.object({ to: z.string().trim().min(8).max(30), template: z.string().trim().regex(/^[a-z0-9_]{1,512}$/).optional() });
 
-const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
+const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, waba_id, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
   is_default, display_phone, verified_name, quality, checked_at, check_error, created_at, updated_at`;
 
 /** O mesmo ID de número não pode estar conectado em duas empresas (o webhook não saberia de quem é). */
@@ -145,9 +158,9 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
       }
       const first = !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
       const r = (await c.query(
-        `INSERT INTO wa_numbers (tenant_id, label, phone_number_id, default_language, secret_enc, secret_hint, is_default, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING ${PUBLIC_COLS}`,
-        [a.tenantId, b.label, b.phoneNumberId, b.defaultLanguage, sealSecret(b.accessToken, key), secretHint(b.accessToken), first, a.userId],
+        `INSERT INTO wa_numbers (tenant_id, label, phone_number_id, default_language, secret_enc, secret_hint, is_default, created_by, updated_by, waba_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9) RETURNING ${PUBLIC_COLS}`,
+        [a.tenantId, b.label, b.phoneNumberId, b.defaultLanguage, sealSecret(b.accessToken, key), secretHint(b.accessToken), first, a.userId, b.wabaId ?? null],
       )).rows[0];
       // O token nunca entra na auditoria
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_added', targetType: 'wa_number', targetId: r.id,
@@ -171,16 +184,119 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
         `UPDATE wa_numbers SET label = CASE WHEN $2 THEN $3 ELSE label END, default_language = coalesce($4, default_language),
                 secret_enc = coalesce($5, secret_enc), secret_hint = coalesce($6, secret_hint),
                 check_error = CASE WHEN $5::text IS NOT NULL THEN NULL ELSE check_error END,
+                waba_id = CASE WHEN $8 THEN $9 ELSE waba_id END,
                 updated_by = $7, updated_at = now()
           WHERE id = $1`,
         [id, b.label !== undefined, b.label ?? null, b.defaultLanguage ?? null,
-          b.accessToken ? sealSecret(b.accessToken, key!) : null, b.accessToken ? secretHint(b.accessToken) : null, a.userId],
+          b.accessToken ? sealSecret(b.accessToken, key!) : null, b.accessToken ? secretHint(b.accessToken) : null, a.userId,
+          b.wabaId !== undefined, b.wabaId ?? null],
       );
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_updated', targetType: 'wa_number', targetId: id,
-        metadata: { label: b.label, defaultLanguage: b.defaultLanguage, tokenChanged: !!b.accessToken }, ip: req.ip });
+        metadata: { label: b.label, defaultLanguage: b.defaultLanguage, tokenChanged: !!b.accessToken, wabaId: b.wabaId }, ip: req.ip });
     });
     if (b.accessToken) await checkNumber(a, id).catch(() => {});
     return db.withAuth(a, async (c) => (await c.query(`SELECT ${PUBLIC_COLS} FROM wa_numbers WHERE id = $1`, [id])).rows[0]);
+  });
+
+  /** Dados públicos para abrir o "Conectar com a Meta" no navegador (não há segredo aqui). */
+  app.get('/whatsapp/meta-signup', { preHandler: guard(deps, 'admin') }, async () => {
+    const cfg = deps.config;
+    const ready = !!(cfg.WHATSAPP_APP_ID && cfg.WHATSAPP_ES_CONFIG_ID && cfg.WHATSAPP_APP_SECRET && cfg.CHANNEL_SECRETS_KEY);
+    return ready
+      ? { ready, appId: cfg.WHATSAPP_APP_ID, configId: cfg.WHATSAPP_ES_CONFIG_ID, graphVersion: cfg.WHATSAPP_GRAPH_VERSION }
+      : { ready, appId: null, configId: null, graphVersion: cfg.WHATSAPP_GRAPH_VERSION };
+  });
+
+  /**
+   * "Conectar com a Meta" (cadastro incorporado) e "WhatsApp Business App" (coexistência).
+   * O navegador manda o código de uso único e a conta/número que a Meta mostrou ao cliente;
+   * o servidor NÃO confia nesses ids: troca o código pelo token, confere na Meta que o token é
+   * do nosso app e dá acesso a essa conta, e que o número pertence a ela.
+   */
+  app.post('/whatsapp/numbers/meta', { preHandler: guard(deps, 'admin') }, async (req, reply) => {
+    const a = authOf(req);
+    const cfg = deps.config;
+    const b = metaBody.parse(req.body);
+    if (!cfg.WHATSAPP_APP_ID || !cfg.WHATSAPP_ES_CONFIG_ID || !cfg.WHATSAPP_APP_SECRET) {
+      throw unprocessable('O "Conectar com a Meta" ainda não está ativado no servidor', 'meta_signup_off');
+    }
+    const key = requireChannelKey(deps);
+    const m = deps.messaging;
+    const denied = () => unprocessable('A Meta não confirmou o acesso a esta conta. Clique em "Conectar com a Meta" de novo.', 'meta_denied');
+    const meta = async <T>(fn: () => Promise<T>) => {
+      try {
+        return await fn();
+      } catch (e) {
+        if (e instanceof ProviderError) throw unprocessable(e.message, 'provider_error');
+        throw e;
+      }
+    };
+
+    const tok = await meta(() => m.exchangeMetaCode(cfg.WHATSAPP_APP_ID!, cfg.WHATSAPP_APP_SECRET!, b.code));
+    const info = await meta(() => m.inspectMetaToken(cfg.WHATSAPP_APP_ID!, cfg.WHATSAPP_APP_SECRET!, tok));
+    if (!info.valid || info.appId !== cfg.WHATSAPP_APP_ID || (info.wabaIds && !info.wabaIds.includes(b.wabaId))) throw denied();
+    const phones = await meta(() => m.listWabaPhones(tok, b.wabaId));
+    let pn = b.phoneNumberId ?? null;
+    if (pn && !phones.some((p) => p.id === pn)) throw denied();
+    if (!pn) {
+      if (phones.length !== 1) throw unprocessable('A conta tem mais de um número. Conecte de novo e escolha o número na janela da Meta.', 'choose_number');
+      pn = phones[0].id;
+    }
+    const phoneNumberId = pn;
+
+    // antes de mexer na Meta: o número não pode estar em outra empresa, e cabe no limite
+    const existing = await db.withAuth(a, async (c) => {
+      await assertFreeElsewhere(c, phoneNumberId);
+      const row = (await c.query('SELECT id FROM wa_numbers WHERE phone_number_id = $1', [phoneNumberId])).rows[0];
+      if (!row && (await c.query('SELECT count(*)::int AS n FROM wa_numbers')).rows[0].n >= MAX_WA_NUMBERS) {
+        throw unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
+      }
+      return row?.id as string | undefined;
+    });
+
+    // avisos da conta (mensagens, status, aprovação de modelos) passam a chegar no nosso webhook
+    await meta(() => m.subscribeWaba(tok, b.wabaId));
+    // Cloud API: registra o número com um PIN novo (coexistência: o app do celular continua dono do registro)
+    let pin: string | null = null;
+    let registerError: string | null = null;
+    if (!b.coexistence) {
+      pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      try {
+        await m.registerWaNumber(tok, phoneNumberId, pin);
+      } catch (e) {
+        if (!(e instanceof ProviderError)) throw e;
+        registerError = `A Meta não ativou o número na Cloud API: ${e.message}`.slice(0, 500);
+        pin = null;
+      }
+    }
+    const connection = b.coexistence ? 'coexistence' : 'embedded';
+    const row = await db.withAuth(a, async (c) => {
+      await assertFreeElsewhere(c, phoneNumberId);
+      let r;
+      if (existing) {
+        r = (await c.query(
+          `UPDATE wa_numbers SET secret_enc = $2, secret_hint = $3, connection = $4, waba_id = $5, pin_enc = coalesce($6, pin_enc),
+                  label = coalesce($7, label), check_error = NULL, updated_by = $8, updated_at = now()
+            WHERE id = $1 RETURNING ${PUBLIC_COLS}`,
+          [existing, sealSecret(tok, key), secretHint(tok), connection, b.wabaId, pin ? sealSecret(pin, key) : null, b.label, a.userId],
+        )).rows[0];
+      } else {
+        const first = !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
+        r = (await c.query(
+          `INSERT INTO wa_numbers (tenant_id, label, connection, phone_number_id, waba_id, secret_enc, secret_hint, pin_enc, is_default, created_by, updated_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING ${PUBLIC_COLS}`,
+          [a.tenantId, b.label, connection, phoneNumberId, b.wabaId, sealSecret(tok, key), secretHint(tok), pin ? sealSecret(pin, key) : null, first, a.userId],
+        )).rows[0];
+      }
+      // token e PIN nunca entram na auditoria
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: existing ? 'whatsapp.number_reconnected' : 'whatsapp.number_added',
+        targetType: 'wa_number', targetId: r.id, metadata: { phoneNumberId, wabaId: b.wabaId, connection, registered: !b.coexistence && !registerError }, ip: req.ip });
+      return r;
+    });
+    await checkNumber(a, row.id).catch(() => {});
+    if (registerError) await db.withAuth(a, (c) => c.query('UPDATE wa_numbers SET check_error = $2 WHERE id = $1', [row.id, registerError]));
+    const out = await db.withAuth(a, async (c) => (await c.query(`SELECT ${PUBLIC_COLS} FROM wa_numbers WHERE id = $1`, [row.id])).rows[0]);
+    return reply.status(existing ? 200 : 201).send({ ...out, warning: registerError });
   });
 
   /** Passa a ser o número principal (campanhas e conversas sem número escolhido). */

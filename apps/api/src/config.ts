@@ -64,6 +64,10 @@ const schema = z
     WHATSAPP_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/, 'Use o formato v23.0').default('v23.0'),
     /** Webhook do WhatsApp (app da Meta): segredo do app confere a assinatura; token confere o cadastro da URL. Vazios = webhook desligado (503). */
     WHATSAPP_APP_SECRET: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).optional()),
+    // "Conectar com a Meta" (cadastro incorporado). Não são segredos: o navegador do cliente
+    // também os recebe. Vazios = o botão fica como "indisponível".
+    WHATSAPP_APP_ID: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().regex(/^\d{5,30}$/).optional()),
+    WHATSAPP_ES_CONFIG_ID: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().regex(/^\d{5,30}$/).optional()),
     WHATSAPP_VERIFY_TOKEN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).max(200).optional()),
     /**
      * Caixa de e-mail do Atendimento (recebimento pela Resend, conta da plataforma).

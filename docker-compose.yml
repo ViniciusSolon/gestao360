@@ -63,6 +63,9 @@ services:
       # Atendimento WhatsApp (app da Meta). Vazias = webhook desligado (503).
       WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      # "Conectar com a Meta" (cadastro incorporado). IDs públicos do app da Lever na Meta (não são segredo).
+      WHATSAPP_APP_ID: ${WHATSAPP_APP_ID:-3871576319686141}
+      WHATSAPP_ES_CONFIG_ID: ${WHATSAPP_ES_CONFIG_ID:-2126850984701425}
       # LeverAI (assistente). Vazia = aba mostra "ainda não ativado". Chave só no .env da VPS.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LEVERAI_MODEL: ${LEVERAI_MODEL:-gpt-5.4-nano,gpt-5-nano,gpt-4.1-nano}

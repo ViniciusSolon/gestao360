@@ -3,7 +3,17 @@ import { Link } from 'react-router-dom';
 import { api, useApi, useSubmit } from './api';
 
 export interface QuickReply { id: string; shortcut: string; body: string }
-export interface WaTemplate { id: string; name: string; language: string; label: string; body: string; params: number }
+export interface WaTemplate {
+  id: string; name: string; language: string; label: string; body: string; params: number;
+  /** Dados da Meta (vazios nos modelos cadastrados à mão) */
+  status?: string | null; category?: string | null; rejected_reason?: string | null; sendable?: boolean; meta_id?: string | null;
+}
+const TPL_STATUS: Record<string, [string, string]> = {
+  APPROVED: ['Aprovado', 'active'], PENDING: ['Em análise', 'past_due'], IN_APPEAL: ['Em recurso', 'past_due'],
+  REJECTED: ['Recusado', 'lost'], PAUSED: ['Pausado', 'lost'], DISABLED: ['Desativado', 'lost'],
+};
+const CATEGORY: Record<string, string> = { MARKETING: 'Marketing', UTILITY: 'Utilidade', AUTHENTICATION: 'Autenticação' };
+interface NumberOpt { id: string; name: string; connected: boolean; waba_id: string | null }
 
 /** Troca {nome} pelo primeiro nome do contato e {vendedor} por quem atende. */
 export function fillQuick(body: string, ctx: { contact: string | null; me: string }) {
@@ -105,14 +115,79 @@ function QuickAdmin({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+/** Envia um modelo novo para a Meta analisar (aprovação leva de minutos a 24 h). */
+function SubmitTemplate({ numbers, onDone, onCancel }: { numbers: NumberOpt[]; onDone: () => void; onCancel: () => void }) {
+  const [f, setF] = useState({ numberId: numbers[0]?.id ?? '', name: '', language: 'pt_BR', category: 'UTILITY', label: '', body: '' });
+  const [ex, setEx] = useState<string[]>([]);
+  const vars = [...new Set([...f.body.matchAll(/\{\{(\d{1,2})\}\}/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  const n = vars.length ? Math.max(...vars) : 0;
+  const send = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api('/whatsapp/templates/submit', { method: 'POST', body: { ...f, name: f.name.trim(), examples: Array.from({ length: n }, (_, i) => (ex[i] ?? '').trim()) } });
+    onDone();
+  });
+  return (
+    <form className="stack lib-submit" onSubmit={send.run} aria-label="Enviar modelo para aprovação">
+      <strong>Novo modelo para a Meta aprovar</strong>
+      {numbers.length > 1 && (
+        <label>Conta (pelo número)
+          <select value={f.numberId} onChange={(e) => setF({ ...f, numberId: e.target.value })}>
+            {numbers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        </label>
+      )}
+      <div className="form-grid">
+        <label>Nome na Meta<input required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_') })} placeholder="retorno_orcamento" pattern="[a-z0-9_]+" maxLength={512} /></label>
+        <label>Categoria
+          <select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>
+            <option value="UTILITY">Utilidade (pedido, orçamento, atendimento)</option>
+            <option value="MARKETING">Marketing (promoção, novidade)</option>
+          </select>
+        </label>
+      </div>
+      <div className="form-grid">
+        <label>Nome para a equipe<input required maxLength={80} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} placeholder="Retorno do orçamento" /></label>
+        <label>Idioma<input required value={f.language} onChange={(e) => setF({ ...f, language: e.target.value })} pattern="[a-z]{2,3}(_[A-Z]{2})?" /></label>
+      </div>
+      <label>Texto<textarea required rows={3} maxLength={1024} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} placeholder="Olá {{1}}, seu orçamento {{2}} está pronto. Podemos conversar?" /></label>
+      {n > 0 && (
+        <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="muted" style={{ fontSize: '.85rem' }}>Exemplo de cada variável (a Meta usa para analisar)</legend>
+          <div className="form-grid">
+            {Array.from({ length: n }, (_, i) => (
+              <label key={i}>{`{{${i + 1}}}`}<input required maxLength={200} value={ex[i] ?? ''} onChange={(e) => { const c = [...ex]; c[i] = e.target.value; setEx(c); }} placeholder={i === 0 ? 'Ana' : ''} /></label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      <small className="muted">Dica da Meta: o texto não pode começar nem terminar com uma variável. Marketing é cobrado mais caro que Utilidade.</small>
+      {send.error && <p className="error" role="alert">{send.error}</p>}
+      <div className="row end" style={{ gap: '.4rem' }}>
+        <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
+        <button disabled={send.busy || !f.numberId}>{send.busy ? 'Enviando…' : 'Enviar para aprovação'}</button>
+      </div>
+    </form>
+  );
+}
+
 function TemplateAdmin({ onChanged }: { onChanged: () => void }) {
-  const list = useApi<WaTemplate[]>('/whatsapp/templates');
-  const empty = { id: '', name: '', language: 'pt_BR', label: '', body: '' };
+  const list = useApi<WaTemplate[]>('/whatsapp/templates?all=1');
+  const nums = useApi<NumberOpt[]>('/whatsapp/numbers');
+  const metaNums = (nums.data ?? []).filter((x) => x.connected && x.waba_id);
+  const [submitting, setSubmitting] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const sync = useSubmit(async () => {
+    setSyncMsg(null);
+    const r = await api<{ imported: number; updated: number; skipped: number; errors: string[] }>('/whatsapp/templates/sync', { method: 'POST' });
+    setSyncMsg([`${r.imported} novo(s), ${r.updated} atualizado(s)`, r.skipped ? `${r.skipped} fora do limite` : '', ...r.errors].filter(Boolean).join(' · '));
+    after();
+  });
+  const empty = { id: '', name: '', language: 'pt_BR', label: '', body: '', locked: false };
   const [f, setF] = useState(empty);
   const after = () => { list.reload(); onChanged(); };
   const save = useSubmit(async (e: FormEvent) => {
     e.preventDefault();
-    if (f.id) await api(`/whatsapp/templates/${f.id}`, { method: 'PATCH', body: { label: f.label, body: f.body } });
+    if (f.id) await api(`/whatsapp/templates/${f.id}`, { method: 'PATCH', body: f.locked ? { label: f.label } : { label: f.label, body: f.body } });
     else await api('/whatsapp/templates', { method: 'POST', body: { name: f.name, language: f.language, label: f.label, body: f.body } });
     setF(empty);
     after();
@@ -124,26 +199,46 @@ function TemplateAdmin({ onChanged }: { onChanged: () => void }) {
   });
   return (
     <>
-      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>Cadastre aqui os modelos <strong>já aprovados</strong> no Gerenciador do WhatsApp da Meta, com o mesmo nome e idioma. Copie o texto com as variáveis <code>{'{{1}}'}</code>, <code>{'{{2}}'}</code>… para o vendedor preencher. Eles são usados quando passam 24 h sem resposta do cliente.</p>
+      <p className="muted" style={{ margin: 0, fontSize: '.85rem' }}>Modelos são usados quando passam 24 h sem resposta do cliente. Só os <strong>aprovados</strong> aparecem para a equipe enviar.</p>
+      {metaNums.length > 0 ? (
+        <div className="row wrap" style={{ gap: '.4rem' }}>
+          <button type="button" className="secondary" disabled={sync.busy} onClick={() => sync.run()}>{sync.busy ? 'Buscando na Meta…' : '↻ Sincronizar com a Meta'}</button>
+          {!submitting && <button type="button" onClick={() => setSubmitting(true)}>+ Enviar modelo para aprovação</button>}
+          {syncMsg && <span className="muted" role="status">{syncMsg}</span>}
+        </div>
+      ) : nums.data && (
+        <small className="muted">Para puxar os modelos da Meta e enviar novos para aprovação, conecte um número com “Conectar com a Meta” (ou informe o ID da conta do WhatsApp no número).</small>
+      )}
+      {sync.error && <p className="error" role="alert">{sync.error}</p>}
+      {submitting && <SubmitTemplate numbers={metaNums} onCancel={() => setSubmitting(false)} onDone={() => { setSubmitting(false); after(); }} />}
+      <details open={f.id ? true : undefined}>
+        <summary className="muted" style={{ cursor: 'pointer', fontSize: '.9rem' }}>{f.id ? 'Editar modelo' : 'Cadastrar à mão um modelo já aprovado'}</summary>
       <form className="stack" onSubmit={save.run} aria-label={f.id ? 'Editar modelo' : 'Novo modelo'}>
         <div className="form-grid">
           <label>Nome na Meta<input required disabled={!!f.id} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="retomar_contato" pattern="[a-z0-9_]+" /></label>
           <label>Idioma<input required disabled={!!f.id} value={f.language} onChange={(e) => setF({ ...f, language: e.target.value })} placeholder="pt_BR" /></label>
         </div>
         <label>Nome para a equipe<input required maxLength={80} value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} placeholder="Retomar contato" /></label>
-        <label>Texto do modelo<textarea required rows={3} maxLength={1024} value={f.body} onChange={(e) => setF({ ...f, body: e.target.value })} placeholder="Olá {{1}}, tudo bem? Podemos continuar a conversa sobre {{2}}?" /></label>
+        <label>Texto do modelo<textarea required rows={3} maxLength={1024} value={f.body} disabled={f.locked} title={f.locked ? 'O texto vem da Meta' : undefined} onChange={(e) => setF({ ...f, body: e.target.value })} placeholder="Olá {{1}}, tudo bem? Podemos continuar a conversa sobre {{2}}?" /></label>
         {save.error && <p className="error" role="alert">{save.error}</p>}
         <div className="row end" style={{ gap: '.4rem' }}>
           {f.id && <button type="button" className="secondary" onClick={() => setF(empty)}>Cancelar</button>}
           <button disabled={save.busy}>{f.id ? 'Salvar' : 'Adicionar'}</button>
         </div>
       </form>
+      </details>
       <ul className="lib-list">
         {list.data?.map((t) => (
           <li key={t.id}>
-            <div><strong>{t.label}</strong> <small className="muted">{t.name} · {t.language}</small><p className="muted">{t.body}</p></div>
+            <div>
+              <strong>{t.label}</strong> <small className="muted">{t.name} · {t.language}{t.category ? ` · ${CATEGORY[t.category] ?? t.category}` : ''}</small>
+              {' '}{t.status ? <span className={`badge ${(TPL_STATUS[t.status] ?? [t.status, 'draft'])[1]}`}>{(TPL_STATUS[t.status] ?? [t.status])[0]}</span> : <span className="badge draft">Cadastrado à mão</span>}
+              {t.sendable === false && <span className="badge draft" title="Tem mídia ou botões com variável que a Lever ainda não preenche"> Não dá para enviar pela Lever</span>}
+              <p className="muted">{t.body}</p>
+              {t.rejected_reason && <small className="error">Motivo da Meta: {t.rejected_reason}</small>}
+            </div>
             <span className="row nowrap" style={{ gap: '.25rem' }}>
-              <button type="button" className="icon-btn" aria-label={`Editar ${t.label}`} onClick={() => setF({ id: t.id, name: t.name, language: t.language, label: t.label, body: t.body })}>✎</button>
+              <button type="button" className="icon-btn" aria-label={`Editar ${t.label}`} onClick={() => setF({ id: t.id, name: t.name, language: t.language, label: t.label, body: t.body, locked: !!t.meta_id })}>✎</button>
               <button type="button" className="icon-btn" aria-label={`Excluir ${t.label}`} onClick={() => del.run(t)}>🗑</button>
             </span>
           </li>

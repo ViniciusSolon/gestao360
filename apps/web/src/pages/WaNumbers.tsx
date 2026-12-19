@@ -1,5 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, dateTimeBR, useApi, useSubmit } from '../lib/api';
+import { loadFacebookSdk, runEmbeddedSignup, type MetaSignupConfig } from '../lib/metaSignup';
 
 /** Número de WhatsApp da empresa (sem o token, que nunca volta para a tela). */
 export interface WaNumber {
@@ -9,6 +10,7 @@ export interface WaNumber {
   provider: string;
   connection: 'manual' | 'embedded' | 'coexistence';
   phone_number_id: string;
+  waba_id: string | null;
   default_language: string;
   secret_hint: string | null;
   connected: boolean;
@@ -78,6 +80,7 @@ function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean
   const [mode, setMode] = useState<null | 'edit' | 'test'>(null);
   const [label, setLabel] = useState(n.label ?? '');
   const [token, setToken] = useState('');
+  const [waba, setWaba] = useState(n.waba_id ?? '');
   const [testTo, setTestTo] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const q = QUALITY[n.quality ?? 'UNKNOWN'] ?? QUALITY.UNKNOWN;
@@ -88,7 +91,10 @@ function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean
   });
   const save = useSubmit(async (e: FormEvent) => {
     e.preventDefault();
-    await api(`/whatsapp/numbers/${n.id}`, { method: 'PATCH', body: { label: label.trim() || null, ...(token.trim() ? { accessToken: token.trim() } : {}) } });
+    await api(`/whatsapp/numbers/${n.id}`, { method: 'PATCH', body: {
+      label: label.trim() || null, ...(token.trim() ? { accessToken: token.trim() } : {}),
+      ...(n.connection === 'manual' ? { wabaId: waba.trim() || null } : {}),
+    } });
     setMode(null);
     setToken('');
     onChanged();
@@ -121,6 +127,7 @@ function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean
       </div>
       <dl className="wan-dl">
         <div><dt>ID do número</dt><dd>{n.phone_number_id}</dd></div>
+        {n.waba_id && <div><dt>Conta (WABA)</dt><dd>{n.waba_id}</dd></div>}
         {n.secret_hint && n.connected && <div><dt>Token</dt><dd><code>{n.secret_hint}</code></dd></div>}
         <div><dt>Conversas</dt><dd>{n.conversations}</dd></div>
         {n.checked_at && <div><dt>Conferido</dt><dd>{dateTimeBR(n.checked_at)}</dd></div>}
@@ -130,6 +137,11 @@ function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean
       {mode === 'edit' && (
         <form className="stack wan-form" onSubmit={save.run}>
           <label>Nome do canal<input maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ex.: Vendas, Suporte" /></label>
+          {n.connection === 'manual' && (
+            <label>ID da conta do WhatsApp (WABA) — opcional
+              <input inputMode="numeric" pattern="\d{5,30}" value={waba} onChange={(e) => setWaba(e.target.value)} placeholder="Para sincronizar os modelos da Meta" />
+            </label>
+          )}
           <label>{n.connected ? 'Token novo (opcional)' : 'Token de acesso permanente'}
             <input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required={!n.connected}
               placeholder={n.connected ? 'Deixe em branco para manter o atual' : ''} />
@@ -179,14 +191,73 @@ function NumberCard({ n, editable, onChanged }: { n: WaNumber; editable: boolean
 type Kind = 'cloud' | 'meta' | 'coexistence' | 'unofficial';
 const KINDS: { kind: Kind; title: string; desc: string; tag?: string; disabled?: string }[] = [
   { kind: 'cloud', title: 'WhatsApp Cloud API', desc: 'API oficial da Meta. Cole o ID do número e o token permanente do painel da Meta.', tag: 'Recomendado' },
-  { kind: 'meta', title: 'Conectar com a Meta', desc: 'Entre com sua conta do Facebook e escolha o número, sem copiar token.', disabled: 'Aguardando aprovação da Meta' },
-  { kind: 'coexistence', title: 'WhatsApp Business App (QR Code)', desc: 'Use o número que já está no app WhatsApp Business do celular, ao mesmo tempo que no sistema.', disabled: 'Aguardando aprovação da Meta' },
+  { kind: 'meta', title: 'Conectar com a Meta', desc: 'Entre com sua conta do Facebook e escolha o número, sem copiar token.', tag: 'Mais fácil' },
+  { kind: 'coexistence', title: 'WhatsApp Business App (QR Code)', desc: 'Use o número que já está no app WhatsApp Business do celular, ao mesmo tempo que no sistema.' },
   { kind: 'unofficial', title: 'API não oficial (QR Code)', desc: 'Conexão por QR sem a Meta (EvolutionAPI e similares). O número pode ser bloqueado pelo WhatsApp.', disabled: 'Não recomendado · indisponível' },
 ];
 
-/** “Novo canal”: hoje só a Cloud API (ID + token). As outras opções ficam visíveis, desativadas. */
+/** Conecta pela janela da Meta (cadastro incorporado) — número novo na Cloud API ou o do app do celular. */
+function MetaConnect({ cfg, coexistence, onBack, onCreated }: { cfg: MetaSignupConfig; coexistence: boolean; onBack: () => void; onCreated: () => void }) {
+  const [fb, setFb] = useState<any>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [label, setLabel] = useState('');
+  const [warning, setWarning] = useState<string | null>(null);
+  useEffect(() => {
+    // carrega antes do clique: o navegador só deixa abrir a janela da Meta direto no clique
+    loadFacebookSdk(cfg.appId!, cfg.graphVersion).then(setFb, (e: Error) => setLoadErr(e.message));
+  }, [cfg.appId, cfg.graphVersion]);
+  const go = useSubmit(async () => {
+    setWarning(null);
+    const r = await runEmbeddedSignup(fb, cfg.configId!, coexistence);
+    const n = await api<{ warning: string | null }>('/whatsapp/numbers/meta', { method: 'POST', body: { ...r, coexistence, label: label.trim() || null } });
+    if (n.warning) setWarning(n.warning);
+    else onCreated();
+  });
+  return (
+    <div className="stack">
+      <button type="button" className="link-btn" onClick={onBack} style={{ alignSelf: 'flex-start' }}>← Outras formas de conectar</button>
+      <strong>{coexistence ? 'WhatsApp Business App (QR Code)' : 'Conectar com a Meta'}</strong>
+      {coexistence ? (
+        <ol className="muted wan-steps">
+          <li>Clique no botão abaixo e entre com o Facebook do dono da empresa.</li>
+          <li>Escolha <em>conectar o app WhatsApp Business</em> e informe o número.</li>
+          <li>No celular, o WhatsApp Business mostra um QR Code ou um aviso: confirme.</li>
+          <li>Pronto: as conversas novas aparecem no celular e na Lever ao mesmo tempo.</li>
+        </ol>
+      ) : (
+        <ol className="muted wan-steps">
+          <li>Clique no botão abaixo e entre com o Facebook do dono da empresa.</li>
+          <li>Escolha (ou crie) o portfólio da empresa e a conta do WhatsApp.</li>
+          <li>Escolha o número e confirme o código que chega por SMS ou ligação.</li>
+          <li>A Lever ativa o número sozinha. Não precisa copiar nenhum token.</li>
+        </ol>
+      )}
+      {coexistence && <small className="muted">O número precisa estar no app WhatsApp Business (não o comum), atualizado, e em uso há alguns dias.</small>}
+      <label>Nome do canal (opcional)<input maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Ex.: Vendas, Suporte" /></label>
+      {loadErr && <p className="error" role="alert">{loadErr}</p>}
+      {go.error && <p className="error" role="alert">{go.error}</p>}
+      {warning && (
+        <div className="stack">
+          <p className="error" role="alert">O número foi salvo, mas: {warning}</p>
+          <button type="button" className="secondary" onClick={onCreated}>Fechar</button>
+        </div>
+      )}
+      {!warning && (
+        <div className="row">
+          <button type="button" disabled={!fb || go.busy} onClick={() => go.run()}>
+            {go.busy ? 'Aguardando a Meta…' : !fb && !loadErr ? 'Carregando…' : 'Abrir janela da Meta'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** “Novo canal”: Cloud API (ID + token), Conectar com a Meta e app do celular (coexistência). */
 function NewChannel({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [kind, setKind] = useState<Kind | null>(null);
+  const meta = useApi<MetaSignupConfig>('/whatsapp/meta-signup');
+  const metaOff = meta.data && !meta.data.ready ? 'Indisponível no servidor' : !meta.data ? 'Carregando…' : null;
   const [f, setF] = useState({ label: '', phoneNumberId: '', accessToken: '', defaultLanguage: 'pt_BR' });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const save = useSubmit(async (e: FormEvent) => {
@@ -198,18 +269,23 @@ function NewChannel({ onClose, onCreated }: { onClose: () => void; onCreated: ()
     <div className="modal-bg" role="presentation" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="card modal stack" role="dialog" aria-modal="true" aria-label="Novo canal" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
         <div className="row between"><strong>Novo canal</strong><button type="button" className="icon-btn" aria-label="Fechar" onClick={onClose}>✕</button></div>
-        {kind !== 'cloud' ? (
+        {(kind === 'meta' || kind === 'coexistence') && meta.data?.ready ? (
+          <MetaConnect cfg={meta.data} coexistence={kind === 'coexistence'} onBack={() => setKind(null)} onCreated={onCreated} />
+        ) : kind !== 'cloud' ? (
           <div className="wan-kinds" role="list">
-            {KINDS.map((k) => (
-              <button key={k.kind} type="button" role="listitem" className="wan-kind" disabled={!!k.disabled} onClick={() => setKind(k.kind)}>
+            {KINDS.map((k) => {
+              const off = k.disabled ?? (k.kind === 'meta' || k.kind === 'coexistence' ? metaOff : null);
+              return (
+              <button key={k.kind} type="button" role="listitem" className="wan-kind" disabled={!!off} onClick={() => setKind(k.kind)}>
                 <span className="row between" style={{ gap: '.5rem' }}>
                   <strong>{k.title}</strong>
-                  {k.tag && <span className="badge active">{k.tag}</span>}
-                  {k.disabled && <span className={`badge ${k.kind === 'unofficial' ? 'lost' : 'past_due'}`}>{k.disabled}</span>}
+                  {k.tag && !off && <span className="badge active">{k.tag}</span>}
+                  {off && <span className={`badge ${k.kind === 'unofficial' ? 'lost' : 'past_due'}`}>{off}</span>}
                 </span>
                 <small className="muted">{k.desc}</small>
               </button>
-            ))}
+              );
+            })}
           </div>
         ) : (
           <form className="stack" onSubmit={save.run}>

@@ -47,7 +47,70 @@ export interface SendResult { id: string }
 
 export interface WhatsAppNumberInfo { displayNumber: string | null; verifiedName: string | null; quality: 'GREEN' | 'YELLOW' | 'RED' | 'UNKNOWN' }
 
-export interface MessagingProviders {
+/** Número de uma conta do WhatsApp Business (WABA), visto pela Meta. */
+export interface WabaPhone { id: string; displayNumber: string | null; verifiedName: string | null }
+/** Modelo de mensagem como a Meta devolve, já no formato da Lever. */
+export interface MetaTemplate {
+  id: string; name: string; language: string; status: string;
+  category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION' | null;
+  rejectedReason: string | null; body: string; params: number;
+  /** false = tem partes que a Lever ainda não preenche (mídia/variável no cabeçalho, botão com variável…) */
+  sendable: boolean;
+}
+export interface NewMetaTemplate { name: string; language: string; category: 'MARKETING' | 'UTILITY'; body: string; examples: string[] }
+/** Resultado da conferência de um token da Meta (debug_token). */
+export interface MetaTokenInfo { appId: string | null; valid: boolean; wabaIds: string[] | null }
+
+/** Funções da Meta usadas no "Conectar com a Meta" (cadastro incorporado) e nos modelos. */
+export interface MetaSetup {
+  /** Troca o código do cadastro incorporado pelo token da empresa (não expira). */
+  exchangeMetaCode(appId: string, appSecret: string, code: string): Promise<string>;
+  /** Confere de qual app é o token e a quais contas do WhatsApp ele dá acesso. */
+  inspectMetaToken(appId: string, appSecret: string, token: string): Promise<MetaTokenInfo>;
+  listWabaPhones(token: string, wabaId: string): Promise<WabaPhone[]>;
+  /** Assina o app nos avisos (webhook) da conta do WhatsApp. */
+  subscribeWaba(token: string, wabaId: string): Promise<void>;
+  /** Registra o número na Cloud API (com o PIN de verificação em duas etapas). */
+  registerWaNumber(token: string, phoneNumberId: string, pin: string): Promise<void>;
+  listWaTemplates(token: string, wabaId: string): Promise<MetaTemplate[]>;
+  createWaTemplate(token: string, wabaId: string, t: NewMetaTemplate): Promise<{ id: string; status: string; category: string | null }>;
+}
+
+const TEMPLATE_BUTTONS_OK = new Set(['QUICK_REPLY', 'PHONE_NUMBER', 'URL']);
+
+/** Modelo da Meta (GET /{waba}/message_templates) → formato da Lever. null = sem texto no corpo. */
+export function parseMetaTemplate(j: any): MetaTemplate | null {
+  const comps: any[] = Array.isArray(j?.components) ? j.components : [];
+  const bodyC = comps.find((x) => String(x?.type).toUpperCase() === 'BODY');
+  const body = typeof bodyC?.text === 'string' ? bodyC.text.slice(0, 1024) : '';
+  const id = String(j?.id ?? '');
+  const name = String(j?.name ?? '');
+  const language = String(j?.language ?? '');
+  if (!body || !/^\d{1,30}$/.test(id) || !/^[a-z0-9_]{1,512}$/.test(name) || !/^[a-z]{2,3}(_[A-Z]{2})?$/.test(language)) return null;
+  const nums = [...body.matchAll(/\{\{(\d{1,3})\}\}/g)].map((m) => Number(m[1]));
+  const params = nums.length ? Math.max(...nums) : 0;
+  let sendable = params <= 10 && !/\{\{[^}]*[^\d}][^}]*\}\}/.test(body); // variáveis com nome ({{nome}}) a Lever não preenche
+  const cat = String(j?.category ?? '').toUpperCase();
+  if (cat === 'AUTHENTICATION') sendable = false;
+  for (const c of comps) {
+    const t = String(c?.type).toUpperCase();
+    if (t === 'HEADER' && (String(c?.format ?? 'TEXT').toUpperCase() !== 'TEXT' || /\{\{/.test(String(c?.text ?? '')))) sendable = false;
+    if (t === 'BUTTONS') {
+      for (const b of Array.isArray(c?.buttons) ? c.buttons : []) {
+        if (!TEMPLATE_BUTTONS_OK.has(String(b?.type).toUpperCase()) || /\{\{/.test(String(b?.url ?? ''))) sendable = false;
+      }
+    }
+    if (t === 'CAROUSEL' || t === 'LIMITED_TIME_OFFER') sendable = false;
+  }
+  const status = String(j?.status ?? 'PENDING').toUpperCase().replace(/[^A-Z_]/g, '').slice(0, 30) || 'PENDING';
+  const reason = typeof j?.rejected_reason === 'string' && j.rejected_reason !== 'NONE' ? j.rejected_reason.slice(0, 500) : null;
+  return {
+    id, name, language, status, body, params: Math.min(params, 10), sendable, rejectedReason: reason,
+    category: cat === 'MARKETING' || cat === 'UTILITY' || cat === 'AUTHENTICATION' ? cat : null,
+  };
+}
+
+export interface MessagingProviders extends MetaSetup {
   readonly mode: 'live' | 'fake';
   sendEmail(c: EmailCreds, m: EmailMessage, idempotencyKey: string): Promise<SendResult>;
   /** Conteúdo de um e-mail recebido (conta de recebimento da plataforma). */
@@ -308,6 +371,75 @@ export class LiveProviders implements MessagingProviders {
     if (!r.ok || r.json?.success === false) throw metaError(r);
   }
 
+  // ---------- Cadastro incorporado e modelos (Meta) ----------
+  private graph(path: string) { return `https://graph.facebook.com/${this.graphVersion}/${path}`; }
+
+  async exchangeMetaCode(appId: string, appSecret: string, code: string) {
+    const q = new URLSearchParams({ client_id: appId, client_secret: appSecret, code });
+    const r = await getJson(this.graph(`oauth/access_token?${q}`), {});
+    const token = r.json?.access_token;
+    if (!r.ok || typeof token !== 'string' || !token) throw metaError(r);
+    return token;
+  }
+
+  async inspectMetaToken(appId: string, appSecret: string, token: string): Promise<MetaTokenInfo> {
+    const q = new URLSearchParams({ input_token: token, access_token: `${appId}|${appSecret}` });
+    const r = await getJson(this.graph(`debug_token?${q}`), {});
+    if (!r.ok) throw metaError(r);
+    const d = r.json?.data ?? {};
+    const scopes: any[] = Array.isArray(d.granular_scopes) ? d.granular_scopes : [];
+    const waba = scopes.filter((x) => x?.scope === 'whatsapp_business_management' || x?.scope === 'whatsapp_business_messaging');
+    const ids = waba.flatMap((x) => (Array.isArray(x?.target_ids) ? x.target_ids.map(String) : []));
+    // sem target_ids = a Meta não restringiu (vale para todas as contas que o token enxerga)
+    return { appId: d.app_id ? String(d.app_id) : null, valid: d.is_valid === true, wabaIds: waba.length && ids.length ? [...new Set(ids)] : null };
+  }
+
+  async listWabaPhones(token: string, wabaId: string): Promise<WabaPhone[]> {
+    const r = await getJson(this.graph(`${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name&limit=100`), { Authorization: `Bearer ${token}` });
+    if (!r.ok) throw metaError(r);
+    return (Array.isArray(r.json?.data) ? r.json.data : []).map((p: any) => {
+      const display = String(p?.display_phone_number ?? '').replace(/\D/g, '');
+      return { id: String(p?.id ?? ''), displayNumber: /^\d{8,15}$/.test(display) ? display : null, verifiedName: typeof p?.verified_name === 'string' ? p.verified_name : null };
+    }).filter((p: WabaPhone) => /^\d{5,30}$/.test(p.id));
+  }
+
+  async subscribeWaba(token: string, wabaId: string) {
+    const r = await postJson(this.graph(`${encodeURIComponent(wabaId)}/subscribed_apps`), { Authorization: `Bearer ${token}` }, {});
+    if (!r.ok || r.json?.success !== true) throw metaError(r);
+  }
+
+  async registerWaNumber(token: string, phoneNumberId: string, pin: string) {
+    const r = await postJson(this.graph(`${encodeURIComponent(phoneNumberId)}/register`), { Authorization: `Bearer ${token}` }, { messaging_product: 'whatsapp', pin });
+    if (!r.ok || r.json?.success !== true) throw metaError(r);
+  }
+
+  async listWaTemplates(token: string, wabaId: string) {
+    const out: MetaTemplate[] = [];
+    let url: string | null = this.graph(`${encodeURIComponent(wabaId)}/message_templates?fields=id,name,language,status,category,rejected_reason,components&limit=100`);
+    // até 5 páginas (500 modelos): evita laço sem fim se a Meta devolver paginação estranha
+    for (let page = 0; url && page < 5; page++) {
+      const r = await getJson(url, { Authorization: `Bearer ${token}` }, 20000);
+      if (!r.ok) throw metaError(r);
+      for (const j of Array.isArray(r.json?.data) ? r.json.data : []) {
+        const t = parseMetaTemplate(j);
+        if (t) out.push(t);
+      }
+      const next = r.json?.paging?.next;
+      url = typeof next === 'string' && next.startsWith('https://graph.facebook.com/') ? next : null;
+    }
+    return out;
+  }
+
+  async createWaTemplate(token: string, wabaId: string, t: NewMetaTemplate) {
+    const body: Record<string, unknown> = { type: 'BODY', text: t.body };
+    if (t.examples.length) body.example = { body_text: [t.examples] };
+    const r = await postJson(this.graph(`${encodeURIComponent(wabaId)}/message_templates`), { Authorization: `Bearer ${token}` },
+      { name: t.name, language: t.language, category: t.category, components: [body] });
+    const id = r.json?.id;
+    if (!r.ok || !id) throw new ProviderError(`Meta ${r.status}: ${String(r.json?.error?.error_user_msg ?? r.json?.error?.message ?? 'erro').slice(0, 300)}`, r.status);
+    return { id: String(id), status: String(r.json?.status ?? 'PENDING').toUpperCase(), category: r.json?.category ? String(r.json.category).toUpperCase() : null };
+  }
+
   async sendSms(c: SmsCreds, m: SmsMessage) {
     const r = await postJson(
       'https://api.zenvia.com/v2/channels/sms/messages',
@@ -396,6 +528,46 @@ export class FakeProviders implements MessagingProviders {
   }
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
     this.calling.set(c.phoneNumberId, enabled);
+  }
+
+  /**
+   * Meta simulada para o cadastro incorporado: contas (WABA) com números e modelos.
+   * Código com "invalido" = recusado; `metaGrants` limita as contas que um código libera
+   * (padrão: todas); `metaRegisterFail` = números cujo registro a Meta recusa.
+   */
+  metaWabas = new Map<string, { phones: WabaPhone[]; templates: MetaTemplate[] }>();
+  metaGrants = new Map<string, string[]>();
+  metaRegisterFail = new Set<string>();
+  metaSubscribed: string[] = [];
+  metaRegistered: { phoneNumberId: string; pin: string }[] = [];
+  metaAppId = '';
+  private metaWaba(id: string) {
+    const w = this.metaWabas.get(id);
+    if (!w) throw new ProviderError('WhatsApp 400: conta do WhatsApp não encontrada (simulado)', 400);
+    return w;
+  }
+  async exchangeMetaCode(_appId: string, _appSecret: string, code: string) {
+    if (code.includes('invalido')) throw new ProviderError('WhatsApp 400: código expirado ou já usado (simulado)', 400);
+    return `fake-biz-token.${code}`;
+  }
+  async inspectMetaToken(appId: string, _appSecret: string, token: string): Promise<MetaTokenInfo> {
+    const code = token.replace(/^fake-biz-token\./, '');
+    return { appId: this.metaAppId || appId, valid: token.startsWith('fake-biz-token.'), wabaIds: this.metaGrants.get(code) ?? [...this.metaWabas.keys()] };
+  }
+  async listWabaPhones(_token: string, wabaId: string) { return this.metaWaba(wabaId).phones; }
+  async subscribeWaba(_token: string, wabaId: string) { this.metaWaba(wabaId); this.metaSubscribed.push(wabaId); }
+  async registerWaNumber(_token: string, phoneNumberId: string, pin: string) {
+    if (this.metaRegisterFail.has(phoneNumberId)) throw new ProviderError('WhatsApp 400: o número já tem verificação em duas etapas com outro PIN (simulado)', 400);
+    this.metaRegistered.push({ phoneNumberId, pin });
+  }
+  async listWaTemplates(_token: string, wabaId: string) { return this.metaWaba(wabaId).templates; }
+  async createWaTemplate(_token: string, wabaId: string, t: NewMetaTemplate) {
+    const w = this.metaWaba(wabaId);
+    if (t.name.includes('recusado')) throw new ProviderError('Meta 400: o conteúdo do modelo viola as políticas (simulado)', 400);
+    const id = String(900000 + w.templates.length + 1);
+    w.templates.push({ id, name: t.name, language: t.language, status: 'PENDING', category: t.category, rejectedReason: null, body: t.body,
+      params: t.examples.length, sendable: true });
+    return { id, status: 'PENDING', category: t.category };
   }
 
   /**

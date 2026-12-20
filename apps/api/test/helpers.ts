@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { inject } from 'vitest';
 import pg from 'pg';
@@ -64,7 +65,7 @@ export interface TestCtx {
   ai: ScriptedAi;
 }
 
-export async function createTestApp(env: Record<string, string | undefined> = {}): Promise<TestCtx> {
+export async function createTestApp(env: Record<string, string | undefined> = {}, opts: { productionSurface?: boolean } = {}): Promise<TestCtx> {
   const urls = inject('dbUrls');
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -88,9 +89,31 @@ export async function createTestApp(env: Record<string, string | undefined> = {}
   const places = new FakePlaces();
   const deps: Deps = { config, db, gateway, email, messaging, ai, places };
   const app = await buildApp(deps);
+  if (opts.productionSurface) guardPublicSurface(app, db);
   const ctx = { app, deps, gateway, email, db, messaging, ai, places };
   ctxByApp.set(app, ctx);
   return ctx;
+}
+
+/**
+ * Em produção a API pública (API_SURFACE=tenant) NÃO recebe DATABASE_PLATFORM_URL. Com
+ * productionSurface, toda requisição fora de /api/platform falha alto se usar o banco da
+ * plataforma, como em produção. Os ajudantes do teste (signup, consultas diretas) continuam
+ * usando, porque rodam fora de uma requisição.
+ */
+const publicRequest = new AsyncLocalStorage<boolean>();
+const realPlatform = Object.getOwnPropertyDescriptor(Db.prototype, 'platform')!.get!;
+function guardPublicSurface(app: FastifyInstance, db: Db) {
+  Object.defineProperty(db, 'platform', {
+    get() {
+      if (publicRequest.getStore()) throw new Error('Rota da API pública usou o banco da plataforma (em produção ela não tem DATABASE_PLATFORM_URL)');
+      return realPlatform.call(db);
+    },
+  });
+  app.addHook('onRequest', (req, _reply, done) => {
+    if (req.url.startsWith('/api/platform')) return done();
+    publicRequest.run(true, done);
+  });
 }
 
 /** Limpa os dados entre testes (mantém planos e migrations). */

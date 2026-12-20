@@ -191,14 +191,16 @@ async function manageable(c: Client, a: TenantAuth, id: string) {
   return n;
 }
 
-/** Limite e duplicidade olhando a empresa toda (o vendedor não enxerga os números dos outros). */
-async function companyNumbers(deps: Deps, tenantId: string, phoneNumberId: string | null) {
-  return deps.db.withPlatform(async (c) => {
-    const n = (await c.query('SELECT count(*)::int AS n FROM wa_numbers WHERE tenant_id = $1', [tenantId])).rows[0].n as number;
-    const same = phoneNumberId
-      ? (await c.query('SELECT id, owner_user_id FROM wa_numbers WHERE tenant_id = $1 AND phone_number_id = $2', [tenantId, phoneNumberId])).rows[0] as { id: string; owner_user_id: string | null } | undefined
-      : undefined;
-    return { count: n, same };
+/**
+ * Limite e duplicidade olhando a empresa toda (o vendedor não enxerga os números dos outros).
+ * Função do banco presa à empresa da sessão (migration 046): a API pública não tem o banco
+ * da plataforma em produção.
+ */
+async function companyNumbers(deps: Deps, a: TenantAuth, phoneNumberId: string | null) {
+  return deps.db.withAuth(a, async (c) => {
+    const r = (await c.query('SELECT total, same_id, same_owner FROM wa_numbers_company_stats($1)', [phoneNumberId])).rows[0];
+    const same = r.same_id ? { id: r.same_id as string, owner_user_id: r.same_owner as string | null } : undefined;
+    return { count: r.total as number, same };
   });
 }
 const limitError = () => unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
@@ -233,7 +235,7 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const key = requireChannelKey(deps);
     const b = numberBody.parse(req.body);
-    const co = await companyNumbers(deps, a.tenantId, b.phoneNumberId);
+    const co = await companyNumbers(deps, a, b.phoneNumberId);
     if (co.same) throw conflict('Este número já está na lista. Use “Reconectar” no cartão dele.', 'number_exists');
     if (co.count >= MAX_WA_NUMBERS) throw limitError();
     const row = await db.withAuth(a, async (c) => {
@@ -366,7 +368,7 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const phoneNumberId = pn;
 
     // antes de mexer na Meta: o número não pode estar em outra empresa, e cabe no limite
-    const co = await companyNumbers(deps, a.tenantId, phoneNumberId);
+    const co = await companyNumbers(deps, a, phoneNumberId);
     // já está na lista: só reconecta quem pode mexer nele (outro vendedor não "toma" o número)
     if (co.same && !isAdmin(a) && co.same.owner_user_id !== a.userId) throw conflict('Este número já está cadastrado na empresa. Peça a um administrador.', 'number_exists');
     if (!co.same && co.count >= MAX_WA_NUMBERS) throw limitError();
@@ -431,7 +433,7 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const b = unofficialBody.parse(req.body);
     if (!deps.config.EVOLUTION_API_KEY) throw unprocessable('A conexão não oficial não está ativada no servidor', 'unofficial_off');
     const key = requireChannelKey(deps);
-    if ((await companyNumbers(deps, a.tenantId, null)).count >= MAX_WA_NUMBERS) throw limitError();
+    if ((await companyNumbers(deps, a, null)).count >= MAX_WA_NUMBERS) throw limitError();
     const instance = `lv_${randomBytes(12).toString('hex')}`;
     const hookToken = randomBytes(32).toString('hex');
     const row = await db.withAuth(a, async (c) => {
@@ -540,8 +542,8 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
       await manageable(c, a, id);
       const n = (await c.query('SELECT phone_number_id, evo_instance FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!n) throw notFound('Número não encontrado');
-      // olha a empresa toda: o vendedor não enxerga as conversas do número que estão com os gestores
-      if ((await db.withPlatform((p) => p.query('SELECT 1 FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 LIMIT 1', [a.tenantId, id]))).rowCount) {
+      // olha a empresa toda (função da 046): o vendedor não enxerga as conversas do número que estão com os gestores
+      if ((await c.query('SELECT wa_number_has_conversations($1) AS x', [id])).rows[0].x) {
         throw conflict('Este número tem conversas guardadas. Use “Desconectar” para parar de usá-lo sem perder o histórico.', 'number_has_conversations');
       }
       await c.query('DELETE FROM wa_numbers WHERE id = $1', [id]);

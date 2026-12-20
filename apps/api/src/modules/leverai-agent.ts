@@ -7,7 +7,7 @@ import { atLeast } from '../auth/roles.js';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { featureGuard, idParam, params } from './common.js';
-import { loadVisibleLead, moveLead, updateLead } from './leads.js';
+import { assertLeadStageWithoutProposal, loadVisibleLead, moveLead, updateLead } from './leads.js';
 import { takeIfUnassigned } from './whatsapp.js';
 import { completeActivity, createActivity } from './activities.js';
 import type { AiTool } from '../ai/model.js';
@@ -451,7 +451,10 @@ async function execute(deps: Deps, c: Client, a: TenantAuth, kind: string, p: an
   const nm = (x: { name?: string; title?: string }) => x.name ?? x.title ?? '';
   switch (kind) {
     case 'move_leads':
-      return each(c, p.leads, nm, (l: any) => moveLead(c, a, l.id, p.stageId, p.lostReason));
+      return each(c, p.leads, nm, async (l: any) => {
+        await assertLeadStageWithoutProposal(c, p.stageId);
+        return moveLead(c, a, l.id, p.stageId, p.lostReason);
+      });
     case 'create_activities': {
       const base = { type: p.type, title: p.title, notes: p.notes, dueAt: p.dueAt, assignedTo: p.assignedTo, meetingUrl: null, customerId: null };
       const targets = p.leads.length ? p.leads : [{ id: null, name: p.title }];

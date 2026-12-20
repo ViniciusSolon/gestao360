@@ -145,6 +145,22 @@ export async function updateLead(c: Client, a: TenantAuth, id: string, b: z.infe
 }
 
 /** Move o lead de etapa (tela e LeverAI). Etapa de perda exige motivo. */
+/**
+ * Da etapa da proposta em diante (e Ganho) o card do funil é a proposta: o lead só chega lá
+ * vinculando uma proposta. Vale para a tela, as automações e o LeverAI (o servidor move o lead
+ * sozinho quando a proposta é enviada/aceita, por moveLead, sem passar por aqui).
+ */
+export async function assertLeadStageWithoutProposal(c: Client, stageId: string) {
+  const st = (await c.query(
+    `SELECT s.kind, s.position, ps.position AS proposal_pos FROM pipeline_stages s
+       LEFT JOIN pipeline_stages ps ON ps.pipeline_id = s.pipeline_id AND ps.requires_proposal
+      WHERE s.id = $1`, [stageId],
+  )).rows[0];
+  if (st && st.proposal_pos !== null && (st.kind === 'won' || (st.kind === 'open' && st.position >= st.proposal_pos))) {
+    throw unprocessable('Vincule uma proposta a este lead para colocá-lo nesta etapa', 'proposal_required');
+  }
+}
+
 export async function moveLead(c: Client, a: TenantAuth, id: string, stageId: string, lostReason: string | null | undefined) {
   const lead = await loadVisibleLead(c, a, id, true);
   const stage = (await c.query('SELECT id, name, kind FROM pipeline_stages WHERE id = $1', [stageId])).rows[0];
@@ -305,15 +321,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const b = moveBody.parse(req.body);
     return db.withAuth(a, async (c) => {
-      // Da etapa da proposta em diante (e Ganho) o card é a proposta: o lead entra lá vinculando uma
-      const st = (await c.query(
-        `SELECT s.kind, s.position, ps.position AS proposal_pos FROM pipeline_stages s
-           LEFT JOIN pipeline_stages ps ON ps.pipeline_id = s.pipeline_id AND ps.requires_proposal
-          WHERE s.id = $1`, [b.stageId],
-      )).rows[0];
-      if (st && st.proposal_pos !== null && (st.kind === 'won' || (st.kind === 'open' && st.position >= st.proposal_pos))) {
-        throw unprocessable('Vincule uma proposta a este lead para colocá-lo nesta etapa', 'proposal_required');
-      }
+      await assertLeadStageWithoutProposal(c, b.stageId);
       return moveLead(c, a, id, b.stageId, b.lostReason);
     });
   });

@@ -6,7 +6,7 @@ import { enqueue } from '../jobs/queue.js';
 import { unprocessable } from '../lib/errors.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { audit, releaseLeadQuota } from '../lib/limits.js';
-import { CHANNELS, moveLead, updateLead } from '../modules/leads.js';
+import { assertLeadStageWithoutProposal, CHANNELS, moveLead, updateLead } from '../modules/leads.js';
 import { setLeadTags } from '../modules/tags.js';
 import { createActivity } from '../modules/activities.js';
 import { ensureOutboundConversation, windowOpenSql } from '../modules/wa-numbers.js';
@@ -381,6 +381,7 @@ async function runAction(c: Client, a: TenantAuth, act: Action, lead: any, run: 
     case 'move_stage': {
       const st = (await c.query('SELECT kind, name FROM pipeline_stages WHERE id = $1', [act.stageId])).rows[0];
       if (!st) throw unprocessable('A etapa escolhida não existe mais');
+      await assertLeadStageWithoutProposal(c, act.stageId);
       await moveLead(c, a, lead.id, act.stageId, st.kind === 'lost' ? act.lostReason || `Automação: ${autoName}`.slice(0, 300) : null);
       return { text: `Movido para ${st.name}` };
     }

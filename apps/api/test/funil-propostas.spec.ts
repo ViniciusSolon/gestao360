@@ -122,13 +122,15 @@ describe('Funil com propostas', () => {
     await drainJobs(t.deps);
     const tags = (await t.db.platform.query('SELECT t.name FROM lead_tags lt JOIN tags t ON t.id = lt.tag_id WHERE lt.lead_id = $1', [l.id])).rows.map((x) => x.name);
     expect(tags).toEqual(['Ganho']);
-    // o lead já tem proposta aceita: outra proposta dele não é aceita (regra do banco), com mensagem clara
+    // o mesmo lead pode ter mais de uma venda (migration 051): a segunda proposta também é aceita
     const p2 = await proposal(s, l.id);
     expect((await toStage(s, p2.id, { stageId: f.neg.id })).statusCode).toBe(200);
     const again = await toStage(s, p2.id, { stageId: f.won.id });
-    expect(again.statusCode).toBe(409);
-    expect(again.json().error).toBe('lead_already_won');
-    expect((await prop(p2.id)).status).toBe('sent');
+    expect(again.statusCode, again.body).toBe(200);
+    expect((await prop(p2.id)).status).toBe('accepted');
+    expect(await lead(l.id)).toMatchObject({ stage_id: f.won.id, status: 'won', value_cents: String(Number(p.total_cents) + Number(p2.total_cents)) });
+    const sales = (await t.db.platform.query('SELECT count(*)::int AS n FROM customer_purchases WHERE lead_id = $1', [l.id])).rows[0].n;
+    expect(sales).toBe(2);
     // aceita não volta nem é recusada
     expect((await toStage(s, p.id, { stageId: f.neg.id })).json().error).toBe('proposal_decided');
     expect((await toStage(s, p.id, { stageId: f.lost.id, lostReason: 'x' })).json().error).toBe('proposal_decided');

@@ -1381,3 +1381,11 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .col h3 .stage-flag:not(.on) { opacity: 0; transition: opacity .15s; }
 .col:hover h3 .stage-flag, .col h3 .stage-flag:focus-visible { opacity: 1; }
 @media (hover: none) { .col h3 .stage-flag { opacity: 1; } }
+
+/* Pedidos: aviso de fases, cadastro das fases e kanban */
+.aviso-fases { border: 1px solid var(--warn-fg); background: color-mix(in srgb, var(--warn-bg) 55%, var(--surface)); }
+.aviso-fases h2 { font-size: 1.05rem; color: var(--warn-fg); }
+.fases-list { margin: 0; padding: 0; list-style: none; display: grid; gap: .3rem; }
+.fases-list li { padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.order-card { border-left: 3px solid var(--ok-fg); }
+.order-card .pc-total { font-weight: 700; font-size: 1rem; }

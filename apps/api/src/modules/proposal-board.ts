@@ -19,6 +19,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { guard, idParam, optionalText, params } from './common.js';
 import { loadVisibleLead, moveLead } from './leads.js';
+import { createOrderForProposal } from './orders.js';
 
 interface StageRow { id: string; pipeline_id: string; name: string; kind: 'open' | 'won' | 'lost'; position: number; requires_proposal: boolean }
 
@@ -53,8 +54,10 @@ export function inProposalZone(stages: StageRow[], stage: StageRow) {
   return stage.kind === 'won' || (stage.kind === 'open' && stage.position >= ps.position);
 }
 
-/** Efeitos de aceitar: lead ganho (no Ganho do funil dele), valor, histórico e Carteira. */
+/** Efeitos de aceitar: lead ganho (no Ganho do funil dele), valor, histórico, Carteira e pedido. */
 export async function acceptEffects(c: Client, a: TenantAuth, p: any) {
+  // Trava o lead: duas vendas do mesmo lead aceitas juntas somam certo (cada uma espera a outra)
+  await c.query('SELECT id FROM leads WHERE id = $1 FOR UPDATE', [p.lead_id]);
   const won = (
     await c.query(
       `SELECT w.id, w.name, l.stage_id AS from_stage FROM leads l JOIN pipeline_stages cur ON cur.id = l.stage_id
@@ -63,10 +66,12 @@ export async function acceptEffects(c: Client, a: TenantAuth, p: any) {
       [p.lead_id],
     )
   ).rows[0];
+  // O lead pode ter mais de uma venda (migration 051): o valor do lead é a soma das propostas aceitas
   await c.query(
-    `UPDATE leads SET status = 'won', stage_id = coalesce($2, stage_id), value_cents = $3, closed_at = now(), updated_at = now()
+    `UPDATE leads SET status = 'won', stage_id = coalesce($2, stage_id), closed_at = now(), updated_at = now(),
+            value_cents = (SELECT coalesce(sum(total_cents), 0) FROM proposals WHERE lead_id = $1 AND status = 'accepted')
       WHERE id = $1`,
-    [p.lead_id, won?.id ?? null, p.total_cents],
+    [p.lead_id, won?.id ?? null],
   );
   // Mudou de etapa: as automações "Lead ganho" / "Mudou de etapa" também disparam no aceite
   if (won && won.from_stage !== won.id) {
@@ -79,6 +84,8 @@ export async function acceptEffects(c: Client, a: TenantAuth, p: any) {
   ]);
   // Carteira: a proposta aceita vira compra do cliente (cria o cliente na carteira de quem vendeu)
   await c.query('SELECT carteira_register_sale($1)', [p.id]);
+  // Pedido: toda proposta aceita vira um pedido (Lever Gestão → Pedidos)
+  await createOrderForProposal(c, a, p.id);
 }
 
 /**
@@ -174,14 +181,6 @@ export async function proposalBoardRoutes(app: FastifyInstance, deps: Deps) {
       }
       let row: any;
       if (stage.kind === 'won') {
-        // Regra do banco: um lead tem só uma proposta aceita (proposals_one_accepted_per_lead_uq)
-        const other = (await c.query(`SELECT number FROM proposals WHERE lead_id = $1 AND status = 'accepted' AND id <> $2`, [p.lead_id, id])).rows[0];
-        if (other) {
-          throw conflict(
-            `Este lead já tem a proposta nº ${other.number} aceita, e cada lead tem só uma proposta aceita. Arraste esta para Perdido ou crie a venda nova em outro lead.`,
-            'lead_already_won',
-          );
-        }
         row = (await c.query(
           `UPDATE proposals SET status = 'accepted', decided_at = now(), sent_at = coalesce(sent_at, now()), stage_id = $2 WHERE id = $1 RETURNING *`,
           [id, stage.id],

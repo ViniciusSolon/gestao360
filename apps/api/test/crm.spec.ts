@@ -184,16 +184,33 @@ describe('Propostas', () => {
     expect(l.status).toBe('won');
   });
 
-  it('quando duas propostas do mesmo lead são aceitas ao mesmo tempo, então só uma fica aceita', async () => {
+  it('quando duas propostas do mesmo lead são aceitas ao mesmo tempo, então as duas valem (o lead pode ter mais de uma venda)', async () => {
     const { s, lead, prod } = await setup();
-    const ids = [];
+    const ids: string[] = [];
+    const totals: number[] = [];
     for (const k of ['dupla-a-0001', 'dupla-b-0001']) {
       const p = (await call(t.app, s, 'POST', '/api/proposals', { leadId: lead.id, items: [{ productId: prod.id, quantity: 1 }] }, { 'idempotency-key': k })).json();
       await call(t.app, s, 'POST', `/api/proposals/${p.id}/send`);
       ids.push(p.id);
+      totals.push(Number(p.total_cents));
     }
     const rs = await Promise.all(ids.map((id) => call(t.app, s, 'POST', `/api/proposals/${id}/accept`)));
+    expect(rs.map((r) => r.statusCode)).toEqual([200, 200]);
+    const q = async (sql: string) => (await t.db.platform.query(sql, [lead.id])).rows[0].n;
+    expect(await q(`SELECT count(*)::int AS n FROM proposals WHERE lead_id = $1 AND status = 'accepted'`)).toBe(2);
+    expect(await q(`SELECT count(*)::int AS n FROM orders o JOIN proposals p ON p.id = o.proposal_id WHERE p.lead_id = $1`)).toBe(2);
+    expect(await q(`SELECT count(*)::int AS n FROM customer_purchases WHERE lead_id = $1`)).toBe(2);
+    expect(await q(`SELECT value_cents::bigint AS n FROM leads WHERE id = $1`)).toBe(String(totals[0] + totals[1]));
+  });
+
+  it('quando a mesma proposta é aceita duas vezes ao mesmo tempo (clique duplo), então só uma vale', async () => {
+    const { s, lead, prod } = await setup();
+    const p = (await call(t.app, s, 'POST', '/api/proposals', { leadId: lead.id, items: [{ productId: prod.id, quantity: 1 }] }, { 'idempotency-key': 'dupla-c-0001' })).json();
+    await call(t.app, s, 'POST', `/api/proposals/${p.id}/send`);
+    const rs = await Promise.all([1, 2].map(() => call(t.app, s, 'POST', `/api/proposals/${p.id}/accept`)));
     expect(rs.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM orders WHERE proposal_id = $1', [p.id])).rows[0].n).toBe(1);
+    expect((await t.db.platform.query('SELECT count(*)::int AS n FROM customer_purchases WHERE proposal_id = $1', [p.id])).rows[0].n).toBe(1);
   });
 
   it('quando gera o PDF, então devolve application/pdf', async () => {

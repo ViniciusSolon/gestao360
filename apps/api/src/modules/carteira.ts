@@ -457,7 +457,9 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
                 ((coalesce(l.closed_at, l.updated_at)) AT TIME ZONE 'America/Sao_Paulo')::date::text AS closed_on,
                 p.id AS proposal_id
            FROM leads l
-           LEFT JOIN proposals p ON p.lead_id = l.id AND p.status = 'accepted'
+           -- o lead pode ter mais de uma venda (migration 051): pega a primeira proposta aceita
+           LEFT JOIN LATERAL (SELECT id FROM proposals WHERE lead_id = l.id AND status = 'accepted'
+                               ORDER BY decided_at NULLS LAST, number LIMIT 1) p ON true
           WHERE l.status = 'won' AND l.customer_id IS NULL
           ORDER BY l.closed_at NULLS LAST`,
       )).rows;

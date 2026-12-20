@@ -19,11 +19,12 @@ const confirm = (who: Session, id: string) => call(t.app, who, 'POST', `/api/lev
 const leadRow = async (id: string) => (await t.db.platform.query(`SELECT l.status, l.lost_reason, l.owner_id, s.name AS stage FROM leads l JOIN pipeline_stages s ON s.id = l.stage_id WHERE l.id = $1`, [id])).rows[0];
 const stageEvents = async (id: string) => Number((await t.db.platform.query(`SELECT count(*) FROM lead_events WHERE lead_id = $1 AND type = 'stage_changed'`, [id])).rows[0].count);
 
-async function scenario() {
+/** Leads de teste numa etapa antes da "etapa da proposta" (de lá em diante o lead só entra com proposta). */
+async function scenario(start = 'Qualificado') {
   const s = await signup(t.app);
   const seller = await addMember(t.app, s, 'seller');
   const st = await stages(t.app, s);
-  const qualif = st.find((x) => x.name === 'Qualificado')!.id;
+  const qualif = st.find((x) => x.name === start)!.id;
   const a = await createLead(t.app, seller, { name: 'Alfa Leads', company: 'Alfa', stageId: qualif });
   const b = await createLead(t.app, seller, { name: 'Beta Leads', company: 'Beta', stageId: qualif });
   const other = await createLead(t.app, s, { name: 'Gama do Dono', company: 'Gama', stageId: qualif });
@@ -45,21 +46,21 @@ describe('LeverAI modo Agente: a IA propõe, só o clique executa', () => {
   });
 
   it('mover leads: propõe sem alterar nada, a IA não vê a lista, e o Confirmar executa uma vez só', async () => {
-    const { seller, a, b } = await scenario();
+    const { seller, a, b } = await scenario('Novo lead');
     t.ai.script = [
-      toolUse([{ name: 'propor_mover_leads', input: { filtro: { etapa: 'Qualificado' }, etapa_destino: 'negociação' } }]),
-      answer('Preparei a mudança de 2 leads para Negociação. Confira no cartão e confirme.'),
+      toolUse([{ name: 'propor_mover_leads', input: { filtro: { etapa: 'Novo lead' }, etapa_destino: 'qualificado' } }]),
+      answer('Preparei a mudança de 2 leads para Qualificado. Confira no cartão e confirme.'),
     ];
-    const r = await ask(seller, 'passe todos os meus leads qualificados para negociação');
+    const r = await ask(seller, 'passe todos os meus leads novos para qualificado');
     expect(r.statusCode).toBe(200);
     const body = r.json();
     expect(t.ai.requests[0].tools.map((x) => x.name)).toContain('propor_mover_leads');
     expect(body.actions).toHaveLength(1);
     const card = body.actions[0];
-    expect(card).toMatchObject({ kind: 'move_leads', status: 'pending', title: 'Mover 2 lead(s) para "Negociação"' });
+    expect(card).toMatchObject({ kind: 'move_leads', status: 'pending', title: 'Mover 2 lead(s) para "Qualificado"' });
     expect(card.rows.map((x: any) => x.lead)).toEqual(['Alfa Leads', 'Beta Leads']);
     // nada mudou ainda
-    expect((await leadRow(a.id)).stage).toBe('Qualificado');
+    expect((await leadRow(a.id)).stage).toBe('Novo lead');
     // a IA recebeu só o resumo, sem a lista de leads
     const res = JSON.parse(toolResults(t.ai.requests[1])[0].content);
     expect(res).toMatchObject({ proposta_criada: true, itens: 2 });
@@ -70,8 +71,8 @@ describe('LeverAI modo Agente: a IA propõe, só o clique executa', () => {
     expect([c1.statusCode, c2.statusCode]).toEqual([200, 200]);
     expect(c1.json()).toEqual({ status: 'done', result: { ok: 2, falhas: [] } });
     expect(c2.json()).toEqual(c1.json());
-    expect((await leadRow(a.id)).stage).toBe('Negociação');
-    expect((await leadRow(b.id)).stage).toBe('Negociação');
+    expect((await leadRow(a.id)).stage).toBe('Qualificado');
+    expect((await leadRow(b.id)).stage).toBe('Qualificado');
     expect(await stageEvents(a.id)).toBe(1);
     // de novo depois: mesmo resultado, sem repetir
     expect((await confirm(seller, card.id)).json()).toEqual(c1.json());
@@ -104,10 +105,10 @@ describe('LeverAI modo Agente: a IA propõe, só o clique executa', () => {
   });
 
   it('a proposta é só de quem pediu, e a execução confere de novo a permissão de cada lead', async () => {
-    const { s, seller, a, b } = await scenario();
+    const { s, seller, a, b } = await scenario('Novo lead');
     const manager = await addMember(t.app, s, 'manager');
-    t.ai.script = [toolUse([{ name: 'propor_mover_leads', input: { lead_ids: [a.id, b.id], etapa_destino: 'Proposta enviada' } }]), answer('ok')];
-    const card = (await ask(seller, 'mova Alfa e Beta para proposta enviada')).json().actions[0];
+    t.ai.script = [toolUse([{ name: 'propor_mover_leads', input: { lead_ids: [a.id, b.id], etapa_destino: 'Qualificado' } }]), answer('ok')];
+    const card = (await ask(seller, 'mova Alfa e Beta para qualificado')).json().actions[0];
     // outra pessoa (mesmo gerente) não vê nem confirma
     expect((await confirm(manager, card.id)).statusCode).toBe(404);
     expect((await call(t.app, manager, 'POST', `/api/leverai/actions/${card.id}/cancel`)).statusCode).toBe(404);
@@ -116,8 +117,18 @@ describe('LeverAI modo Agente: a IA propõe, só o clique executa', () => {
     const done = (await confirm(seller, card.id)).json();
     expect(done.result.ok).toBe(1);
     expect(done.result.falhas).toEqual([{ item: 'Beta Leads', motivo: 'Lead não encontrado' }]);
-    expect((await leadRow(a.id)).stage).toBe('Proposta enviada');
-    expect((await leadRow(b.id)).stage).toBe('Qualificado');
+    expect((await leadRow(a.id)).stage).toBe('Qualificado');
+    expect((await leadRow(b.id)).stage).toBe('Novo lead');
+  });
+
+  it('não leva o lead para a etapa da proposta (ou depois) sem proposta: a execução falha com o motivo', async () => {
+    const { s, a } = await scenario();
+    t.ai.script = [toolUse([{ name: 'propor_mover_leads', input: { lead_ids: [a.id], etapa_destino: 'Negociação' } }]), answer('ok')];
+    const card = (await ask(s, 'mova o Alfa para negociação')).json().actions[0];
+    const done = (await confirm(s, card.id)).json();
+    expect(done.result).toEqual({ ok: 0, falhas: [{ item: 'Alfa Leads', motivo: 'Vincule uma proposta a este lead para colocá-lo nesta etapa' }] });
+    expect((await leadRow(a.id)).stage).toBe('Qualificado');
+    expect(await stageEvents(a.id)).toBe(0);
   });
 
   it('etapa de perda exige motivo; com motivo grava o motivo', async () => {

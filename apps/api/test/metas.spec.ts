@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { addMember, call, createLead, createProduct, createTestApp, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createProduct, createTestApp, pipelineWithoutProposalStage, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
 import { METRICS, monthPace, statusOf } from '../src/modules/goals.js';
 
 let t: TestCtx;
@@ -62,9 +62,10 @@ describe('Gestão de metas', () => {
       { metric: 'revenue', target: 1_000_000 }, { metric: 'deals_won', target: 2 }, { metric: 'avg_ticket', target: 300_000 },
       { metric: 'recurring_sales', target: 1 }, { metric: 'billing', target: 100 },
     ] });
-    const won = (await stages(t.app, s)).find((x) => x.kind === 'won')!;
-    const a = await createLead(t.app, seller, { name: 'A', valueCents: 200_000, isRecurring: true });
-    const b = await createLead(t.app, seller, { name: 'B', valueCents: 600_000 });
+    const pf = await pipelineWithoutProposalStage(t.app, s); // A e B ganhos direto, sem proposta
+    const won = pf.won;
+    const a = await createLead(t.app, seller, { name: 'A', valueCents: 200_000, isRecurring: true, stageId: pf.open.id });
+    const b = await createLead(t.app, seller, { name: 'B', valueCents: 600_000, stageId: pf.open.id });
     await call(t.app, seller, 'POST', `/api/leads/${a.id}/move`, { stageId: won.id });
     await call(t.app, seller, 'POST', `/api/leads/${b.id}/move`, { stageId: won.id });
     const prod = await createProduct(t.app, s);

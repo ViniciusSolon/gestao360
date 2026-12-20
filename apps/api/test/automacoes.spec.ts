@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createLead, createTestApp, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createTestApp, pipelineWithoutProposalStage, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
 import { drainJobs } from '../src/jobs/runner.js';
 
 const APP_SECRET = 'meta-app-secret-' + 'a'.repeat(24);
@@ -244,7 +244,8 @@ describe('Automações: execução', () => {
   it('ganho, randomizador, distribuidor e execução manual', async () => {
     const s = await signup(t.app, { planCode: 'pro' });
     const [v1, v2] = [await addMember(t.app, s, 'seller'), await addMember(t.app, s, 'seller')];
-    const won = (await stages(t.app, s)).find((x) => x.kind === 'won')!;
+    const pf = await pipelineWithoutProposalStage(t.app, s); // lead ganho direto, sem proposta
+    const won = pf.won;
     const [ganho, b] = [await tag(s, 'Ganho'), await tag(s, 'B')];
     const a = await automation(s, 'Pós-venda', flow([
       node('t', 'trigger', { kind: 'lead_won' }),
@@ -252,7 +253,7 @@ describe('Automações: execução', () => {
       node('ga', 'action', { actions: [{ type: 'add_tags', tagIds: [ganho] }] }),
       node('gb', 'action', { actions: [{ type: 'add_tags', tagIds: [b] }] }),
     ], [['t', 'r'], ['r', 'ga', 'a'], ['r', 'gb', 'b']]));
-    const lead = await createLead(t.app, s);
+    const lead = await createLead(t.app, s, { stageId: pf.open.id });
     expect((await call(t.app, s, 'POST', `/api/leads/${lead.id}/move`, { stageId: won.id })).statusCode).toBe(200);
     await drainJobs(t.deps);
     expect(await tagNames(lead.id)).toEqual(['Ganho']);

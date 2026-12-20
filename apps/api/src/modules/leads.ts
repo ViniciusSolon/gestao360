@@ -249,7 +249,8 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const q = withScope(
         `SELECT l.id, l.name, l.company, l.cnpj, l.email, l.phone, l.channel, l.campaign, l.stage_id, l.status, l.is_mql, l.score,
                 l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring,
-                ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags
+                ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags,
+                EXISTS (SELECT 1 FROM proposals pr WHERE pr.lead_id = l.id AND pr.stage_id IS NOT NULL) AS has_proposal_card
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}
           ORDER BY l.updated_at DESC, l.id ${pg.sql}`,
@@ -286,7 +287,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const [events, activities, proposals] = await Promise.all([
         c.query(`SELECT e.id, e.type, e.data, e.created_at, u.name AS user_name, e.automation_name FROM lead_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.lead_id = $1 ORDER BY e.created_at DESC LIMIT 200`, [id]),
         c.query(`SELECT id, type, title, due_at, done_at, assigned_to FROM activities WHERE lead_id = $1 ORDER BY coalesce(due_at, created_at)`, [id]),
-        c.query(`SELECT id, number, status, total_cents, created_at FROM proposals WHERE lead_id = $1 ORDER BY number DESC`, [id]),
+        c.query(`SELECT id, number, status, total_cents, created_at, stage_id FROM proposals WHERE lead_id = $1 ORDER BY number DESC`, [id]),
       ]);
       return { ...lead, tags: await leadTags(c, id), events: events.rows, activities: activities.rows, proposals: proposals.rows };
     });
@@ -303,7 +304,18 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = moveBody.parse(req.body);
-    return db.withAuth(a, (c) => moveLead(c, a, id, b.stageId, b.lostReason));
+    return db.withAuth(a, async (c) => {
+      // Da etapa da proposta em diante (e Ganho) o card é a proposta: o lead entra lá vinculando uma
+      const st = (await c.query(
+        `SELECT s.kind, s.position, ps.position AS proposal_pos FROM pipeline_stages s
+           LEFT JOIN pipeline_stages ps ON ps.pipeline_id = s.pipeline_id AND ps.requires_proposal
+          WHERE s.id = $1`, [b.stageId],
+      )).rows[0];
+      if (st && st.proposal_pos !== null && (st.kind === 'won' || (st.kind === 'open' && st.position >= st.proposal_pos))) {
+        throw unprocessable('Vincule uma proposta a este lead para colocá-lo nesta etapa', 'proposal_required');
+      }
+      return moveLead(c, a, id, b.stageId, b.lostReason);
+    });
   });
 
   app.delete('/leads/:id', { preHandler: guard(deps, 'manager') }, async (req) => {

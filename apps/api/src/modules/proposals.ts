@@ -20,6 +20,7 @@ import { loadVisibleLead } from './leads.js';
 import { takeIfUnassigned } from './whatsapp.js';
 import { ensureOutboundConversation } from './wa-numbers.js';
 import { loadBranding, loadProposalPdfData } from './proposal-branding.js';
+import { acceptEffects, loadVisibleProposal, placeProposal } from './proposal-board.js';
 import { brandingFromRow, renderProposalPdf } from '../proposals/pdf.js';
 
 const proposalBody = z.object({
@@ -70,17 +71,6 @@ async function resolveProposalOwner(c: Client, a: TenantAuth, requested: string 
   return requested;
 }
 
-/** Busca proposta visível ao usuário (vendedor: só as que ele é responsável, de leads dele). */
-async function loadVisibleProposal(c: Client, a: TenantAuth, id: string, forUpdate = false) {
-  const p = (await c.query(`SELECT * FROM proposals WHERE id = $1${forUpdate ? ' FOR UPDATE' : ''}`, [id])).rows[0];
-  if (!p) throw notFound('Proposta não encontrada');
-  if (!atLeast(a.role, 'manager') && p.owner_id !== a.userId) throw notFound('Proposta não encontrada');
-  await loadVisibleLead(c, a, p.lead_id).catch(() => {
-    throw notFound('Proposta não encontrada');
-  });
-  return p;
-}
-
 const brl = (cents: number | string) =>
   (Number(cents) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
@@ -100,7 +90,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
         f.createdFrom ?? null, f.createdTo ?? null, f.closeFrom ?? null, f.closeTo ?? null];
       if (!atLeast(a.role, 'manager')) params.push(a.userId);
       const r = await c.query(
-        `SELECT p.id, p.number, p.status, p.total_cents, p.created_at, p.sent_at, p.lead_id, l.name AS lead_name, l.company, l.cnpj,
+        `SELECT p.id, p.number, p.status, p.total_cents, p.created_at, p.sent_at, p.decided_at, p.lead_id, l.name AS lead_name, l.company, l.cnpj,
                 p.owner_id, u.name AS owner_name, p.temperature, p.expected_close_date
            FROM proposals p JOIN leads l ON l.id = p.lead_id LEFT JOIN users u ON u.id = p.owner_id
           WHERE ($1::uuid IS NULL OR p.lead_id = $1) AND ($2::text IS NULL OR p.status = $2)
@@ -199,6 +189,8 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       const r = await c.query(`UPDATE proposals SET status = $2, ${col} = now() WHERE id = $1 AND status = $3 RETURNING *`, [id, to, from]);
       if (!r.rowCount) throw conflict(`Proposta não está em "${from}" (atual: ${p.status})`, 'invalid_status');
       await extra(c, r.rows[0], a);
+      // Funil: enviada ganha card na etapa da proposta; aceita vai para Ganho; recusada para Perdido
+      await placeProposal(c, a, id);
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: `proposal.${to}`, targetType: 'proposal', targetId: id, ip: req.ip });
       return r.rows[0];
     });
@@ -230,27 +222,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/proposals/:id/send', { preHandler: guard(deps) }, (req) => transition(req, 'draft', 'sent'));
   app.post('/proposals/:id/reject', { preHandler: guard(deps) }, (req) => transition(req, 'sent', 'rejected'));
   app.post('/proposals/:id/accept', { preHandler: guard(deps) }, (req) =>
-    transition(req, 'sent', 'accepted', async (c, p, a) => {
-      // Etapa "ganho" do MESMO funil em que o lead está
-      const won = (
-        await c.query(
-          `SELECT w.id FROM leads l JOIN pipeline_stages cur ON cur.id = l.stage_id
-             JOIN pipeline_stages w ON w.pipeline_id = cur.pipeline_id AND w.kind = 'won'
-            WHERE l.id = $1 ORDER BY w.position LIMIT 1`,
-          [p.lead_id],
-        )
-      ).rows[0];
-      await c.query(
-        `UPDATE leads SET status = 'won', stage_id = coalesce($2, stage_id), value_cents = $3, closed_at = now(), updated_at = now()
-          WHERE id = $1`,
-        [p.lead_id, won?.id ?? null, p.total_cents],
-      );
-      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'proposal_accepted',$4)`, [
-        a.tenantId, p.lead_id, a.userId, JSON.stringify({ proposalId: p.id, number: p.number }),
-      ]);
-      // Carteira: a proposta aceita vira compra do cliente (cria o cliente na carteira de quem vendeu)
-      await c.query('SELECT carteira_register_sale($1)', [p.id]);
-    }),
+    transition(req, 'sent', 'accepted', (c, p, a) => acceptEffects(c, a, p)),
   );
 
   app.get('/proposals/:id/pdf', { preHandler: guard(deps) }, async (req, reply) => {
@@ -285,6 +257,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       [id, randomBytes(32).toString('base64url'), markSent],
     );
     if (!r.rowCount) throw conflict('Proposta recusada não pode ser enviada', 'invalid_status');
+    if (markSent) await placeProposal(c, a, id);
     await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'proposal.shared', targetType: 'proposal', targetId: id, metadata: { via }, ip });
     const p = r.rows[0];
     return { ...p, url: `${deps.config.APP_PUBLIC_URL}/api/public/propostas/${p.share_token}` };
@@ -387,13 +360,15 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
         `proposal-${id}-${idem}`,
       );
       // 3) Aceito pelo provedor: rascunho passa a "enviada" (atômico)
-      const st = await db.withAuth(a, async (c) =>
-        (await c.query(
+      const st = await db.withAuth(a, async (c) => {
+        const status = (await c.query(
           `UPDATE proposals SET status = CASE WHEN status = 'draft' THEN 'sent' ELSE status END,
                   sent_at = CASE WHEN status = 'draft' THEN now() ELSE sent_at END
             WHERE id = $1 RETURNING status`, [id],
-        )).rows[0]?.status,
-      );
+        )).rows[0]?.status;
+        if (status === 'sent') await placeProposal(c, a, id); // card no funil
+        return status;
+      });
       return { ok: true, to: prep.to, status: st, url: prep.p.url, id: r.id };
     } catch (e) {
       if (e instanceof ProviderError) throw unprocessable(`O provedor de e-mail recusou: ${e.message}`, 'provider_error');

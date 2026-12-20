@@ -1362,3 +1362,22 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .tax-fields small { font-size: .72rem; }
 .tax-btn { font-size: .78rem; padding: .25rem .5rem; text-align: left; white-space: normal; max-width: 240px; }
 .tax-lines { display: grid; gap: .15rem; margin: .25rem 0; }
+
+/* Funil com propostas: da etapa da proposta em diante o card é a proposta */
+.col.proposal-zone { background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface)); }
+.stage-note { font-size: .74rem; color: var(--primary); background: var(--primary-soft); border-radius: 8px; padding: .3rem .5rem; margin: 0 .1rem .5rem; }
+.proposal-card { border-left: 3px solid var(--primary); }
+.proposal-card.st-accepted { border-left-color: var(--ok-fg); }
+.proposal-card.st-rejected { border-left-color: var(--bad-fg); opacity: .85; }
+.proposal-card .pc-head { gap: .4rem; }
+.proposal-card .pc-total { font-weight: 700; font-size: 1rem; }
+.proposal-card .pc-lead { text-decoration: none; }
+.proposal-card .pc-lead:hover { text-decoration: underline; }
+.link-proposal { justify-self: start; margin-top: .3rem; font-size: .78rem; padding: .2rem .5rem; background: var(--warn-bg); color: var(--warn-fg); border: 1px dashed currentColor; }
+.icon-btn.on { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
+.icon-btn.on:hover:not(:disabled) { color: var(--primary); }
+.link-row { padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 8px; gap: .5rem; }
+.info-box { background: var(--primary-soft); color: var(--primary); border-radius: 10px; padding: .6rem .8rem; font-size: .9rem; }
+.col h3 .stage-flag:not(.on) { opacity: 0; transition: opacity .15s; }
+.col:hover h3 .stage-flag, .col h3 .stage-flag:focus-visible { opacity: 1; }
+@media (hover: none) { .col h3 .stage-flag { opacity: 1; } }

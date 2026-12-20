@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
 
-export interface Stage { id: string; pipeline_id: string; name: string; kind: 'open' | 'won' | 'lost'; probability: number }
+export interface Stage { id: string; pipeline_id: string; name: string; kind: 'open' | 'won' | 'lost'; probability: number; position: number; requires_proposal?: boolean }
+
+/** Da "etapa da proposta" em diante (e Ganho) o card do funil é a proposta, não o lead. */
+export function proposalZone(stages: Stage[], s: Stage) {
+  const ps = stages.find((x) => x.requires_proposal);
+  if (!ps) return false;
+  return s.kind === 'won' || (s.kind === 'open' && s.position >= ps.position);
+}
 export interface Pipeline { id: string; name: string; stages: Stage[] }
 
 /**

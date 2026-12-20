@@ -26,8 +26,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'dashboard', label: 'Dashboard', path: 'dashboard', plano: 'Starter', desc: 'Visão geral: vendas, contas a pagar e a receber, saldo e notas do mês.' },
   ] },
   { key: 'vendas', label: 'Vendas', icon: '🧾', items: [
-    { key: 'vendas.orcamentos', label: 'Orçamentos', path: 'vendas/orcamentos', plano: 'Starter', desc: 'Orçamentos que viram venda com um clique.', integra: 'Propostas aceitas no CRM viram orçamento aqui.' },
-    { key: 'vendas.notas', label: 'Vendas (NF-e, NFC-e)', path: 'vendas/notas', plano: 'Essencial', desc: 'Pedido de venda com emissão de NF-e e NFC-e.', integra: 'A venda fecha o negócio no funil e entra na Carteira.' },
+    { key: 'vendas.pedidos', label: 'Pedidos', path: 'vendas/pedidos', plano: 'Starter', desc: 'Toda proposta aceita vira um pedido.', integra: 'Proposta arrastada para Ganho no funil (ou marcada como aceita) vira pedido aqui.' },
     { key: 'vendas.devolucoes', label: 'Devolução de Vendas', path: 'vendas/devolucoes', plano: 'Essencial', desc: 'Nota de devolução e volta do produto ao estoque.' },
     { key: 'vendas.outras-saidas', label: 'Outras Saídas', path: 'vendas/outras-saidas', plano: 'Essencial', desc: 'Remessas, bonificações, consumo interno e outras saídas sem venda.' },
   ] },

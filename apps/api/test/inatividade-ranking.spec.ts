@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createLead, createTestApp, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createTestApp, pipelineWithoutProposalStage, resetDb, signup, stages, type Session, type TestCtx } from './helpers.js';
 
 let t: TestCtx;
 beforeAll(async () => { t = await createTestApp(); });
@@ -50,12 +50,13 @@ describe('Regras de inatividade', () => {
 
   it('administrador muda os prazos e o que conta; lead ganho/perdido não tem inatividade', async () => {
     const s = await signup(t.app);
-    const l = await createLead(t.app, s);
+    const pf = await pipelineWithoutProposalStage(t.app, s); // lead ganho direto, sem proposta
+    const l = await createLead(t.app, s, { stageId: pf.open.id });
     await t.db.platform.query('UPDATE leads SET created_at = $2 WHERE id = $1', [l.id, daysAgo(3)]);
     const r = await call(t.app, s, 'PUT', '/api/settings/inactivity', { attentionDays: 2, riskDays: 3, criticalDays: 10, countCall: true, countEmail: false, countMeeting: false, countTask: true, countWhatsapp: false });
     expect(r.statusCode, r.body).toBe(200);
     expect((await leadById(s, l.id)).inactivity).toBe('risk');
-    const won = (await stages(t.app, s)).find((x) => x.kind === 'won')!;
+    const won = pf.won;
     await call(t.app, s, 'POST', `/api/leads/${l.id}/move`, { stageId: won.id });
     expect((await leadById(s, l.id)).inactivity).toBeNull();
   });
@@ -82,9 +83,10 @@ describe('Painel Pessoal e ranking', () => {
   it('vendedor vê o ranking de TODOS (só totais), mas continua sem ver os leads dos outros', async () => {
     const s = await signup(t.app);
     const seller = await addMember(t.app, s, 'seller');
-    const won = (await stages(t.app, s)).find((x) => x.kind === 'won')!;
-    const mine = await createLead(t.app, seller, { name: 'Venda do vendedor', valueCents: 100000 });
-    const boss = await createLead(t.app, s, { name: 'Venda do dono', valueCents: 500000 });
+    const pf = await pipelineWithoutProposalStage(t.app, s); // leads ganhos direto, sem proposta
+    const won = pf.won;
+    const mine = await createLead(t.app, seller, { name: 'Venda do vendedor', valueCents: 100000, stageId: pf.open.id });
+    const boss = await createLead(t.app, s, { name: 'Venda do dono', valueCents: 500000, stageId: pf.open.id });
     await call(t.app, seller, 'POST', `/api/leads/${mine.id}/move`, { stageId: won.id });
     await call(t.app, s, 'POST', `/api/leads/${boss.id}/move`, { stageId: won.id });
     const rk = (await call(t.app, seller, 'GET', '/api/dashboard/ranking')).json();

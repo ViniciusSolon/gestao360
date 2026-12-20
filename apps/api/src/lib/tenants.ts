@@ -89,8 +89,9 @@ export async function provisionTenant(c: Client, input: NewTenantInput, appPubli
     await c.query<{ id: string }>(`INSERT INTO pipelines (tenant_id, name, position) VALUES ($1, 'Funil comercial', 0) RETURNING id`, [tenantId])
   ).rows[0].id;
   for (const [i, [name, prob, kind]] of DEFAULT_STAGES.entries()) {
-    await c.query(`INSERT INTO pipeline_stages (tenant_id, pipeline_id, name, position, probability, kind) VALUES ($1, $2, $3, $4, $5, $6)`, [
-      tenantId, pipelineId, name, i, prob, kind,
+    // "Proposta enviada" é a etapa da proposta: dali em diante o card do funil é a proposta
+    await c.query(`INSERT INTO pipeline_stages (tenant_id, pipeline_id, name, position, probability, kind, requires_proposal) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [
+      tenantId, pipelineId, name, i, prob, kind, name === 'Proposta enviada',
     ]);
   }
   for (const [name, role] of DEFAULT_PROFILES) {

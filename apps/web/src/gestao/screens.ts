@@ -1,7 +1,10 @@
 import type { ComponentType } from 'react';
+import { Pedidos } from './telas/Pedidos';
 
 /**
  * Telas já construídas do Lever Gestão, pela chave do menu (src/gestao/menu.ts).
  * Item sem tela aqui aparece como "Em breve".
  */
-export const GESTAO_SCREENS: Record<string, ComponentType> = {};
+export const GESTAO_SCREENS: Record<string, ComponentType> = {
+  'vendas.pedidos': Pedidos,
+};

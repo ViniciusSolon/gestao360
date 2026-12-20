@@ -197,6 +197,17 @@ export async function addMember(app: FastifyInstance, owner: Session, role: 'adm
   return { cookie: cookieOf(res), tenantId: owner.tenantId, userId: me.json().user.id };
 }
 
+/**
+ * Funil SEM etapa da proposta (como os funis criados em "+ Funil"): ali o lead vai direto para
+ * Ganho/Perdido, como era antes da migration 050. Para testes que precisam de lead ganho sem proposta.
+ */
+export async function pipelineWithoutProposalStage(app: FastifyInstance, s: Session) {
+  const r = await call(app, s, 'POST', '/api/pipelines', { name: `Sem proposta ${randomUUID().slice(0, 6)}` });
+  if (r.statusCode !== 201) throw new Error(`funil falhou: ${r.statusCode} ${r.body}`);
+  const st = r.json().stages as { id: string; kind: string; requires_proposal: boolean }[];
+  return { open: st.find((x) => x.kind === 'open')!, won: st.find((x) => x.kind === 'won')!, lost: st.find((x) => x.kind === 'lost')! };
+}
+
 export async function stages(app: FastifyInstance, s: Session) {
   const r = await call(app, s, 'GET', '/api/stages');
   return r.json() as { id: string; name: string; kind: string }[];

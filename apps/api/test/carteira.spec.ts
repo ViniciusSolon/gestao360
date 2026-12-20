@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createLead, createProduct, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createProduct, createTestApp, pipelineWithoutProposalStage, resetDb, signup, type Session, type TestCtx } from './helpers.js';
 import { cnpjCheckDigits, isValidCnpj, normalizeCnpj } from '../src/lib/cnpj.js';
 import { addDays, cycleOf, dueAutoTasks, parseMoney, parsePurchasesCsv, suggestedCycle, todaySP } from '../src/lib/carteira.js';
 import { runCarteiraAutomations } from '../src/jobs/carteira.js';
@@ -242,10 +242,11 @@ describe('Carteira — compras', () => {
     const s = await signup(t.app, { planCode: 'pro' });
     const a = await addMember(t.app, s, 'seller');
     const b = await addMember(t.app, s, 'seller');
-    const won = (await call(t.app, s, 'GET', '/api/stages')).json().find((x: any) => x.kind === 'won');
+    const pf = await pipelineWithoutProposalStage(t.app, s); // leads ganhos "antigos": sem proposta
+    const won = pf.won;
     const cnpj = newCnpj();
     const winLead = async (who: Session, payload: Record<string, unknown>) => {
-      const l = await createLead(t.app, who, payload);
+      const l = await createLead(t.app, who, { ...payload, stageId: pf.open.id });
       const r = await call(t.app, who, 'POST', `/api/leads/${l.id}/move`, { stageId: won.id });
       expect(r.statusCode, r.body).toBe(200);
       return l;

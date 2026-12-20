@@ -1,15 +1,22 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
-import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, SOURCES, maskCnpj, toCents, useApi, usePagedApi, useSubmit } from '../lib/api';
+import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, maskCnpj, toCents, useApi, usePagedApi, useSubmit } from '../lib/api';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
-import { usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
+import { proposalZone, usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
 
 export interface Lead {
   id: string; name: string; company: string | null; cnpj: string | null; phone?: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
   value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string; is_recurring?: boolean;
-  inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null;
+  inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null; has_proposal_card?: boolean;
+}
+
+/** Card de proposta no funil (da etapa da proposta em diante). */
+interface ProposalCard {
+  id: string; number: number; status: string; total_cents: string; stage_id: string; sent_at: string | null; decided_at: string | null;
+  valid_until: string | null; temperature: string | null; lead_id: string; lead_name: string; company: string | null; cnpj: string | null;
+  phone: string | null; owner_name: string | null;
 }
 
 const INACT_LABEL = { attention: 'Atenção', risk: 'Em risco', critical: 'Crítico' } as const;
@@ -32,6 +39,8 @@ export function Kanban() {
   const nav = useNavigate();
   const pipes = usePipelines(me.tenant.id);
   const leads = usePagedApi<Lead>('/leads');
+  const board = useApi<ProposalCard[]>(pipelineId ? `/proposals/board?pipelineId=${pipelineId}` : null);
+  const [linking, setLinking] = useState<{ lead: Lead; stage: Stage } | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState('');
@@ -45,6 +54,8 @@ export function Kanban() {
   const move = async (leadId: string, stage: Stage) => {
     const lead = leads.data?.find((l) => l.id === leadId);
     if (!lead || lead.stage_id === stage.id) return;
+    // Da etapa da proposta em diante o lead precisa de uma proposta: abre o popup para vincular
+    if (p && proposalZone(p.stages, stage)) { setLinking({ lead, stage }); return; }
     let lostReason: string | undefined;
     if (stage.kind === 'lost') {
       lostReason = prompt('Motivo da perda:') ?? undefined;
@@ -59,6 +70,39 @@ export function Kanban() {
       setErr((e as Error).message);
     }
     leads.reload();
+  };
+
+  /** Arrastar card de proposta: etapa aberta = enviada; Ganho = aceita (vira pedido); Perdido = recusada. */
+  const moveProposal = async (proposalId: string, stage: Stage) => {
+    const card = board.data?.find((x) => x.id === proposalId);
+    if (!card || card.stage_id === stage.id || !p) return;
+    if (stage.kind !== 'lost' && !proposalZone(p.stages, stage)) {
+      setErr('A proposta não volta para antes da etapa da proposta. Para tirar do funil, arraste para Perdido.');
+      return;
+    }
+    let lostReason: string | undefined;
+    if (stage.kind === 'lost') {
+      lostReason = prompt(`Motivo da perda da proposta nº ${card.number}:`) ?? undefined;
+      if (!lostReason) return;
+    }
+    if (stage.kind === 'won' && !confirm(`Marcar a proposta nº ${card.number} (${brl(card.total_cents)}) como aceita? Ela vira um pedido.`)) return;
+    board.setData((cs) => cs?.map((x) => (x.id === proposalId ? { ...x, stage_id: stage.id } : x)) ?? null);
+    try {
+      await api(`/proposals/${proposalId}/stage`, { method: 'POST', body: { stageId: stage.id, lostReason } });
+      setErr(null);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+    board.reload();
+    leads.reload();
+  };
+
+  const toggleProposalStage = (s: Stage) => {
+    const on = !s.requires_proposal;
+    const msg = on
+      ? `Marcar "${s.name}" como etapa da proposta? Daqui em diante (e em Ganho) o card passa a ser a proposta, e o lead só entra com uma proposta vinculada.`
+      : `Desmarcar "${s.name}"? O funil volta a ter só cards de lead.`;
+    if (confirm(msg)) admin.run(async () => { await api(`/stages/${s.id}`, { method: 'PATCH', body: { requiresProposal: on } }); board.reload(); });
   };
 
   /** Ações de administrador (funil/etapa). Mostra o erro do servidor (ex.: etapa com leads). */
@@ -88,27 +132,29 @@ export function Kanban() {
     admin.run(() => api('/stages', { method: 'POST', body: { name, pipelineId: p.id, probability: Number.isFinite(probability) ? Math.min(100, Math.max(0, Math.round(probability))) : 0 } }));
   };
   const deleteStage = (s: Stage, count: number) => {
-    if (count > 0) { admin.setError(`A etapa "${s.name}" tem ${count} lead(s). Mova-os para outra etapa antes de excluir.`); return; }
+    if (count > 0) { admin.setError(`A etapa "${s.name}" tem ${count} card(s). Mova-os para outra etapa antes de excluir.`); return; }
     if (confirm(`Excluir a etapa "${s.name}"?`)) admin.run(() => api(`/stages/${s.id}`, { method: 'DELETE' }));
   };
 
   // Busca por nome, empresa ou CNPJ (com ou sem máscara)
   const qCnpj = q.toUpperCase().replace(/[^0-9A-Z]/g, '');
   const stageIds = new Set(p.stages.map((s) => s.id));
-  const inPipe = (leads.data ?? []).filter((l) => stageIds.has(l.stage_id));
-  const visible = inPipe.filter(
-    (l) =>
-      !q ||
-      `${l.name} ${l.company ?? ''}`.toLowerCase().includes(q.toLowerCase()) ||
-      (qCnpj.length >= 3 && !!l.cnpj?.includes(qCnpj)),
-  );
+  // Lead com proposta no funil aparece pelo card da proposta (dois primeiros cards: só o lead; depois: lead + proposta)
+  const inPipe = (leads.data ?? []).filter((l) => stageIds.has(l.stage_id) && !l.has_proposal_card);
+  const cards = (board.data ?? []).filter((c) => stageIds.has(c.stage_id));
+  const matches = (name: string, company: string | null, cnpj: string | null, extra = '') =>
+    !q || `${name} ${company ?? ''} ${extra}`.toLowerCase().includes(q.toLowerCase()) || (qCnpj.length >= 3 && !!cnpj?.includes(qCnpj));
+  const visible = inPipe.filter((l) => matches(l.name, l.company, l.cnpj));
+  const visibleCards = cards.filter((c) => matches(c.lead_name, c.company, c.cnpj, `nº ${c.number} ${c.number}`));
+  const hasProposalStage = p.stages.some((s) => s.requires_proposal);
+  const headTotal = inPipe.reduce((a, l) => a + Number(l.value_cents), 0) + cards.reduce((a, c) => a + Number(c.total_cents), 0);
 
   return (
     <div>
       <div className="row between kanban-head">
         <div>
           <h1 style={{ marginBottom: '.2rem' }}>{p.name}</h1>
-          <small className="muted">{inPipe.length} lead(s) · {brl(inPipe.reduce((a, l) => a + Number(l.value_cents), 0))}</small>
+          <small className="muted">{inPipe.length} lead(s){hasProposalStage && ` · ${cards.length} proposta(s)`} · {brl(headTotal)}</small>
         </div>
         <div className="row">
           <input placeholder="Nome, empresa ou CNPJ" aria-label="Buscar por nome, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }} />
@@ -126,26 +172,41 @@ export function Kanban() {
       <div className="kanban">
         {p.stages.map((s) => {
           const items = visible.filter((l) => l.stage_id === s.id);
-          const total = items.reduce((a, l) => a + Number(l.value_cents), 0);
-          const allInStage = inPipe.filter((l) => l.stage_id === s.id).length;
+          const pcs = visibleCards.filter((c) => c.stage_id === s.id);
+          const total = items.reduce((a, l) => a + Number(l.value_cents), 0) + pcs.reduce((a, c) => a + Number(c.total_cents), 0);
+          const allInStage = (leads.data ?? []).filter((l) => l.stage_id === s.id).length + cards.filter((c) => c.stage_id === s.id).length;
+          const zone = proposalZone(p.stages, s);
           return (
             <div
               key={s.id}
-              className={`col ${over === s.id ? 'over' : ''}`}
+              className={`col ${over === s.id ? 'over' : ''} ${zone ? 'proposal-zone' : ''}`}
               onDragOver={(e) => { e.preventDefault(); setOver(s.id); }}
               onDragLeave={() => setOver(null)}
-              onDrop={(e) => { setOver(null); move(e.dataTransfer.getData('text/lead'), s); }}
+              onDrop={(e) => {
+                setOver(null);
+                const pid = e.dataTransfer.getData('text/proposal');
+                if (pid) moveProposal(pid, s);
+                else move(e.dataTransfer.getData('text/lead'), s);
+              }}
             >
               <h3>
-                <span>{s.name} <span className="muted">({items.length})</span></span>
+                <span>{s.name} <span className="muted">({items.length + pcs.length})</span></span>
                 <span className="col-tools">
                   <span className="muted">{brl(total)}</span>
+                  {isAdmin && s.kind === 'open' && (
+                    <button type="button" className={`icon-btn stage-flag ${s.requires_proposal ? 'on' : ''}`} aria-pressed={!!s.requires_proposal}
+                      aria-label={s.requires_proposal ? `Desmarcar ${s.name} como etapa da proposta` : `Marcar ${s.name} como etapa da proposta`}
+                      title={s.requires_proposal ? 'Etapa da proposta (clique para desmarcar)' : 'Marcar como etapa da proposta'}
+                      disabled={admin.busy} onClick={() => toggleProposalStage(s)}>📄</button>
+                  )}
                   {isAdmin && (
                     <button type="button" className="icon-btn" aria-label={`Excluir etapa ${s.name}`} title="Excluir etapa"
                       disabled={admin.busy} onClick={() => deleteStage(s, allInStage)}>×</button>
                   )}
                 </span>
               </h3>
+              {s.requires_proposal && <div className="stage-note">📄 Etapa da proposta: daqui em diante o card é a proposta</div>}
+              {pcs.map((c) => <ProposalCardView key={c.id} c={c} />)}
               {items.map((l) => (
                 <div key={l.id} className={`lead ${l.inactivity && l.inactivity !== 'ok' ? `inact-${l.inactivity}` : ''}`} draggable onDragStart={(e) => e.dataTransfer.setData('text/lead', l.id)}>
                   {l.inactivity && l.inactivity !== 'ok' && (
@@ -163,6 +224,9 @@ export function Kanban() {
                     <span title={`Criado em ${dateTimeBR(l.created_at)}`}>Criado {shortDate(l.created_at)}</span>
                     <span title={`Atualizado em ${dateTimeBR(l.updated_at)}`}>Atualizado {shortDate(l.updated_at)}</span>
                   </div>
+                  {zone && (
+                    <button type="button" className="link-proposal" onClick={() => setLinking({ lead: l, stage: s })}>📄 Vincular proposta</button>
+                  )}
                   <div className="lead-actions">
                     <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
                     <WaButton phone={l.phone} name={l.name} leadId={l.id} />
@@ -173,6 +237,10 @@ export function Kanban() {
           );
         })}
       </div>
+      {linking && (
+        <LinkProposal lead={linking.lead} stage={linking.stage} onClose={() => setLinking(null)}
+          onLinked={() => { setLinking(null); board.reload(); leads.reload(); }} />
+      )}
       {rulesOpen && <InactivityRules canEdit={isAdmin} onClose={() => setRulesOpen(false)} onSaved={() => { setRulesOpen(false); leads.reload(); }} />}
       {creating && (
         <NewLead
@@ -182,6 +250,76 @@ export function Kanban() {
           onCreated={() => { setCreating(false); leads.reload(); }}
         />
       )}
+    </div>
+  );
+}
+
+function ProposalCardView({ c }: { c: ProposalCard }) {
+  return (
+    <div className={`lead proposal-card st-${c.status}`} data-id={c.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/proposal', c.id)}>
+      <div className="row between pc-head">
+        <Link to={`/app/propostas/${c.id}`} className="t" draggable={false}>📄 Proposta nº {c.number}</Link>
+        <span className={`badge ${c.status}`}>{PROPOSAL_STATUS[c.status] ?? c.status}</span>
+      </div>
+      <div className="pc-total">{brl(c.total_cents)}</div>
+      <Link to={`/app/leads/${c.lead_id}`} className="s pc-lead" draggable={false}>{c.lead_name}{c.company ? ` · ${c.company}` : ''}</Link>
+      {c.cnpj && <div className="s cnpj">CNPJ {formatCnpj(c.cnpj)}</div>}
+      <div className="s">{c.owner_name ?? 'sem responsável'}</div>
+      <div className="s lead-dates">
+        {c.sent_at && <span title={`Enviada em ${dateTimeBR(c.sent_at)}`}>Enviada {shortDate(c.sent_at)}</span>}
+        {c.decided_at && c.status !== 'sent' && <span title={dateTimeBR(c.decided_at)}>{c.status === 'accepted' ? 'Aceita' : 'Recusada'} {shortDate(c.decided_at)}</span>}
+        {c.valid_until && c.status === 'sent' && <span>Válida até {shortDate(c.valid_until)}</span>}
+      </div>
+      <div className="lead-actions">
+        <Link to={`/app/propostas/${c.id}`} className="lead-open" aria-label={`Abrir proposta nº ${c.number}`} draggable={false}>Abrir →</Link>
+        <WaButton phone={c.phone} name={c.lead_name} leadId={c.lead_id} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Popup ao arrastar o lead para a etapa da proposta (ou depois): vincula uma proposta dele
+ * que ainda não está no funil, ou cria uma nova (que já entra nessa etapa).
+ */
+function LinkProposal({ lead, stage, onClose, onLinked }: { lead: Lead; stage: Stage; onClose: () => void; onLinked: () => void }) {
+  const nav = useNavigate();
+  const detail = useApi<any>(`/leads/${lead.id}`);
+  const free = ((detail.data?.proposals ?? []) as any[]).filter((x) => !x.stage_id && (x.status === 'draft' || x.status === 'sent'));
+  const link = useSubmit(async (proposalId: string) => {
+    await api(`/proposals/${proposalId}/stage`, { method: 'POST', body: { stageId: stage.id } });
+    onLinked();
+  });
+  const won = stage.kind === 'won';
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby="lp-title" onClick={onClose}>
+      <div className="card modal stack" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <h2 id="lp-title" style={{ margin: 0 }}>📄 Vincular proposta</h2>
+          <p className="muted" style={{ margin: '.25rem 0 0', fontSize: '.9rem' }}>
+            Para levar <b>{lead.name}</b> para <b>{stage.name}</b>, escolha a proposta. {won
+              ? 'Ela será marcada como aceita e vira um pedido.'
+              : 'Ela será marcada como enviada e vira o card do funil.'}
+          </p>
+        </div>
+        {detail.loading && !detail.data && <div className="muted">Carregando propostas…</div>}
+        {detail.data && !free.length && <div className="muted">Este lead não tem proposta fora do funil. Crie uma nova.</div>}
+        {!!free.length && (
+          <div className="stack" style={{ gap: '.4rem' }}>
+            {free.map((x) => (
+              <div key={x.id} className="row between link-row">
+                <span><b>Proposta nº {x.number}</b> · {brl(x.total_cents)} <span className={`badge ${x.status}`}>{PROPOSAL_STATUS[x.status]}</span></span>
+                <button type="button" disabled={link.busy} onClick={() => link.run(x.id)}>Vincular</button>
+              </div>
+            ))}
+          </div>
+        )}
+        {link.error && <div className="error" role="alert">{link.error}</div>}
+        <div className="row">
+          <button type="button" onClick={() => nav(`/app/propostas/nova?leadId=${lead.id}&stageId=${stage.id}`)}>+ Criar nova proposta</button>
+          <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+        </div>
+      </div>
     </div>
   );
 }

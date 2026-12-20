@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { addMember, call, createLead, createProduct, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createProduct, createTestApp, pipelineWithoutProposalStage, resetDb, signup, type Session, type TestCtx } from './helpers.js';
 
 let t: TestCtx;
 beforeAll(async () => { t = await createTestApp(); });
@@ -104,8 +104,9 @@ describe('Indicadores comerciais: previsão de fechamento e Metas x Receita', ()
     const month = new Date().toISOString().slice(0, 7);
     expect((await call(t.app, s, 'PUT', '/api/dashboard/revenue-goals', { month, targetCents: 5_000_000 })).statusCode).toBe(200);
     expect((await call(t.app, s, 'PUT', '/api/dashboard/revenue-goals', { month, targetCents: 6_000_000 })).statusCode).toBe(200);
-    const lead = await createLead(t.app, s, { valueCents: 1_234_500 });
-    const won = (await call(t.app, s, 'GET', '/api/stages')).json().find((x: any) => x.kind === 'won');
+    const pf = await pipelineWithoutProposalStage(t.app, s); // lead ganho direto, sem proposta
+    const lead = await createLead(t.app, s, { valueCents: 1_234_500, stageId: pf.open.id });
+    const won = pf.won;
     await call(t.app, s, 'POST', `/api/leads/${lead.id}/move`, { stageId: won.id });
     const h = (await call(t.app, s, 'GET', '/api/dashboard/revenue-goals?months=6')).json();
     expect(h).toHaveLength(6);

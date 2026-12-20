@@ -18,7 +18,11 @@ const stageBody = stageFields.extend({
   pipelineId: z.string().uuid().optional(),
 });
 /** Edição: sem padrão, senão renomear a etapa "Ganho" a transformava em etapa aberta. */
-const patchStage = stageFields.partial().extend({ position: z.number().int().min(0).max(1000).optional() });
+const patchStage = stageFields.partial().extend({
+  position: z.number().int().min(0).max(1000).optional(),
+  /** Etapa da proposta: dali em diante o card do funil é a proposta (uma por funil) */
+  requiresProposal: z.boolean().optional(),
+});
 
 const pipelineName = z.string().trim().min(1).max(60);
 /** Etapas com que um funil novo nasce (dá para renomear, excluir e criar outras). */
@@ -29,7 +33,7 @@ export const NEW_PIPELINE_STAGES: [string, number, 'open' | 'won' | 'lost'][] = 
   ['Perdido', 0, 'lost'],
 ];
 
-const STAGE_COLS = 'id, pipeline_id, name, position, probability, kind';
+const STAGE_COLS = 'id, pipeline_id, name, position, probability, kind, requires_proposal';
 
 /** Trava o funil (FOR UPDATE) para que exclusões simultâneas não deixem o funil sem etapa aberta. */
 async function lockPipeline(c: Client, pipelineId: string) {
@@ -119,7 +123,7 @@ export async function pipelineRoutes(app: FastifyInstance, deps: Deps) {
     return db.withAuth(a, async (c) =>
       (
         await c.query(
-          `SELECT s.id, s.pipeline_id, s.name, s.position, s.probability, s.kind FROM pipeline_stages s
+          `SELECT s.id, s.pipeline_id, s.name, s.position, s.probability, s.kind, s.requires_proposal FROM pipeline_stages s
              JOIN pipelines p ON p.id = s.pipeline_id ORDER BY p.position, p.created_at, s.position, s.created_at`,
         )
       ).rows,
@@ -151,6 +155,18 @@ export async function pipelineRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const b = patchStage.parse(req.body);
     return db.withAuth(a, async (c) => {
+      if (b.requiresProposal !== undefined) {
+        const st = (await c.query('SELECT pipeline_id, kind FROM pipeline_stages WHERE id = $1', [id])).rows[0];
+        if (!st) throw notFound('Etapa não encontrada');
+        await lockPipeline(c, st.pipeline_id);
+        if (b.requiresProposal && (b.kind ?? st.kind) !== 'open') throw unprocessable('A etapa da proposta precisa ser uma etapa aberta', 'invalid_stage');
+        if (b.requiresProposal) await c.query('UPDATE pipeline_stages SET requires_proposal = false WHERE pipeline_id = $1 AND requires_proposal AND id <> $2', [st.pipeline_id, id]);
+        await c.query('UPDATE pipeline_stages SET requires_proposal = $2 WHERE id = $1', [id, b.requiresProposal]);
+      }
+      if (b.kind && b.kind !== 'open') {
+        const cur = (await c.query('SELECT requires_proposal FROM pipeline_stages WHERE id = $1', [id])).rows[0];
+        if (cur?.requires_proposal) throw unprocessable('A etapa da proposta precisa ser uma etapa aberta; desmarque-a antes', 'invalid_stage');
+      }
       const r = await c.query(
         `UPDATE pipeline_stages SET name = coalesce($2, name), probability = coalesce($3, probability),
                 kind = coalesce($4, kind), position = coalesce($5, position)
@@ -185,7 +201,7 @@ export async function pipelineRoutes(app: FastifyInstance, deps: Deps) {
       } catch (e) {
         if ((e as { code?: string }).code === '23503') {
           await c.query('ROLLBACK TO SAVEPOINT del_stage');
-          throw conflict('Esta etapa tem leads; mova-os para outra etapa antes de excluir', 'stage_has_leads');
+          throw conflict('Esta etapa tem leads ou propostas; mova-os para outra etapa antes de excluir', 'stage_has_leads');
         }
         throw e;
       }

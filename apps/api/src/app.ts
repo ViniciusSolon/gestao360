@@ -13,6 +13,7 @@ import { activityRoutes } from './modules/activities.js';
 import { productRoutes } from './modules/products.js';
 import { proposalRoutes, publicProposalRoutes } from './modules/proposals.js';
 import { proposalBrandingRoutes } from './modules/proposal-branding.js';
+import { proposalBoardRoutes } from './modules/proposal-board.js';
 import { dashboardRoutes } from './modules/dashboard.js';
 import { marketingRoutes } from './modules/marketing.js';
 import { channelRoutes } from './modules/channels.js';
@@ -101,6 +102,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await productRoutes(api, deps);
         await proposalRoutes(api, deps);
         await proposalBrandingRoutes(api, deps);
+        await proposalBoardRoutes(api, deps);
         await dashboardRoutes(api, deps);
         await marketingRoutes(api, deps);
         await channelRoutes(api, deps);

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createLead, createProduct, createTestApp, resetDb, signup, stages, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createProduct, createTestApp, pipelineWithoutProposalStage, resetDb, signup, stages, type TestCtx } from './helpers.js';
 
 let t: TestCtx;
 beforeAll(async () => { t = await createTestApp(); });
@@ -17,8 +17,9 @@ describe('Leads e funil Kanban', () => {
 
   it('quando move o lead para "Ganho", então status=won e closed_at preenchido; para "Perdido" exige motivo', async () => {
     const s = await signup(t.app);
-    const st = await stages(t.app, s);
-    const lead = await createLead(t.app, s);
+    const pf = await pipelineWithoutProposalStage(t.app, s); // funil sem etapa da proposta: Ganho direto
+    const st = [pf.open, pf.won, pf.lost];
+    const lead = await createLead(t.app, s, { stageId: pf.open.id });
     const won = await call(t.app, s, 'POST', `/api/leads/${lead.id}/move`, { stageId: st.find((x) => x.kind === 'won')!.id });
     expect(won.json().status).toBe('won');
     expect(won.json().closed_at).toBeTruthy();

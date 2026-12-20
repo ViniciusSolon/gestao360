@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATURE, TEMPERATURE_ICON, toCents, useApi, useIdempotencyKey, usePagedApi, useSubmit } from '../lib/api';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
@@ -98,6 +98,7 @@ export function ProposalNew() {
   const leads = useApi<any[]>('/leads');
   const products = useApi<any[]>('/products?active=true');
   const [leadId, setLeadId] = useState(params.get('leadId') ?? '');
+  const stageId = params.get('stageId');
   const [items, setItems] = useState<Item[]>([{ productId: '', quantity: '1', discountPercent: '0' }]);
   const [freight, setFreight] = useState('');
   const [paymentTerms, setPaymentTerms] = useState('');
@@ -141,6 +142,15 @@ export function ProposalNew() {
       },
     });
     idem.renew();
+    // Veio do funil (popup "Vincular proposta"): a proposta já entra na etapa para onde o lead foi arrastado
+    if (stageId) {
+      try {
+        await api(`/proposals/${p.id}/stage`, { method: 'POST', body: { stageId } });
+      } catch (err) {
+        nav(`/app/propostas/${p.id}`, { state: { stageError: (err as Error).message } });
+        return;
+      }
+    }
     nav(`/app/propostas/${p.id}`);
   });
 
@@ -148,6 +158,7 @@ export function ProposalNew() {
   return (
     <form className="stack" onSubmit={submit.run}>
       <h1>Nova proposta</h1>
+      {stageId && <div className="info-box">📄 Ao salvar, esta proposta entra no funil como card na etapa para onde você arrastou o lead (marcada como enviada; em Ganho, como aceita).</div>}
       <LeadPicker leads={leads.data} loading={leads.loading} leadId={leadId} onChange={setLeadId} fromCard={!!params.get('leadId')} />
       <div className="card stack">
         {items.map((it, i) => (
@@ -192,6 +203,7 @@ export function ProposalNew() {
 export function ProposalView() {
   const { id } = useParams();
   const { data: p, reload, error } = useApi<any>(`/proposals/${id}`);
+  const stageError = (useLocation().state as { stageError?: string } | null)?.stageError;
   const act = useSubmit(async (action: 'send' | 'accept' | 'reject') => {
     await api(`/proposals/${id}/${action}`, { method: 'POST' });
     reload();
@@ -212,6 +224,7 @@ export function ProposalView() {
         </div>
       </div>
       {act.error && <div className="error">{act.error}</div>}
+      {stageError && <div className="error" role="alert">A proposta foi criada, mas não entrou no funil: {stageError}</div>}
       <div><Link to={`/app/leads/${p.lead_id}`}>Ver lead</Link></div>
       <ProposalMeta proposal={p} onSaved={reload} />
       <table>

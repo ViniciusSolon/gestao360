@@ -4,7 +4,8 @@ import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
-import { conflict, notFound, unprocessable } from '../lib/errors.js';
+import { atLeast } from '../auth/roles.js';
+import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
@@ -31,11 +32,15 @@ export async function waConnected(c: Client, tenantId?: string) {
   )).rowCount;
 }
 
-/** Número usado quando ninguém escolhe: o principal, se conectado; senão o primeiro conectado. */
+/**
+ * Número usado quando ninguém escolhe: o principal, se conectado; senão o primeiro conectado.
+ * Só números da empresa: o de um vendedor nunca é usado no lugar do principal.
+ */
 export async function defaultNumberId(c: Client, tenantId: string): Promise<string | null> {
   return (await c.query(
     // o QR Code (não oficial) nunca é o principal; só é usado sem nenhum número oficial conectado
-    `SELECT id FROM wa_numbers WHERE tenant_id = $1 AND secret_enc IS NOT NULL ORDER BY is_default DESC, (provider = 'meta') DESC, created_at LIMIT 1`,
+    `SELECT id FROM wa_numbers WHERE tenant_id = $1 AND secret_enc IS NOT NULL AND owner_user_id IS NULL
+      ORDER BY is_default DESC, (provider = 'meta') DESC, created_at LIMIT 1`,
     [tenantId],
   )).rows[0]?.id ?? null;
 }
@@ -77,19 +82,36 @@ export async function ensureOutboundConversation(
       `SELECT w.number_id FROM wa_conversations w JOIN wa_numbers n ON n.id = w.number_id AND n.secret_enc IS NOT NULL
         WHERE w.tenant_id = $1 AND w.phone = $2 ORDER BY w.last_message_at DESC NULLS LAST, w.created_at DESC LIMIT 1`,
       [a.tenantId, o.phone],
-    )).rows[0]?.number_id ?? (await defaultNumberId(c, a.tenantId));
+    )).rows[0]?.number_id
+      // o vendedor com número próprio conversa por ele
+      ?? (a.role === 'seller' ? await ownNumberId(c, a) : null)
+      ?? (await defaultNumberId(c, a.tenantId));
     if (!numberId) throw unprocessable('Conecte o WhatsApp da empresa em Canais de atendimento', 'channel_not_configured');
   }
+  // número de um vendedor: a conversa fica com ele (outro vendedor não enxerga esse número)
+  const owner = await numberOwner(c, numberId);
+  let assignee = o.assignee;
+  if (owner && assignee !== owner && (!assignee || (await c.query(`SELECT 1 FROM users WHERE id = $1 AND role = 'seller'`, [assignee])).rowCount)) assignee = owner;
   await c.query(
     `INSERT INTO wa_conversations (tenant_id, number_id, phone, contact_name, lead_id, assigned_to) VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (tenant_id, number_id, phone) DO NOTHING`,
-    [a.tenantId, numberId, o.phone, o.name ? o.name.slice(0, 120) : null, o.leadId, o.assignee],
+    [a.tenantId, numberId, o.phone, o.name ? o.name.slice(0, 120) : null, o.leadId, assignee],
   );
   return (await c.query(
     `SELECT w.id, w.assigned_to, w.last_inbound_at, ${windowOpenSql('w', 'n')} AS window_open
        FROM wa_conversations w JOIN wa_numbers n ON n.id = w.number_id WHERE w.tenant_id = $1 AND w.number_id = $2 AND w.phone = $3`,
     [a.tenantId, numberId, o.phone],
   )).rows[0] ?? null;
+}
+
+/** Dono (vendedor) do número; null = número da empresa. */
+export async function numberOwner(c: Client, numberId: string): Promise<string | null> {
+  return (await c.query('SELECT owner_user_id FROM wa_numbers WHERE id = $1', [numberId])).rows[0]?.owner_user_id ?? null;
+}
+async function ownNumberId(c: Client, a: TenantAuth): Promise<string | null> {
+  return (await c.query(
+    'SELECT id FROM wa_numbers WHERE owner_user_id = $1 AND secret_enc IS NOT NULL ORDER BY (provider = \'meta\') DESC, created_at LIMIT 1', [a.userId],
+  )).rows[0]?.id ?? null;
 }
 
 /**
@@ -99,8 +121,11 @@ export async function ensureOutboundConversation(
 export const windowOpenSql = (conv: string, num: string) =>
   `(${conv}.last_inbound_at > now() - interval '24 hours' OR coalesce(${num}.provider = 'evolution', false))`;
 
+/** Administrador cadastra para um vendedor: o número fica vinculado a ele. */
+const ownerField = z.string().uuid().optional().nullable();
 const unofficialBody = z.object({
   label: z.string().trim().max(60).optional().nullable().transform((v) => v || null),
+  ownerUserId: ownerField,
   /** O dono marcou "Entendo e aceito os riscos" */
   acceptRisk: z.literal(true, { message: 'É preciso aceitar o termo de risco' }),
 });
@@ -115,8 +140,11 @@ const numberBody = z.object({
   phoneNumberId: z.string().trim().regex(/^\d{5,30}$/, 'ID do número: só números, como aparece no painel da Meta'),
   defaultLanguage: z.string().trim().regex(/^[a-z]{2}(_[A-Z]{2})?$/, 'Ex.: pt_BR').default('pt_BR'),
   accessToken: token,
+  ownerUserId: ownerField,
 });
 const numberPatch = z.object({
+  /** Só administrador: vincula a um vendedor (null = volta para a empresa) */
+  ownerUserId: ownerField,
   label: z.string().trim().max(60).optional().nullable().transform((v) => (v === undefined ? undefined : v || null)),
   defaultLanguage: z.string().trim().regex(/^[a-z]{2}(_[A-Z]{2})?$/, 'Ex.: pt_BR').optional(),
   /** Reconectar: token novo (o número desconectado volta a funcionar) */
@@ -130,11 +158,49 @@ const metaBody = z.object({
   phoneNumberId: z.string().trim().regex(/^\d{5,30}$/).optional().nullable(),
   coexistence: z.boolean().default(false),
   label: z.string().trim().max(60).optional().nullable().transform((v) => v || null),
+  ownerUserId: ownerField,
 });
 const testBody = z.object({ to: z.string().trim().min(8).max(30), template: z.string().trim().regex(/^[a-z0-9_]{1,512}$/).optional() });
 
 const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, waba_id, evo_state, risk_accepted_at, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
-  is_default, display_phone, verified_name, quality, checked_at, check_error, created_at, updated_at`;
+  is_default, display_phone, verified_name, quality, checked_at, check_error, owner_user_id,
+  (SELECT u.name FROM users u WHERE u.id = owner_user_id) AS owner_name, created_at, updated_at`;
+
+const isAdmin = (a: TenantAuth) => atLeast(a.role, 'admin');
+
+/**
+ * Para quem fica o número novo: administrador cadastra para a empresa ou para um vendedor;
+ * os demais (vendedor, gerente) só cadastram o próprio número.
+ */
+async function ownerFor(c: Client, a: TenantAuth, wanted: string | null | undefined): Promise<string | null> {
+  if (!isAdmin(a)) {
+    if (wanted && wanted !== a.userId) throw forbidden('Você só pode cadastrar o seu próprio número');
+    return a.userId;
+  }
+  if (!wanted) return null;
+  if (!(await c.query('SELECT 1 FROM users WHERE id = $1 AND active', [wanted])).rowCount) throw unprocessable('Usuário não encontrado ou inativo', 'invalid_owner');
+  return wanted;
+}
+
+/** O número existe e quem pede pode mexer nele (administrador: todos; os demais: só os seus). */
+async function manageable(c: Client, a: TenantAuth, id: string) {
+  const n = (await c.query('SELECT id, owner_user_id FROM wa_numbers WHERE id = $1', [id])).rows[0];
+  if (!n) throw notFound('Número não encontrado');
+  if (!isAdmin(a) && n.owner_user_id !== a.userId) throw forbidden('Só um administrador pode alterar os números da empresa');
+  return n;
+}
+
+/** Limite e duplicidade olhando a empresa toda (o vendedor não enxerga os números dos outros). */
+async function companyNumbers(deps: Deps, tenantId: string, phoneNumberId: string | null) {
+  return deps.db.withPlatform(async (c) => {
+    const n = (await c.query('SELECT count(*)::int AS n FROM wa_numbers WHERE tenant_id = $1', [tenantId])).rows[0].n as number;
+    const same = phoneNumberId
+      ? (await c.query('SELECT id, owner_user_id FROM wa_numbers WHERE tenant_id = $1 AND phone_number_id = $2', [tenantId, phoneNumberId])).rows[0] as { id: string; owner_user_id: string | null } | undefined
+      : undefined;
+    return { count: n, same };
+  });
+}
+const limitError = () => unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
 
 /** O mesmo ID de número não pode estar conectado em duas empresas (o webhook não saberia de quem é). */
 async function assertFreeElsewhere(c: Client, phoneNumberId: string) {
@@ -149,7 +215,7 @@ export const numberLabelSql = (alias: string) =>
 export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
 
-  /** Números da empresa (sem segredo). Todos veem: o vendedor escolhe por qual número conversar. */
+  /** Números (sem segredo): os da empresa e, para o vendedor, os dele. O vendedor escolhe por qual número conversar. */
   app.get('/whatsapp/numbers', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     return db.withAuth(a, async (c) => {
@@ -166,36 +232,37 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const key = requireChannelKey(deps);
     const b = numberBody.parse(req.body);
+    const co = await companyNumbers(deps, a.tenantId, b.phoneNumberId);
+    if (co.same) throw conflict('Este número já está na lista. Use “Reconectar” no cartão dele.', 'number_exists');
+    if (co.count >= MAX_WA_NUMBERS) throw limitError();
     const row = await db.withAuth(a, async (c) => {
       await assertFreeElsewhere(c, b.phoneNumberId);
-      if ((await c.query('SELECT count(*)::int AS n FROM wa_numbers')).rows[0].n >= MAX_WA_NUMBERS) {
-        throw unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
-      }
-      if ((await c.query('SELECT 1 FROM wa_numbers WHERE phone_number_id = $1', [b.phoneNumberId])).rowCount) {
-        throw conflict('Este número já está na lista. Use “Reconectar” no cartão dele.', 'number_exists');
-      }
-      const first = !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
+      const owner = await ownerFor(c, a, b.ownerUserId);
+      const first = !owner && !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
       const r = (await c.query(
-        `INSERT INTO wa_numbers (tenant_id, label, phone_number_id, default_language, secret_enc, secret_hint, is_default, created_by, updated_by, waba_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9) RETURNING ${PUBLIC_COLS}`,
-        [a.tenantId, b.label, b.phoneNumberId, b.defaultLanguage, sealSecret(b.accessToken, key), secretHint(b.accessToken), first, a.userId, b.wabaId ?? null],
+        `INSERT INTO wa_numbers (tenant_id, label, phone_number_id, default_language, secret_enc, secret_hint, is_default, created_by, updated_by, waba_id, owner_user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10) RETURNING ${PUBLIC_COLS}`,
+        [a.tenantId, b.label, b.phoneNumberId, b.defaultLanguage, sealSecret(b.accessToken, key), secretHint(b.accessToken), first, a.userId, b.wabaId ?? null, owner],
       )).rows[0];
       // O token nunca entra na auditoria
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_added', targetType: 'wa_number', targetId: r.id,
-        metadata: { phoneNumberId: b.phoneNumberId, label: b.label }, ip: req.ip });
+        metadata: { phoneNumberId: b.phoneNumberId, label: b.label, ownerUserId: owner }, ip: req.ip });
       return r;
     });
     await checkNumber(a, row.id).catch(() => {}); // confere na Meta; falha fica registrada no cartão
     return reply.status(201).send(row);
   });
 
-  app.patch('/whatsapp/numbers/:id', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.patch('/whatsapp/numbers/:id', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = numberPatch.parse(req.body);
     const key = b.accessToken ? requireChannelKey(deps) : null;
-    const cur = await db.withAuth(a, async (c) => (await c.query('SELECT phone_number_id, provider FROM wa_numbers WHERE id = $1', [id])).rows[0]);
-    if (!cur) throw notFound('Número não encontrado');
+    if (b.ownerUserId !== undefined && !isAdmin(a)) throw forbidden('Só um administrador muda de quem é o número');
+    const cur = await db.withAuth(a, async (c) => {
+      await manageable(c, a, id);
+      return (await c.query('SELECT phone_number_id, provider, is_default, owner_user_id FROM wa_numbers WHERE id = $1', [id])).rows[0];
+    });
     if (cur.provider === 'evolution' && (b.accessToken || b.wabaId)) throw unprocessable('Número por QR Code não usa token nem conta da Meta. Para reconectar, gere um novo QR Code.', 'not_meta');
     await db.withAuth(a, async (c) => {
       if (b.accessToken) await assertFreeElsewhere(c, cur.phone_number_id);
@@ -212,19 +279,52 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
       );
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_updated', targetType: 'wa_number', targetId: id,
         metadata: { label: b.label, defaultLanguage: b.defaultLanguage, tokenChanged: !!b.accessToken, wabaId: b.wabaId }, ip: req.ip });
+      if (b.ownerUserId !== undefined && b.ownerUserId !== cur.owner_user_id) {
+        const owner = await ownerFor(c, a, b.ownerUserId);
+        if (owner && cur.is_default) throw unprocessable('O número principal é da empresa. Torne outro número principal antes de vincular este a um vendedor.', 'default_number');
+        await c.query('UPDATE wa_numbers SET owner_user_id = $2 WHERE id = $1', [id, owner]);
+        // as conversas que estavam com outros vendedores passam para o dono do número
+        if (owner) {
+          await c.query(
+            `UPDATE wa_conversations w SET assigned_to = $2 FROM users u
+              WHERE w.number_id = $1 AND u.id = w.assigned_to AND u.role = 'seller' AND w.assigned_to <> $2`, [id, owner]);
+        }
+        await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_owner', targetType: 'wa_number', targetId: id,
+          metadata: { from: cur.owner_user_id, to: owner }, ip: req.ip });
+      }
     });
     if (b.accessToken) await checkNumber(a, id).catch(() => {});
     return db.withAuth(a, async (c) => (await c.query(`SELECT ${PUBLIC_COLS} FROM wa_numbers WHERE id = $1`, [id])).rows[0]);
   });
 
   /** Dados públicos para abrir o "Conectar com a Meta" no navegador (não há segredo aqui). */
-  app.get('/whatsapp/meta-signup', { preHandler: guard(deps, 'admin') }, async () => {
+  app.get('/whatsapp/meta-signup', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
     const cfg = deps.config;
     const ready = !!(cfg.WHATSAPP_APP_ID && cfg.WHATSAPP_ES_CONFIG_ID && cfg.WHATSAPP_APP_SECRET && cfg.CHANNEL_SECRETS_KEY);
     const unofficialReady = !!(cfg.EVOLUTION_API_KEY && cfg.CHANNEL_SECRETS_KEY);
+    const unofficialSellers = await db.withAuth(a, async (c) => !!(await c.query('SELECT wa_unofficial_sellers_at FROM tenants WHERE id = $1', [a.tenantId])).rows[0]?.wa_unofficial_sellers_at);
+    // quem pode usar o QR Code não oficial: o dono, ou todos depois que o dono liberou
+    const unofficialAllowed = a.role === 'owner' || unofficialSellers;
+    const extra = { unofficialReady, unofficialSellers, unofficialAllowed };
     return ready
-      ? { ready, appId: cfg.WHATSAPP_APP_ID, configId: cfg.WHATSAPP_ES_CONFIG_ID, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, unofficialReady }
-      : { ready, appId: null, configId: null, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, unofficialReady };
+      ? { ready, appId: cfg.WHATSAPP_APP_ID, configId: cfg.WHATSAPP_ES_CONFIG_ID, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, ...extra }
+      : { ready, appId: null, configId: null, graphVersion: cfg.WHATSAPP_GRAPH_VERSION, ...extra };
+  });
+
+  /** Dono libera (ou não) os vendedores para conectarem o próprio número pelo QR Code não oficial. */
+  app.put('/whatsapp/unofficial-policy', { preHandler: guard(deps, 'owner') }, async (req) => {
+    const a = authOf(req);
+    const b = z.object({ allowSellers: z.boolean(), acceptRisk: z.literal(true, { message: 'É preciso aceitar o termo de risco' }).optional() })
+      .refine((x) => !x.allowSellers || x.acceptRisk, { message: 'É preciso aceitar o termo de risco' }).parse(req.body);
+    return db.withAuth(a, async (c) => {
+      await c.query(
+        'UPDATE tenants SET wa_unofficial_sellers_at = CASE WHEN $2 THEN now() END, wa_unofficial_sellers_by = CASE WHEN $2 THEN $3::uuid END WHERE id = $1',
+        [a.tenantId, b.allowSellers, a.userId]);
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: b.allowSellers ? 'whatsapp.unofficial_sellers_allowed' : 'whatsapp.unofficial_sellers_blocked',
+        targetType: 'tenant', targetId: a.tenantId, ip: req.ip });
+      return { unofficialSellers: b.allowSellers };
+    });
   });
 
   /**
@@ -233,7 +333,7 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
    * o servidor NÃO confia nesses ids: troca o código pelo token, confere na Meta que o token é
    * do nosso app e dá acesso a essa conta, e que o número pertence a ela.
    */
-  app.post('/whatsapp/numbers/meta', { preHandler: guard(deps, 'admin') }, async (req, reply) => {
+  app.post('/whatsapp/numbers/meta', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const cfg = deps.config;
     const b = metaBody.parse(req.body);
@@ -265,13 +365,14 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const phoneNumberId = pn;
 
     // antes de mexer na Meta: o número não pode estar em outra empresa, e cabe no limite
-    const existing = await db.withAuth(a, async (c) => {
+    const co = await companyNumbers(deps, a.tenantId, phoneNumberId);
+    // já está na lista: só reconecta quem pode mexer nele (outro vendedor não "toma" o número)
+    if (co.same && !isAdmin(a) && co.same.owner_user_id !== a.userId) throw conflict('Este número já está cadastrado na empresa. Peça a um administrador.', 'number_exists');
+    if (!co.same && co.count >= MAX_WA_NUMBERS) throw limitError();
+    const existing = co.same?.id;
+    const newOwner = await db.withAuth(a, async (c) => {
       await assertFreeElsewhere(c, phoneNumberId);
-      const row = (await c.query('SELECT id FROM wa_numbers WHERE phone_number_id = $1', [phoneNumberId])).rows[0];
-      if (!row && (await c.query('SELECT count(*)::int AS n FROM wa_numbers')).rows[0].n >= MAX_WA_NUMBERS) {
-        throw unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
-      }
-      return row?.id as string | undefined;
+      return existing ? undefined : ownerFor(c, a, b.ownerUserId);
     });
 
     // avisos da conta (mensagens, status, aprovação de modelos) passam a chegar no nosso webhook
@@ -301,16 +402,16 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
           [existing, sealSecret(tok, key), secretHint(tok), connection, b.wabaId, pin ? sealSecret(pin, key) : null, b.label, a.userId],
         )).rows[0];
       } else {
-        const first = !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
+        const first = !newOwner && !(await c.query('SELECT 1 FROM wa_numbers WHERE is_default')).rowCount;
         r = (await c.query(
-          `INSERT INTO wa_numbers (tenant_id, label, connection, phone_number_id, waba_id, secret_enc, secret_hint, pin_enc, is_default, created_by, updated_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING ${PUBLIC_COLS}`,
-          [a.tenantId, b.label, connection, phoneNumberId, b.wabaId, sealSecret(tok, key), secretHint(tok), pin ? sealSecret(pin, key) : null, first, a.userId],
+          `INSERT INTO wa_numbers (tenant_id, label, connection, phone_number_id, waba_id, secret_enc, secret_hint, pin_enc, is_default, created_by, updated_by, owner_user_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11) RETURNING ${PUBLIC_COLS}`,
+          [a.tenantId, b.label, connection, phoneNumberId, b.wabaId, sealSecret(tok, key), secretHint(tok), pin ? sealSecret(pin, key) : null, first, a.userId, newOwner ?? null],
         )).rows[0];
       }
       // token e PIN nunca entram na auditoria
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: existing ? 'whatsapp.number_reconnected' : 'whatsapp.number_added',
-        targetType: 'wa_number', targetId: r.id, metadata: { phoneNumberId, wabaId: b.wabaId, connection, registered: !b.coexistence && !registerError }, ip: req.ip });
+        targetType: 'wa_number', targetId: r.id, metadata: { phoneNumberId, wabaId: b.wabaId, connection, registered: !b.coexistence && !registerError, ownerUserId: newOwner ?? undefined }, ip: req.ip });
       return r;
     });
     await checkNumber(a, row.id).catch(() => {});
@@ -324,26 +425,33 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
    * risco (fica na auditoria). Cria a instância com um token próprio para os avisos; o número
    * só passa a "conectado" quando o QR Code for lido (aviso da EvolutionAPI).
    */
-  app.post('/whatsapp/numbers/unofficial', { preHandler: guard(deps, 'owner') }, async (req, reply) => {
+  app.post('/whatsapp/numbers/unofficial', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const b = unofficialBody.parse(req.body);
     if (!deps.config.EVOLUTION_API_KEY) throw unprocessable('A conexão não oficial não está ativada no servidor', 'unofficial_off');
     const key = requireChannelKey(deps);
+    if ((await companyNumbers(deps, a.tenantId, null)).count >= MAX_WA_NUMBERS) throw limitError();
     const instance = `lv_${randomBytes(12).toString('hex')}`;
     const hookToken = randomBytes(32).toString('hex');
     const row = await db.withAuth(a, async (c) => {
-      if ((await c.query('SELECT count(*)::int AS n FROM wa_numbers')).rows[0].n >= MAX_WA_NUMBERS) {
-        throw unprocessable(`Limite de ${MAX_WA_NUMBERS} números por empresa`, 'number_limit');
+      // o dono conecta (para a empresa ou para um vendedor); os demais, só depois que o dono liberou, e só o próprio número
+      let allowedBy: string | null = a.userId;
+      if (a.role !== 'owner') {
+        const t = (await c.query('SELECT wa_unofficial_sellers_by FROM tenants WHERE id = $1 AND wa_unofficial_sellers_at IS NOT NULL', [a.tenantId])).rows[0];
+        if (!t) throw forbidden('O dono da empresa ainda não liberou a conexão não oficial (QR Code)');
+        if (b.ownerUserId && b.ownerUserId !== a.userId) throw forbidden('Você só pode cadastrar o seu próprio número');
+        allowedBy = t.wa_unofficial_sellers_by;
       }
+      const owner = a.role === 'owner' ? await ownerFor(c, a, b.ownerUserId) : a.userId;
       // nunca é o principal: campanhas e modelos usam o principal e precisam da API oficial
       const r = (await c.query(
         `INSERT INTO wa_numbers (tenant_id, label, provider, connection, evo_instance, evo_token_hash, evo_state, is_default,
-                                 risk_accepted_by, risk_accepted_at, created_by, updated_by)
-         VALUES ($1, $2, 'evolution', 'unofficial', $3, $4, 'qr', false, $5, now(), $5, $5) RETURNING ${PUBLIC_COLS}`,
-        [a.tenantId, b.label, instance, sha256(hookToken), a.userId],
+                                 risk_accepted_by, risk_accepted_at, created_by, updated_by, owner_user_id)
+         VALUES ($1, $2, 'evolution', 'unofficial', $3, $4, 'qr', false, $5, now(), $5, $5, $6) RETURNING ${PUBLIC_COLS}`,
+        [a.tenantId, b.label, instance, sha256(hookToken), a.userId, owner],
       )).rows[0];
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.unofficial_risk_accepted', targetType: 'wa_number', targetId: r.id,
-        metadata: { label: b.label }, ip: req.ip });
+        metadata: { label: b.label, ownerUserId: owner, allowedBy: allowedBy ?? null }, ip: req.ip });
       return r;
     });
     try {
@@ -361,11 +469,11 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** QR Code da conexão não oficial (a tela pede de novo a cada poucos segundos até conectar). */
-  app.get('/whatsapp/numbers/:id/qr', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.get('/whatsapp/numbers/:id/qr', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const key = requireChannelKey(deps);
-    const n = await db.withAuth(a, async (c) => (await c.query(
+    const n = await db.withAuth(a, async (c) => (await manageable(c, a, id)) && (await c.query(
       `SELECT provider, evo_instance, evo_key_enc, (secret_enc IS NOT NULL) AS connected FROM wa_numbers WHERE id = $1`, [id])).rows[0]);
     if (!n) throw notFound('Número não encontrado');
     if (n.provider !== 'evolution' || !n.evo_key_enc) throw unprocessable('Este número não usa QR Code', 'not_unofficial');
@@ -391,8 +499,9 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
-      const n = (await c.query('SELECT secret_enc IS NOT NULL AS connected, provider FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
+      const n = (await c.query('SELECT secret_enc IS NOT NULL AS connected, provider, owner_user_id FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!n) throw notFound('Número não encontrado');
+      if (n.owner_user_id) throw unprocessable('O número principal é da empresa: tire o vínculo com o vendedor antes', 'seller_number');
       if (n.provider === 'evolution') throw unprocessable('O número principal precisa ser da API oficial: ele é usado nas campanhas e nos modelos', 'not_official');
       if (!n.connected) throw unprocessable('Reconecte o número antes de torná-lo principal', 'number_disconnected');
       await c.query('UPDATE wa_numbers SET is_default = false WHERE is_default AND id <> $1', [id]);
@@ -406,10 +515,10 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
    * Desconecta: apaga o token (para de enviar e receber por este número). As conversas ficam
    * guardadas e voltam a funcionar ao reconectar com um token novo.
    */
-  app.post('/whatsapp/numbers/:id/disconnect', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.post('/whatsapp/numbers/:id/disconnect', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
-    const evo = await db.withAuth(a, async (c) => (await c.query(`SELECT evo_instance, evo_key_enc FROM wa_numbers WHERE id = $1 AND provider = 'evolution'`, [id])).rows[0]);
+    const evo = await db.withAuth(a, async (c) => (await manageable(c, a, id)) && (await c.query(`SELECT evo_instance, evo_key_enc FROM wa_numbers WHERE id = $1 AND provider = 'evolution'`, [id])).rows[0]);
     // QR Code: tira o aparelho do WhatsApp (o celular deixa de mostrar "Lever 360" em Aparelhos conectados)
     if (evo?.evo_key_enc) await deps.messaging.evoLogout(evo.evo_instance, openSecret(evo.evo_key_enc, requireChannelKey(deps))).catch(() => {});
     return db.withAuth(a, async (c) => {
@@ -423,13 +532,15 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** Remove da lista: só número sem nenhuma conversa (senão, desconectar). */
-  app.delete('/whatsapp/numbers/:id', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.delete('/whatsapp/numbers/:id', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
+      await manageable(c, a, id);
       const n = (await c.query('SELECT phone_number_id, evo_instance FROM wa_numbers WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!n) throw notFound('Número não encontrado');
-      if ((await c.query('SELECT 1 FROM wa_conversations WHERE number_id = $1 LIMIT 1', [id])).rowCount) {
+      // olha a empresa toda: o vendedor não enxerga as conversas do número que estão com os gestores
+      if ((await db.withPlatform((p) => p.query('SELECT 1 FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 LIMIT 1', [a.tenantId, id]))).rowCount) {
         throw conflict('Este número tem conversas guardadas. Use “Desconectar” para parar de usá-lo sem perder o histórico.', 'number_has_conversations');
       }
       await c.query('DELETE FROM wa_numbers WHERE id = $1', [id]);
@@ -474,17 +585,19 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
     }
   }
 
-  app.post('/whatsapp/numbers/:id/check', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.post('/whatsapp/numbers/:id/check', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
+    await db.withAuth(a, (c) => manageable(c, a, id));
     await checkNumber(a, id);
     return db.withAuth(a, async (c) => (await c.query(`SELECT ${PUBLIC_COLS} FROM wa_numbers WHERE id = $1`, [id])).rows[0]);
   });
 
   /** Mensagem de teste por este número (modelo "hello_world" da Meta, ou outro aprovado). */
-  app.post('/whatsapp/numbers/:id/test', { preHandler: guard(deps, 'admin') }, async (req) => {
+  app.post('/whatsapp/numbers/:id/test', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
+    await db.withAuth(a, (c) => manageable(c, a, id));
     const { to, template } = testBody.parse(req.body);
     const phone = normalizeBrPhone(to);
     if (!phone) throw unprocessable('Telefone inválido (use DDD + número)');

@@ -9,7 +9,7 @@ declare global {
   interface Window { FB?: any; fbAsyncInit?: () => void }
 }
 
-export interface MetaSignupConfig { ready: boolean; appId: string | null; configId: string | null; graphVersion: string; unofficialReady?: boolean }
+export interface MetaSignupConfig { ready: boolean; appId: string | null; configId: string | null; graphVersion: string; unofficialReady?: boolean; unofficialSellers?: boolean; unofficialAllowed?: boolean }
 export interface SignupResult { code: string; wabaId: string; phoneNumberId: string | null }
 
 let loading: Promise<any> | null = null;

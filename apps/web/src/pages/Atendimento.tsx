@@ -6,7 +6,7 @@ import { fmtDuration, startWhatsAppCall } from '../lib/calls';
 import { initials, usePoll, when } from '../lib/inbox';
 import { EmailInbox } from './EmailInbox';
 import { InboxSettings, LibraryManager, QuickPicker, fillQuick, filterQuick, previewTemplate, type QuickReply, type WaTemplate } from '../lib/waLibrary';
-import { fmtWaPhone, type WaNumber } from './WaNumbers';
+import { fmtWaPhone, WaNumbers, type WaNumber } from './WaNumbers';
 import { LeadTagsEditor, StageChip, TagChip, TagFilter, TagManager, type StageLite, type Tag } from '../lib/tags';
 
 /**
@@ -111,6 +111,7 @@ function WhatsAppInbox() {
   const [contacts, setContacts] = useState(false);
   const [newContact, setNewContact] = useState(false);
   const [library, setLibrary] = useState(false);
+  const [myWa, setMyWa] = useState(false);
   const [settings, setSettings] = useState(false);
   const [libVersion, setLibVersion] = useState(0);
   const stages = useApi<StageLite[]>('/stages');
@@ -199,7 +200,9 @@ function WhatsAppInbox() {
                   <button type="button" role="menuitem" onClick={() => { setMenu(false); setContacts(true); }}>👥 Contatos</button>
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLibrary(true); }}>⚡ Respostas e modelos</button>}
                   {isMgr && <button type="button" role="menuitem" onClick={() => { setMenu(false); setSettings(true); }}>⚙ Automação e consumo</button>}
-                  {can(me.user.role, 'admin') && <Link role="menuitem" className="wa-menu-link" to="/app/marketing/canais" onClick={() => setMenu(false)}>📱 Números de WhatsApp</Link>}
+                  {can(me.user.role, 'admin')
+                    ? <Link role="menuitem" className="wa-menu-link" to="/app/marketing/canais" onClick={() => setMenu(false)}>📱 Números de WhatsApp</Link>
+                    : <button type="button" role="menuitem" onClick={() => { setMenu(false); setMyWa(true); }}>📱 Meu WhatsApp</button>}
                 </div>
               )}
             </div>
@@ -276,6 +279,14 @@ function WhatsAppInbox() {
             draft={openId === draftFor ? nav?.draft ?? null : null} draftUrl={openId === draftFor ? nav?.draftUrl ?? null : null} />
         : <section className="inbox-thread"><NoThread st={st} admin={can(me.user.role, 'admin')} /></section>}
       {settings && <InboxSettings onClose={() => setSettings(false)} />}
+      {myWa && (
+        <div className="modal-bg" role="presentation" onClick={(e) => e.target === e.currentTarget && setMyWa(false)}>
+          <div className="card modal wan-mine-modal stack" role="dialog" aria-modal="true" aria-label="Meu WhatsApp" onKeyDown={(e) => e.key === 'Escape' && setMyWa(false)}>
+            <div className="row between"><span /><button type="button" className="icon-btn" aria-label="Fechar" onClick={() => setMyWa(false)}>✕</button></div>
+            <WaNumbers mine editable={false} />
+          </div>
+        </div>
+      )}
       {library && <LibraryManager onClose={() => setLibrary(false)} onChanged={() => setLibVersion((v) => v + 1)} />}
       {managing && <TagManager onClose={() => setManaging(false)} onChanged={() => { allTags.reload(); loadList(); }} />}
       {newContact && <NewContact onClose={() => setNewContact(false)} onCreated={() => { setNewContact(false); setContacts(true); }}

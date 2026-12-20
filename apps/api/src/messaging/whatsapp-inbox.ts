@@ -125,9 +125,13 @@ export async function ensureConversation(c: Client, tenantId: string, numberId: 
   const found = (await c.query('SELECT * FROM wa_conversations WHERE tenant_id = $1 AND number_id = $2 AND phone = $3 FOR UPDATE', [tenantId, numberId, phone])).rows[0];
   if (found) return found;
   const lead = await findLead(c, tenantId, phone);
+  // Número de um vendedor (ativo): a conversa já cai com ele, sem menu nem rodízio
+  const numberOwner = (await c.query(
+    `SELECT n.owner_user_id FROM wa_numbers n JOIN users u ON u.id = n.owner_user_id AND u.active WHERE n.tenant_id = $1 AND n.id = $2`,
+    [tenantId, numberId])).rows[0]?.owner_user_id as string | undefined;
   // Com o menu automático ligado, o contato novo escolhe a opção antes de ir para alguém
-  const menu = menuOn && !lead?.owner_id;
-  const assignee = lead?.owner_id ?? (menu ? null : await nextAssignee(c, tenantId));
+  const menu = !numberOwner && menuOn && !lead?.owner_id;
+  const assignee = numberOwner ?? lead?.owner_id ?? (menu ? null : await nextAssignee(c, tenantId));
   const leadId = lead?.id ?? (await createLeadFromWhatsApp(c, tenantId, phone, name, assignee));
   return (
     await c.query(

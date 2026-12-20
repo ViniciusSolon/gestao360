@@ -8,7 +8,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { requireChannelKey } from './channels.js';
-import { ensureOutboundConversation, loadWaCreds, numberLabelSql, windowOpenSql } from './wa-numbers.js';
+import { ensureOutboundConversation, loadWaCreds, numberLabelSql, numberOwner, windowOpenSql } from './wa-numbers.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { loadVisibleLead, updateLead } from './leads.js';
 import { audit } from '../lib/limits.js';
@@ -641,8 +641,13 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       requireStarted(a, await loadConversation(c, id));
       const conv = await loadConversation(c, id, true);
       if (b.assignedTo) {
-        const u = (await c.query('SELECT 1 FROM users WHERE id = $1 AND active', [b.assignedTo])).rowCount;
+        const u = (await c.query('SELECT role FROM users WHERE id = $1 AND active', [b.assignedTo])).rows[0];
         if (!u) throw unprocessable('Pessoa inválida ou inativa', 'invalid_user');
+        // número de um vendedor: entre os vendedores, só ele atende por ele
+        const owner = conv.number_id ? await numberOwner(c, conv.number_id) : null;
+        if (owner && u.role === 'seller' && b.assignedTo !== owner) {
+          throw unprocessable('Este número é de outro vendedor: só ele ou um gestor pode atender esta conversa', 'seller_number');
+        }
         await c.query('UPDATE wa_conversations SET assigned_to = $2 WHERE id = $1', [id, b.assignedTo]);
         if (b.moveLead && conv.lead_id) await updateLead(c, a, conv.lead_id, { ownerId: b.assignedTo });
       } else if (b.assignedTo === null) {

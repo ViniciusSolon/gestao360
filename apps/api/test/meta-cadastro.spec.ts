@@ -43,15 +43,17 @@ async function metaWebhook(entryId: string, field: string, value: object) {
 }
 
 describe('Conectar com a Meta (cadastro incorporado)', () => {
-  it('entrega só os ids públicos, e só para administrador', async () => {
+  it('entrega só os ids públicos (o vendedor também, para conectar o próprio número)', async () => {
     const s = await signup(t.app, { planCode: 'pro' });
     const r = await call(t.app, s, 'GET', '/api/whatsapp/meta-signup');
-    expect(r.json()).toEqual({ ready: true, appId: APP_ID, configId: CONFIG_ID, graphVersion: 'v23.0', unofficialReady: false });
+    expect(r.json()).toEqual({ ready: true, appId: APP_ID, configId: CONFIG_ID, graphVersion: 'v23.0',
+      unofficialReady: false, unofficialSellers: false, unofficialAllowed: true });
     expect(r.body).not.toContain(APP_SECRET);
     const seller = await addMember(t.app, s, 'seller');
-    expect((await call(t.app, seller, 'GET', '/api/whatsapp/meta-signup')).statusCode).toBe(403);
-    const manager = await addMember(t.app, s, 'manager');
-    expect((await call(t.app, manager, 'GET', '/api/whatsapp/meta-signup')).statusCode).toBe(403);
+    const rs = await call(t.app, seller, 'GET', '/api/whatsapp/meta-signup');
+    expect(rs.json()).toEqual({ ready: true, appId: APP_ID, configId: CONFIG_ID, graphVersion: 'v23.0',
+      unofficialReady: false, unofficialSellers: false, unofficialAllowed: false });
+    expect(rs.body).not.toContain(APP_SECRET);
   });
 
   it('sem o app configurado no servidor, fica indisponível', async () => {
@@ -124,9 +126,15 @@ describe('Conectar com a Meta (cadastro incorporado)', () => {
     expect((await call(t.app, s, 'GET', '/api/whatsapp/numbers')).json()).toEqual([]);
     expect(t.messaging.metaRegistered).toEqual([]);
     expect(t.messaging.metaSubscribed).toEqual([]);
-    // gerente e vendedor não conectam
+    // gerente e vendedor só conectam o próprio número: nunca para a empresa nem para outra pessoa
     const manager = await addMember(t.app, s, 'manager');
-    expect((await connect(manager, { code: code(), wabaId: w, phoneNumberId: pn })).statusCode).toBe(403);
+    const seller = await addMember(t.app, s, 'seller');
+    const forOther = await connect(manager, { code: code(), wabaId: w, phoneNumberId: pn, ownerUserId: seller.userId });
+    expect(forOther.statusCode).toBe(403);
+    expect(t.messaging.metaSubscribed).toEqual([]); // recusado antes de mexer na Meta
+    const own = await connect(manager, { code: code(), wabaId: w, phoneNumberId: pn });
+    expect(own.statusCode, own.body).toBe(201);
+    expect(own.json()).toMatchObject({ owner_user_id: manager.userId, is_default: false });
   });
 
   it('número já conectado em outra empresa é recusado antes de mexer na Meta', async () => {

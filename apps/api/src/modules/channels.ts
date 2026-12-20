@@ -110,7 +110,7 @@ export async function channelRoutes(app: FastifyInstance, deps: Deps) {
         `SELECT 'whatsapp' AS channel, 'meta' AS provider,
                 json_build_object('phoneNumberId', phone_number_id, 'defaultLanguage', default_language) AS settings,
                 secret_hint, updated_at
-           FROM wa_numbers WHERE secret_enc IS NOT NULL AND provider = 'meta' ORDER BY is_default DESC, created_at LIMIT 1`)).rows;
+           FROM wa_numbers WHERE secret_enc IS NOT NULL AND provider = 'meta' AND owner_user_id IS NULL ORDER BY is_default DESC, created_at LIMIT 1`)).rows;
       return [...others, ...wa];
     });
     return CHANNELS.map((ch) => {
@@ -167,7 +167,7 @@ export async function channelRoutes(app: FastifyInstance, deps: Deps) {
         // Desconecta o número padrão (as conversas ficam guardadas)
         const r = await c.query(
           `UPDATE wa_numbers SET secret_enc = NULL, secret_hint = NULL, updated_by = $1, updated_at = now()
-            WHERE id = (SELECT id FROM wa_numbers WHERE secret_enc IS NOT NULL AND provider = 'meta' ORDER BY is_default DESC, created_at LIMIT 1) RETURNING id`, [a.userId]);
+            WHERE id = (SELECT id FROM wa_numbers WHERE secret_enc IS NOT NULL AND provider = 'meta' AND owner_user_id IS NULL ORDER BY is_default DESC, created_at LIMIT 1) RETURNING id`, [a.userId]);
         if (!r.rowCount) throw notFound('Canal não conectado');
         await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'channel.removed', targetType: 'channel', targetId: channel, ip: req.ip });
         return { ok: true };

@@ -11,6 +11,8 @@ import { isValidCpf } from '../lib/cpf.js';
 import { audit, consumeSeat, releaseSeat } from '../lib/limits.js';
 import { enqueue } from '../jobs/queue.js';
 import { guard, idParam, params } from './common.js';
+import { requireChannelKey } from './channels.js';
+import { openSecret } from '../lib/secretbox.js';
 import { MAX_IMAGE_BYTES, sniffImage } from './products.js';
 
 const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -261,7 +263,8 @@ export async function userRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const b = patchUser.parse(req.body);
     const status = b.status ?? (b.active === undefined ? undefined : b.active ? 'active' : 'inactive');
-    return db.withAuth(a, async (c) => {
+    const evoLogout: { evo_instance: string; evo_key_enc: string }[] = [];
+    const out = await db.withAuth(a, async (c) => {
       // Trava do organograma ANTES da trava da linha: duas edições de "reporta a"
       // ao mesmo tempo ficam em fila em vez de travarem uma à outra (deadlock)
       if (b.reportsTo) await lockOrgChart(c, a.tenantId);
@@ -299,6 +302,19 @@ export async function userRoutes(app: FastifyInstance, deps: Deps) {
         await c.query('UPDATE users SET active = false WHERE id = $1', [id]);
         await releaseSeat(c);
         await c.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+        // Números de WhatsApp dele voltam para a empresa, desconectados; as conversas ficam com quem desativou
+        const nums = (await c.query(
+          `UPDATE wa_numbers SET owner_user_id = NULL, secret_enc = NULL, secret_hint = NULL,
+                  evo_state = CASE WHEN provider = 'evolution' THEN 'close' END, updated_by = $2, updated_at = now()
+            WHERE owner_user_id = $1 RETURNING id, evo_instance, evo_key_enc`, [id, a.userId])).rows;
+        if (nums.length) {
+          await c.query('UPDATE wa_conversations SET assigned_to = $2 WHERE assigned_to = $1 AND number_id = ANY($3::uuid[])', [id, a.userId, nums.map((n) => n.id)]);
+          for (const n of nums) {
+            await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.number_owner', targetType: 'wa_number', targetId: n.id,
+              metadata: { from: id, to: null, reason: 'user_inactive' }, ip: req.ip });
+            if (n.evo_instance && n.evo_key_enc) evoLogout.push(n);
+          }
+        }
       } else if (status && status !== 'inactive') {
         if (!target.active) {
           await consumeSeat(c);
@@ -314,6 +330,11 @@ export async function userRoutes(app: FastifyInstance, deps: Deps) {
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'user.updated', targetType: 'user', targetId: id, metadata: { fields, status, role: b.role, profileId: b.profileId }, ip: req.ip });
       return present(a, (await c.query(`${USER_SELECT} WHERE u.id = $1`, [id])).rows[0]);
     });
+    // QR Code: tira o aparelho do celular dele (melhor esforço; o número já está desconectado)
+    for (const n of evoLogout) {
+      await deps.messaging.evoLogout(n.evo_instance, openSecret(n.evo_key_enc, requireChannelKey(deps))).catch(() => {});
+    }
+    return out;
   });
 
   /** Administrador gera um link de nova senha (para copiar e mandar; também vai por e-mail). */

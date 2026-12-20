@@ -24,6 +24,7 @@ import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
 import { LeadsRegistry } from './pages/LeadsRegistry';
 import { Proposals, ProposalNew, ProposalView } from './pages/Proposals';
+import { ProposalTemplate } from './pages/ProposalTemplate';
 import { Dashboard } from './pages/Dashboard';
 import { IndicadoresIndex, Marketing } from './pages/Marketing';
 import { UserForm, Users } from './pages/Users';
@@ -92,6 +93,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="cadastros/leads" element={<RequireFeature k="cadastros.leads"><LeadsRegistry /></RequireFeature>} />
           <Route path="propostas" element={<RequireFeature k="propostas"><Proposals /></RequireFeature>} />
           <Route path="propostas/nova" element={<RequireFeature k="propostas"><ProposalNew /></RequireFeature>} />
+          <Route path="propostas/modelo" element={<RequireFeature k="propostas"><ProposalTemplate /></RequireFeature>} />
           <Route path="propostas/:id" element={<RequireFeature k="propostas"><ProposalView /></RequireFeature>} />
           <Route path="equipe" element={<Navigate to="/app/organizacao/usuarios" replace />} />
           <Route path="organizacao" element={<OrgIndex />} />

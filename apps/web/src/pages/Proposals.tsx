@@ -30,7 +30,7 @@ export function Proposals() {
   const total = (data ?? []).reduce((a, p) => a + Number(p.total_cents), 0);
   return (
     <div>
-      <div className="row between"><h1>Propostas</h1><Link to="/app/propostas/nova"><button>Nova proposta</button></Link></div>
+      <div className="row between"><h1>Propostas</h1><div className="row">{can(me.user.role, 'admin') && <Link to="/app/propostas/modelo"><button className="secondary">🎨 Modelo da proposta</button></Link>}<Link to="/app/propostas/nova"><button>Nova proposta</button></Link></div></div>
       <div className="filters-bar">
         <input type="search" placeholder="Cliente, empresa ou CNPJ" aria-label="Buscar por cliente, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} />
         <select aria-label="Situação" value={status} onChange={(e) => setStatus(e.target.value)}>

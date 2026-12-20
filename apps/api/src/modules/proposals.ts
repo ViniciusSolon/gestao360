@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
-import PDFDocument from 'pdfkit';
 import { z } from 'zod';
 import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import type { Deps } from '../deps.js';
@@ -15,12 +14,13 @@ import { loadChannelCreds, requireChannelKey } from './channels.js';
 import { idempotentTx } from '../lib/idempotency.js';
 import { audit, nextCounter } from '../lib/limits.js';
 import { assertDiscountAllowed, priceItem, sumTotals, type PricedItem } from '../lib/pricing.js';
-import { formatCnpj } from '../lib/cnpj.js';
 import { guard, idParam, optionalText, params } from './common.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadVisibleLead } from './leads.js';
 import { takeIfUnassigned } from './whatsapp.js';
 import { ensureOutboundConversation } from './wa-numbers.js';
+import { loadBranding, loadProposalPdfData } from './proposal-branding.js';
+import { brandingFromRow, renderProposalPdf } from '../proposals/pdf.js';
 
 const proposalBody = z.object({
   leadId: z.string().uuid(),
@@ -83,56 +83,6 @@ async function loadVisibleProposal(c: Client, a: TenantAuth, id: string, forUpda
 
 const brl = (cents: number | string) =>
   (Number(cents) / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-
-export function renderPdf(data: { tenantName: string; proposal: any; lead: any; items: any[] }): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 50 });
-    const chunks: Buffer[] = [];
-    doc.on('data', (c: Buffer) => chunks.push(c));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', reject);
-    const { proposal: p, lead, items, tenantName } = data;
-
-    doc.fontSize(18).fillColor('#0f172a').text(tenantName, { continued: false });
-    doc.fontSize(12).fillColor('#475569').text(`Proposta comercial nº ${p.number}`);
-    doc.text(`Emitida em ${new Date(p.created_at).toLocaleDateString('pt-BR')}`);
-    if (p.valid_until) doc.text(`Válida até ${new Date(p.valid_until).toLocaleDateString('pt-BR')}`);
-    doc.moveDown();
-    doc.fillColor('#0f172a').fontSize(12).text(`Cliente: ${lead.name}${lead.company ? ` — ${lead.company}` : ''}`);
-    if (lead.cnpj) doc.fontSize(10).fillColor('#475569').text(`CNPJ: ${formatCnpj(lead.cnpj)}`).fillColor('#0f172a');
-    doc.moveDown();
-
-    const cols = [50, 250, 310, 390, 470];
-    doc.fontSize(9).fillColor('#475569');
-    ['Item', 'Qtd.', 'Unitário', 'Desc.', 'Total'].forEach((h, i) => doc.text(h, cols[i], doc.y, { continued: false, lineBreak: false }));
-    doc.moveDown();
-    doc.fillColor('#0f172a');
-    for (const it of items) {
-      const y = doc.y;
-      doc.text(String(it.description), cols[0], y, { width: 190 });
-      const yEnd = doc.y;
-      doc.text(String(Number(it.quantity)), cols[1], y, { lineBreak: false });
-      doc.text(brl(it.unit_price_cents), cols[2], y, { lineBreak: false });
-      doc.text(`${it.discount_bp / 100}%`, cols[3], y, { lineBreak: false });
-      doc.text(brl(it.total_cents), cols[4], y, { lineBreak: false });
-      doc.y = Math.max(yEnd, y + 14);
-    }
-    doc.moveDown();
-    doc.x = 50;
-    const line = (label: string, v: number | string) => doc.fontSize(10).text(`${label}: ${brl(v)}`, 300, doc.y, { align: 'right', width: 245 });
-    line('Subtotal', p.subtotal_cents);
-    line('Descontos', p.discount_cents);
-    line('Tributos (estimativa)', p.tax_cents);
-    line('Frete', p.freight_cents);
-    doc.fontSize(13).text(`Total: ${brl(p.total_cents)}`, 300, doc.y, { align: 'right', width: 245 });
-    doc.x = 50;
-    doc.moveDown();
-    if (p.payment_terms) doc.fontSize(10).text(`Condições de pagamento: ${p.payment_terms}`, 50);
-    if (p.notes) doc.fontSize(10).text(`Observações: ${p.notes}`, 50);
-    doc.moveDown().fontSize(8).fillColor('#64748b').text('Tributos estimados com base no cadastro do produto. Não substitui documento fiscal.', 50);
-    doc.end();
-  });
-}
 
 export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
@@ -297,13 +247,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/proposals/:id/pdf', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
-    const data = await db.withAuth(a, async (c) => {
+    const { data, branding } = await db.withAuth(a, async (c) => {
       const proposal = await loadVisibleProposal(c, a, id);
-      const lead = (await c.query('SELECT name, company, cnpj FROM leads WHERE id = $1', [proposal.lead_id])).rows[0];
-      const items = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
-      return { tenantName: a.tenantName, proposal, lead, items };
+      return { data: await loadProposalPdfData(c, proposal), branding: await loadBranding(c, a.tenantName) };
     });
-    const pdf = await renderPdf(data);
+    const pdf = await renderProposalPdf(data, branding);
     return reply
       .header('Content-Type', 'application/pdf')
       .header('Content-Disposition', `inline; filename="proposta-${data.proposal.number}.pdf"`)
@@ -399,8 +347,9 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       const p = await shareLink(c, a, id, req.ip, 'email', false);
       const lead = (await c.query('SELECT name, company, cnpj FROM leads WHERE id = $1', [p.lead_id])).rows[0];
       const full = (await c.query('SELECT * FROM proposals WHERE id = $1', [id])).rows[0];
-      const items = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
-      return { p, lead, full, items, to: to as string };
+      const pdfData = await loadProposalPdfData(c, full);
+      const branding = await loadBranding(c, a.tenantName);
+      return { p, lead, full, pdfData, branding, to: to as string };
     });
     const key = requireChannelKey(deps);
     const { ch, sender } = await db.withAuth(a, async (c) => {
@@ -413,7 +362,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     if (!ch || ch.channel !== 'email' || !sender) throw unprocessable('Conecte o e-mail da empresa em Marketing → Canais', 'channel_not_configured');
 
     // 2) Envia (fora da transação)
-    const pdf = await renderPdf({ tenantName: a.tenantName, proposal: prep.full, lead: prep.lead, items: prep.items });
+    const pdf = await renderProposalPdf(prep.pdfData, prep.branding);
     const text = (b.message ? `${b.message}\n\n` : '') + messageFor(prep.p, prep.lead, a.tenantName, prep.p.url);
     const html = text
       .split(/\n{2,}/)
@@ -466,9 +415,20 @@ export async function publicProposalRoutes(app: FastifyInstance, deps: Deps) {
     await throttle(deps.db.app, [{ key: `proposal-link:ip:${req.ip}`, max: 60, windowSeconds: 60 }]);
     const { token } = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).safeParse(req.params).data ?? {};
     if (!token) throw notFound('Link inválido ou vencido');
-    const data = (await deps.db.withAnon((c) => c.query('SELECT proposal_by_share_token($1) AS d', [token]))).rows[0]?.d;
-    if (!data) throw notFound('Link inválido ou vencido');
-    const pdf = await renderPdf(data);
+    const loaded = await deps.db.withAnon(async (c) => {
+      const d = (await c.query('SELECT proposal_by_share_token($1) AS d', [token])).rows[0]?.d;
+      if (!d) return null;
+      const brand = (await c.query('SELECT * FROM proposal_branding_by_share_token($1)', [token])).rows[0];
+      const imgs = (await c.query('SELECT product_id, content FROM proposal_images_by_share_token($1)', [token])).rows;
+      return { d, brand, imgs };
+    });
+    if (!loaded) throw notFound('Link inválido ou vencido');
+    const data = loaded.d;
+    const images = new Map<string, Buffer>(loaded.imgs.map((r: any) => [r.product_id, r.content]));
+    const pdf = await renderProposalPdf(
+      { proposal: data.proposal, lead: data.lead, seller: data.seller, items: data.items, images },
+      brandingFromRow(loaded.brand, data.tenantName),
+    );
     return reply
       .header('Content-Type', 'application/pdf')
       .header('Content-Disposition', `inline; filename="proposta-${data.proposal.number}.pdf"`)

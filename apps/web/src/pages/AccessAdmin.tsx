@@ -145,6 +145,78 @@ export function AccessAdmin() {
           </div>
         </section>
       )}
+      <WaNumbersAccess />
     </div>
+  );
+}
+
+/**
+ * Quais números de WhatsApp da empresa cada vendedor pode usar no Atendimento.
+ * Padrão: todos os vendedores usam todos. O número próprio de um vendedor é sempre dele.
+ */
+interface WaNumberAccess { id: string; name: string; provider: string; is_default: boolean; connected: boolean; restricted: boolean; seller_ids: string[] }
+interface WaAccessResp { numbers: WaNumberAccess[]; sellers: { id: string; name: string }[] }
+
+function WaNumbersAccess() {
+  const { data, error, reload } = useApi<WaAccessResp>('/access/wa-numbers');
+  const [draft, setDraft] = useState<Record<string, { restricted: boolean; sellerIds: string[] }>>({});
+  const [savedId, setSavedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (data) setDraft(Object.fromEntries(data.numbers.map((n) => [n.id, { restricted: n.restricted, sellerIds: [...n.seller_ids] }])));
+  }, [data]);
+  const save = useSubmit(async (id: string) => {
+    await api(`/access/wa-numbers/${id}`, { method: 'PUT', body: draft[id] });
+    await reload();
+    setSavedId(id);
+  });
+  const set = (id: string, v: { restricted: boolean; sellerIds: string[] }) => { setDraft({ ...draft, [id]: v }); setSavedId(null); };
+
+  return (
+    <section className="card stack" aria-label="Números de WhatsApp dos vendedores" style={{ marginTop: '1.5rem' }}>
+      <h2 style={{ margin: 0 }}>📱 Números de WhatsApp dos vendedores</h2>
+      <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
+        Escolha quais números da empresa cada vendedor pode usar para conversar no Atendimento. Quem não tem acesso
+        não vê o número nem consegue abrir conversa por ele. O número próprio de um vendedor é sempre dele.
+        Gerentes e administradores usam todos.
+      </p>
+      {error && <p className="error">{error.message}</p>}
+      {data && data.numbers.length === 0 && <p className="muted" style={{ margin: 0 }}>Nenhum número da empresa conectado ainda. Conecte em Canais de atendimento.</p>}
+      {data && data.numbers.length > 0 && data.sellers.length === 0 && <p className="muted" style={{ margin: 0 }}>Não há vendedores ativos. Convide em Usuários.</p>}
+      {data?.numbers.map((n) => {
+        const d = draft[n.id];
+        if (!d) return null;
+        const orig = JSON.stringify({ restricted: n.restricted, sellerIds: [...n.seller_ids].sort() });
+        const dirty = orig !== JSON.stringify({ restricted: d.restricted, sellerIds: [...d.sellerIds].sort() });
+        return (
+          <fieldset key={n.id} className="stack" style={{ border: '1px solid var(--border, #ddd)', borderRadius: 8, padding: '.75rem', margin: 0 }}>
+            <legend style={{ padding: '0 .35rem' }}>
+              <strong>{n.name}</strong>{' '}
+              <small className="muted">{n.provider === 'evolution' ? 'QR Code' : 'API oficial'}{n.is_default ? ' · principal' : ''}{n.connected ? '' : ' · desconectado'}</small>
+            </legend>
+            <div className="row" style={{ gap: '1rem', flexWrap: 'wrap' }}>
+              <label className="acc-check"><input type="radio" name={`wa-${n.id}`} checked={!d.restricted} onChange={() => set(n.id, { ...d, restricted: false })} /> Todos os vendedores</label>
+              <label className="acc-check"><input type="radio" name={`wa-${n.id}`} checked={d.restricted} onChange={() => set(n.id, { ...d, restricted: true })} /> Só os vendedores escolhidos</label>
+            </div>
+            {d.restricted && (
+              <div className="row" style={{ gap: '.25rem 1rem', flexWrap: 'wrap' }}>
+                {data.sellers.map((v) => (
+                  <label key={v.id} className="acc-check">
+                    <input type="checkbox" checked={d.sellerIds.includes(v.id)}
+                      onChange={(e) => set(n.id, { ...d, sellerIds: e.target.checked ? [...d.sellerIds, v.id] : d.sellerIds.filter((x) => x !== v.id) })} />
+                    <span>{v.name}</span>
+                  </label>
+                ))}
+                {d.sellerIds.length === 0 && <small className="muted">Nenhum vendedor marcado: só gerentes e administradores vão usar este número.</small>}
+              </div>
+            )}
+            <div className="row end" style={{ gap: '.5rem', alignItems: 'center' }}>
+              {savedId === n.id && !dirty && <small className="muted" role="status">Salvo.</small>}
+              <button type="button" className="sm" disabled={!dirty || save.busy} onClick={() => save.run(n.id)}>Salvar</button>
+            </div>
+          </fieldset>
+        );
+      })}
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+    </section>
   );
 }

@@ -249,12 +249,19 @@ function WaReceive() {
   );
 }
 
-/** Ligações pelo WhatsApp: liga/desliga no número da empresa (configuração na Meta). */
+interface CallNumber { id: string; name: string; provider: string; connected: boolean; owner_user_id: string | null; is_default: boolean }
+
+/** Ligações pelo WhatsApp: liga/desliga num número oficial da empresa (configuração na Meta). */
 function WaCalling() {
-  const { data, error, reload } = useApi<{ enabled: boolean; callback: boolean; displayNumber: string | null }>('/whatsapp/calling');
+  const nums = useApi<CallNumber[]>('/whatsapp/numbers');
+  const official = (nums.data ?? []).filter((n) => n.provider === 'meta' && n.connected && !n.owner_user_id);
+  const [picked, setPicked] = useState<string | null>(null);
+  const numberId = picked ?? official.find((n) => n.is_default)?.id ?? official[0]?.id ?? null;
+  const qs = numberId ? `?numberId=${numberId}` : '';
+  const { data, error, reload } = useApi<{ enabled: boolean; callback: boolean; displayNumber: string | null }>(nums.data ? `/whatsapp/calling${qs}` : null);
   const [copied, setCopied] = useState(false);
   const toggle = useSubmit(async (enabled: boolean) => {
-    await api('/whatsapp/calling', { method: 'PUT', body: { enabled } });
+    await api('/whatsapp/calling', { method: 'PUT', body: { enabled, ...(numberId ? { numberId } : {}) } });
     await reload();
   });
   const link = data?.displayNumber ? `https://wa.me/call/${data.displayNumber.replace(/\D/g, '')}` : null;
@@ -264,7 +271,15 @@ function WaCalling() {
   };
   return (
     <div className="cp-receive">
-      <h3>Ligações pelo WhatsApp (número principal)</h3>
+      <h3>Ligações pelo WhatsApp</h3>
+      {official.length > 1 && (
+        <label className="row" style={{ gap: '.5rem', alignItems: 'center', marginBottom: '.4rem' }}>
+          <span className="muted">Número:</span>
+          <select value={numberId ?? ''} onChange={(e) => setPicked(e.target.value)} aria-label="Número das ligações">
+            {official.map((n) => <option key={n.id} value={n.id}>{n.name}{n.is_default ? ' (principal)' : ''}</option>)}
+          </select>
+        </label>
+      )}
       <p className="muted">
         Com as ligações ligadas, o cliente vê o botão de ligar na conversa com a empresa e a ligação toca aqui no sistema,
         para quem cuida da conversa. A Meta só libera ligações em números com limite de mensagens de pelo menos 2.000 clientes por dia (o número de teste não precisa).
@@ -274,7 +289,12 @@ function WaCalling() {
         Para a empresa ligar para o cliente, ele precisa autorizar antes: na conversa, use “Pedir permissão para ligar”.
         Com o retorno automático ligado, quem ligou para a empresa e não foi atendido já autoriza o retorno da ligação.
       </p>
-      {error && <p className="error">{error.message}</p>}
+      {error && (
+        <div className="error" role="alert">
+          {error.message}
+          {official.length > 1 && <> Se outro número já está conectado pela Meta, escolha-o acima.</>}
+        </div>
+      )}
       {data && (
         <div className="row wrap" style={{ gap: '.6rem', alignItems: 'center' }}>
           <span className={`badge ${data.enabled ? 'active' : ''}`}>{data.enabled ? 'Ligações ligadas' : 'Ligações desligadas'}</span>

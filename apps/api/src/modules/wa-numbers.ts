@@ -74,20 +74,31 @@ export async function ensureOutboundConversation(
   o: { phone: string; name: string | null; leadId: string | null; assignee: string | null; numberId?: string | null },
 ): Promise<{ id: string; assigned_to: string | null; last_inbound_at: string | null; window_open: boolean } | null> {
   let numberId = o.numberId ?? null;
+  // Vendedor: só os números liberados para ele em Gestão de acesso (migration 052)
+  const seller = a.role === 'seller';
+  const canUse = seller ? `AND ${sellerCanUseSql('n', '$3')}` : '';
   if (numberId) {
-    if (!(await c.query('SELECT 1 FROM wa_numbers WHERE id = $1 AND secret_enc IS NOT NULL', [numberId])).rowCount) {
-      throw unprocessable('Este número está desconectado. Escolha outro em Canais de atendimento.', 'number_disconnected');
-    }
+    const n = (await c.query(
+      `SELECT n.secret_enc IS NOT NULL AS connected, ${seller ? sellerCanUseSql('n', '$2') : 'true'} AS allowed FROM wa_numbers n WHERE n.id = $1`,
+      seller ? [numberId, a.userId] : [numberId],
+    )).rows[0];
+    if (!n?.connected) throw unprocessable('Este número está desconectado. Escolha outro em Canais de atendimento.', 'number_disconnected');
+    if (!n.allowed) throw forbidden('Este número não está liberado para você. Peça ao administrador em Gestão de acesso.');
   } else {
     numberId = (await c.query(
       `SELECT w.number_id FROM wa_conversations w JOIN wa_numbers n ON n.id = w.number_id AND n.secret_enc IS NOT NULL
-        WHERE w.tenant_id = $1 AND w.phone = $2 ORDER BY w.last_message_at DESC NULLS LAST, w.created_at DESC LIMIT 1`,
-      [a.tenantId, o.phone],
+        WHERE w.tenant_id = $1 AND w.phone = $2 ${canUse} ORDER BY w.last_message_at DESC NULLS LAST, w.created_at DESC LIMIT 1`,
+      seller ? [a.tenantId, o.phone, a.userId] : [a.tenantId, o.phone],
     )).rows[0]?.number_id
       // o vendedor com número próprio conversa por ele
-      ?? (a.role === 'seller' ? await ownNumberId(c, a) : null)
-      ?? (await defaultNumberId(c, a.tenantId));
-    if (!numberId) throw unprocessable('Conecte o WhatsApp da empresa em Canais de atendimento', 'channel_not_configured');
+      ?? (seller ? await ownNumberId(c, a) : null)
+      ?? (seller ? await sellerCompanyNumberId(c, a) : await defaultNumberId(c, a.tenantId));
+    if (!numberId) {
+      if (seller && (await defaultNumberId(c, a.tenantId))) {
+        throw unprocessable('Nenhum número de WhatsApp está liberado para você. Peça ao administrador em Gestão de acesso.', 'no_number_allowed');
+      }
+      throw unprocessable('Conecte o WhatsApp da empresa em Canais de atendimento', 'channel_not_configured');
+    }
   }
   // número de um vendedor: a conversa fica com ele (outro vendedor não enxerga esse número)
   const owner = await numberOwner(c, numberId);
@@ -105,10 +116,27 @@ export async function ensureOutboundConversation(
   )).rows[0] ?? null;
 }
 
+/**
+ * O vendedor pode usar este número? (migration 052) O número próprio sempre; o da empresa, se
+ * estiver liberado para todos os vendedores ou para ele. `u` é o parâmetro SQL do usuário.
+ */
+export const sellerCanUseSql = (n: string, u: string) =>
+  `(${n}.owner_user_id = ${u} OR (${n}.owner_user_id IS NULL AND (NOT ${n}.sellers_restricted
+     OR EXISTS (SELECT 1 FROM wa_number_sellers ws WHERE ws.number_id = ${n}.id AND ws.user_id = ${u}))))`;
+
 /** Dono (vendedor) do número; null = número da empresa. */
 export async function numberOwner(c: Client, numberId: string): Promise<string | null> {
   return (await c.query('SELECT owner_user_id FROM wa_numbers WHERE id = $1', [numberId])).rows[0]?.owner_user_id ?? null;
 }
+/** Número da empresa para conversa nova do vendedor: o principal, se liberado; senão o primeiro liberado. */
+async function sellerCompanyNumberId(c: Client, a: TenantAuth): Promise<string | null> {
+  return (await c.query(
+    `SELECT n.id FROM wa_numbers n WHERE n.tenant_id = $1 AND n.secret_enc IS NOT NULL AND n.owner_user_id IS NULL AND ${sellerCanUseSql('n', '$2')}
+      ORDER BY n.is_default DESC, (n.provider = 'meta') DESC, n.created_at LIMIT 1`,
+    [a.tenantId, a.userId],
+  )).rows[0]?.id ?? null;
+}
+
 async function ownNumberId(c: Client, a: TenantAuth): Promise<string | null> {
   return (await c.query(
     'SELECT id FROM wa_numbers WHERE owner_user_id = $1 AND secret_enc IS NOT NULL ORDER BY (provider = \'meta\') DESC, created_at LIMIT 1', [a.userId],
@@ -164,7 +192,7 @@ const metaBody = z.object({
 const testBody = z.object({ to: z.string().trim().min(8).max(30), template: z.string().trim().regex(/^[a-z0-9_]{1,512}$/).optional() });
 
 const PUBLIC_COLS = `id, label, provider, connection, phone_number_id, waba_id, evo_state, risk_accepted_at, default_language, secret_hint, (secret_enc IS NOT NULL) AS connected,
-  is_default, display_phone, verified_name, quality, checked_at, check_error, owner_user_id,
+  is_default, display_phone, verified_name, quality, checked_at, check_error, owner_user_id, sellers_restricted,
   (SELECT u.name FROM users u WHERE u.id = owner_user_id) AS owner_name, created_at, updated_at`;
 
 const isAdmin = (a: TenantAuth) => atLeast(a.role, 'admin');
@@ -222,9 +250,12 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/whatsapp/numbers', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     return db.withAuth(a, async (c) => {
+      // vendedor: só os números liberados para ele (Gestão de acesso) e os dele
+      const seller = a.role === 'seller';
       const rows = (await c.query(
         `SELECT ${PUBLIC_COLS}, (SELECT count(*)::int FROM wa_conversations w WHERE w.number_id = n.id) AS conversations
-           FROM wa_numbers n ORDER BY is_default DESC, created_at`,
+           FROM wa_numbers n ${seller ? `WHERE ${sellerCanUseSql('n', '$1')}` : ''} ORDER BY is_default DESC, created_at`,
+        seller ? [a.userId] : [],
       )).rows;
       return rows.map((r) => ({ ...r, name: r.label ?? (r.display_phone ? `+${r.display_phone}` : r.phone_number_id ? `ID ${r.phone_number_id}` : 'WhatsApp (QR Code)') }));
     });

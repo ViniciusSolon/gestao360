@@ -8,7 +8,7 @@ import { conflict, forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { ProviderError, type WhatsAppCreds } from '../messaging/providers.js';
 import { guard, idParam, params } from './common.js';
 import { requireChannelKey } from './channels.js';
-import { ensureOutboundConversation, loadWaCreds, numberLabelSql, numberOwner, windowOpenSql } from './wa-numbers.js';
+import { defaultNumberId, ensureOutboundConversation, loadWaCreds, numberLabelSql, numberOwner, windowOpenSql } from './wa-numbers.js';
 import { normalizeBrPhone } from '../lib/phone.js';
 import { loadVisibleLead, updateLead } from './leads.js';
 import { audit } from '../lib/limits.js';
@@ -43,7 +43,8 @@ const templateBody = z.object({
 });
 /** Resposta de conexão (SDP) do navegador. */
 const sdpBody = z.object({ sdp: z.string().min(10).max(20000).refine((s) => s.startsWith('v=0'), 'SDP inválido') });
-const callingBody = z.object({ enabled: z.boolean() });
+const callingBody = z.object({ enabled: z.boolean(), numberId: z.string().uuid().optional() });
+const callingQuery = z.object({ numberId: z.string().uuid().optional() });
 const openBody = z.union([
   z.object({ leadId: z.string().uuid() }).strict(),
   z.object({ customerId: z.string().uuid() }).strict(),
@@ -560,25 +561,51 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
     return reply.status(201).send({ id: row.id });
   });
 
+  /**
+   * Credenciais do número das ligações: o escolhido (oficial, da empresa) ou o principal.
+   * Número de QR Code não tem ligações; número de vendedor fica de fora (a configuração é da empresa).
+   */
+  async function callingCreds(c: Client, a: TenantAuth, numberId?: string) {
+    if (!numberId) return { numberId: null as string | null, creds: await creds(c, a) };
+    const n = (await c.query(`SELECT provider, owner_user_id FROM wa_numbers WHERE id = $1 AND secret_enc IS NOT NULL`, [numberId])).rows[0];
+    if (!n || n.owner_user_id) throw unprocessable('Número não encontrado ou desconectado', 'number_disconnected');
+    if (n.provider !== 'meta') throw unprocessable('Ligações só existem em números da API oficial da Meta', 'not_official');
+    const ch = await loadWaCreds(c, a.tenantId, numberId, requireChannelKey(deps));
+    if (!ch) throw unprocessable('Número desconectado', 'number_disconnected');
+    return { numberId, creds: ch.creds };
+  }
+  /** A Meta recusou o token: o aviso fica também no cartão do número (Canais de atendimento). */
+  async function callingFailed(a: TenantAuth, numberId: string | null, e: unknown, reply: FastifyReply) {
+    const message = e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp';
+    if (e instanceof ProviderError && e.status === 401) {
+      await db.withAuth(a, async (c) => {
+        const id = numberId ?? (await defaultNumberId(c, a.tenantId));
+        if (id) await c.query('UPDATE wa_numbers SET checked_at = now(), check_error = $2 WHERE id = $1', [id, message.slice(0, 500)]);
+      });
+    }
+    return reply.status(502).send({ error: e instanceof ProviderError && e.status === 401 ? 'token_rejected' : 'provider_error', message });
+  }
+
   /** Ligações ligadas ou não no número (configuração na Meta). Gerente ou acima. */
   app.get('/whatsapp/calling', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
     const a = authOf(req);
-    const cr = await db.withAuth(a, (c) => creds(c, a));
+    const { numberId } = callingQuery.parse(req.query);
+    const cc = await db.withAuth(a, (c) => callingCreds(c, a, numberId));
     try {
-      return await deps.messaging.getWhatsAppCalling(cr);
+      return await deps.messaging.getWhatsAppCalling(cc.creds);
     } catch (e) {
-      return reply.status(502).send({ error: 'provider_error', message: e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp' });
+      return callingFailed(a, cc.numberId, e, reply);
     }
   });
 
   app.put('/whatsapp/calling', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
     const a = authOf(req);
-    const { enabled } = callingBody.parse(req.body);
-    const cr = await db.withAuth(a, (c) => creds(c, a));
+    const { enabled, numberId } = callingBody.parse(req.body);
+    const cc = await db.withAuth(a, (c) => callingCreds(c, a, numberId));
     try {
-      await deps.messaging.setWhatsAppCalling(cr, enabled);
+      await deps.messaging.setWhatsAppCalling(cc.creds, enabled);
     } catch (e) {
-      return reply.status(502).send({ error: 'provider_error', message: e instanceof ProviderError ? e.message : 'Falha ao falar com o WhatsApp' });
+      return callingFailed(a, cc.numberId, e, reply);
     }
     return { enabled };
   });

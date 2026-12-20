@@ -264,6 +264,29 @@ describe('Ligações recebidas pelo WhatsApp', () => {
     expect(t.messaging.calling.get(pn)).toBe(true);
   });
 
+  it('ligações em outro número da empresa (escolhido) e aviso claro quando a Meta recusa o token do principal', async () => {
+    const s = await signup(t.app);
+    // principal conectado à mão com token que a Meta recusa (ex.: token temporário vencido)
+    const pnOld = `20987654${String(++pnSeq).padStart(4, '0')}`;
+    expect((await call(t.app, s, 'PUT', '/api/channels/whatsapp', { phoneNumberId: pnOld, accessToken: 'EAAG-token-invalido-vencido' })).statusCode).toBe(200);
+    const bad = await call(t.app, s, 'GET', '/api/whatsapp/calling');
+    expect(bad.statusCode).toBe(502);
+    expect(bad.json().error).toBe('token_rejected');
+    expect(bad.json().message).toContain('Conectar com a Meta');
+    const principal = (await call(t.app, s, 'GET', '/api/whatsapp/numbers')).json().find((n: any) => n.is_default);
+    expect(principal.check_error).toContain('a Meta recusou o acesso deste número');
+
+    // segundo número (token bom): ligações nele, sem mexer no principal
+    const pnNew = `20987654${String(++pnSeq).padStart(4, '0')}`;
+    const n2 = (await call(t.app, s, 'POST', '/api/whatsapp/numbers', { label: 'Vendas', phoneNumberId: pnNew, accessToken: 'EAAG-segredo-meta-999999' })).json();
+    expect((await call(t.app, s, 'GET', `/api/whatsapp/calling?numberId=${n2.id}`)).json()).toMatchObject({ enabled: false });
+    expect((await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true, numberId: n2.id })).statusCode).toBe(200);
+    expect(t.messaging.calling.get(pnNew)).toBe(true);
+    expect(t.messaging.calling.get(pnOld)).toBeUndefined();
+    const gone = await call(t.app, s, 'GET', '/api/whatsapp/calling?numberId=00000000-0000-4000-8000-000000000000');
+    expect(gone.json().error).toBe('number_disconnected');
+  });
+
   it('sem WhatsApp conectado: configurar ligações responde que falta conectar', async () => {
     const s = await signup(t.app);
     const r = await call(t.app, s, 'PUT', '/api/whatsapp/calling', { enabled: true });

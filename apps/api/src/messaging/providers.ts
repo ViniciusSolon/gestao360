@@ -180,7 +180,13 @@ async function getJson(url: string, headers: Record<string, string>, timeoutMs =
   }
 }
 
-const metaError = (r: { status: number; json: any }) => new ProviderError(`WhatsApp ${r.status}: ${String(r.json?.error?.message ?? 'erro').slice(0, 200)}`, r.status);
+/** Token recusado pela Meta (HTTP 401 ou código 190): expirou, foi revogado ou é de outro app. */
+export const TOKEN_REJECTED =
+  'a Meta recusou o acesso deste número (token expirado, revogado ou de outro app). Reconecte o número em Canais de atendimento › “Conectar com a Meta”, que gera um token que não expira.';
+const metaError = (r: { status: number; json: any }) =>
+  r.status === 401 || r.json?.error?.code === 190
+    ? new ProviderError(`WhatsApp ${r.status}: ${TOKEN_REJECTED}`, 401)
+    : new ProviderError(`WhatsApp ${r.status}: ${String(r.json?.error?.message ?? 'erro').slice(0, 200)}`, r.status);
 
 async function postJson(url: string, headers: Record<string, string>, body: unknown, timeoutMs = 15000) {
   const ctrl = new AbortController();
@@ -242,7 +248,7 @@ export function parseReceivedEmail(j: any): ReceivedEmail {
 
 export class LiveProviders implements MessagingProviders {
   readonly mode = 'live' as const;
-  constructor(private readonly graphVersion: string, private readonly evo: { url: string; apiKey: string } | null = null) {}
+  constructor(private readonly graphVersion: string, private readonly evo: { url: string; apiKey: string; origin?: string } | null = null) {}
 
   // ---------- EvolutionAPI (conexão não oficial) ----------
   private evoBase() {
@@ -255,7 +261,8 @@ export class LiveProviders implements MessagingProviders {
     try {
       const res = await fetch(`${this.evoBase()}${path}`, {
         method, signal: ctrl.signal,
-        headers: { apikey: key, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        // Origin: sem ela a EvolutionAPI responde 500 "Not allowed by CORS" (veja EVOLUTION_ORIGIN)
+        headers: { apikey: key, Origin: this.evo?.origin ?? 'http://api:3333', ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
       const text = await res.text();
@@ -600,6 +607,7 @@ export class FakeProviders implements MessagingProviders {
     return { displayNumber: `55219${c.phoneNumberId.slice(-8).padStart(8, '0')}`, verifiedName: 'Empresa Teste', quality: 'GREEN' };
   }
   async getWhatsAppCalling(c: WhatsAppCreds) {
+    if (c.accessToken.includes('invalido')) throw new ProviderError(`WhatsApp 401: ${TOKEN_REJECTED}`, 401);
     const on = this.calling.get(c.phoneNumberId) ?? false;
     return { enabled: on, callback: on, displayNumber: '5511900000000' };
   }
@@ -621,6 +629,7 @@ export class FakeProviders implements MessagingProviders {
     return { id: `fake-wa-${this.nextId()}` };
   }
   async setWhatsAppCalling(c: WhatsAppCreds, enabled: boolean) {
+    if (c.accessToken.includes('invalido')) throw new ProviderError(`WhatsApp 401: ${TOKEN_REJECTED}`, 401);
     this.calling.set(c.phoneNumberId, enabled);
   }
 

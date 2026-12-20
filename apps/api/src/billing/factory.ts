@@ -9,7 +9,7 @@ export function createGateway(config: Config): BillingGateway {
 
 export function createMessaging(config: Config): MessagingProviders {
   if (config.MESSAGING_MODE !== 'fake') {
-    return new LiveProviders(config.WHATSAPP_GRAPH_VERSION, config.EVOLUTION_API_KEY ? { url: config.EVOLUTION_URL, apiKey: config.EVOLUTION_API_KEY } : null);
+    return new LiveProviders(config.WHATSAPP_GRAPH_VERSION, config.EVOLUTION_API_KEY ? { url: config.EVOLUTION_URL, apiKey: config.EVOLUTION_API_KEY, origin: config.EVOLUTION_ORIGIN } : null);
   }
   const f = new FakeProviders();
   f.evoAutoOpenAfter = 3;

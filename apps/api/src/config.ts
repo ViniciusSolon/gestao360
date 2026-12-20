@@ -71,6 +71,12 @@ const schema = z
     // Conexão não oficial (QR Code) pela EvolutionAPI interna. Sem a chave = opção desligada.
     EVOLUTION_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(32).max(200).optional()),
     EVOLUTION_URL: z.string().url().default('http://evolution:8080'),
+    /**
+     * Origem que a API informa à EvolutionAPI. Ela recusa ("Not allowed by CORS") qualquer pedido cuja
+     * origem não esteja no CORS_ORIGIN dela, inclusive pedido sem origem (servidor→servidor).
+     * Tem de ser igual ao CORS_ORIGIN do serviço evolution no docker-compose.
+     */
+    EVOLUTION_ORIGIN: z.string().url().default('http://api:3333'),
     /** Para onde a EvolutionAPI manda os avisos (rede interna; o nginx bloqueia esse caminho de fora). */
     EVOLUTION_WEBHOOK_URL: z.string().url().default('http://api:3333/api/webhooks/evolution'),
     WHATSAPP_VERIFY_TOKEN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(16).max(200).optional()),

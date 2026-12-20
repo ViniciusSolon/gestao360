@@ -155,3 +155,27 @@ async function importMail(deps: Deps, mb: MailboxRow, uidValidity: string, m: Fe
     return stored ? (true as const) : ('repetido' as const);
   });
 }
+
+/**
+ * "Ler agora" (job do worker): reserva a caixa como a leitura normal, relê os últimos dias e
+ * guarda o resultado em user_mailboxes.sync_report com o id do pedido (a tela busca por ele).
+ */
+export async function syncNowJob(deps: Deps, p: { mailboxId: string; days: number; requestId: string }) {
+  const key = deps.config.CHANNEL_SECRETS_KEY;
+  const save = (report: SyncReport) => deps.db.platform.query(
+    'UPDATE user_mailboxes SET sync_report = $2 WHERE id = $1',
+    [p.mailboxId, JSON.stringify({ requestId: p.requestId, at: new Date().toISOString(), ...report, skipped: report.skipped.slice(0, 100) })],
+  );
+  if (!key) { await save({ ok: false, error: 'O servidor não tem a chave dos canais configurada. Fale com o suporte.', imported: 0, skipped: [] }); return; }
+  const row = (await deps.db.platform.query<MailboxRow>(
+    `UPDATE user_mailboxes SET sync_locked_until = now() + interval '5 minutes'
+      WHERE id = $1 AND (sync_locked_until IS NULL OR sync_locked_until < now()) RETURNING *`,
+    [p.mailboxId],
+  )).rows[0];
+  if (!row) {
+    const exists = (await deps.db.platform.query('SELECT 1 FROM user_mailboxes WHERE id = $1', [p.mailboxId])).rowCount;
+    if (exists) await save({ ok: false, error: 'A caixa estava sendo lida neste momento. Tente de novo em alguns segundos.', imported: 0, skipped: [] });
+    return;
+  }
+  await save(await syncReport(deps, row, key, { sinceDays: p.days }));
+}

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, call, createLead, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
+import { addMember, call, createLead, createTestApp, outsidePublicRequest, resetDb, signup, type Session, type TestCtx } from './helpers.js';
 import { drainJobs } from '../src/jobs/runner.js';
 import { parseCallPermission } from '../src/messaging/providers.js';
 
@@ -55,7 +55,7 @@ async function deliver(body: object) {
   const sig = `sha256=${createHmac('sha256', APP_SECRET).update(raw).digest('hex')}`;
   const r = await t.app.inject({ method: 'POST', url: '/api/webhooks/whatsapp', headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig }, payload: raw });
   expect(r.statusCode, r.body).toBe(200);
-  await drainJobs(t.deps);
+  await outsidePublicRequest(() => drainJobs(t.deps));
 }
 const ringing = async (s: Session) => (await call(t.app, s, 'GET', '/api/whatsapp/calls/ringing')).json();
 const callRow = async (waCallId: string) => (await t.db.platform.query('SELECT * FROM wa_calls WHERE wa_call_id = $1', [waCallId])).rows[0];

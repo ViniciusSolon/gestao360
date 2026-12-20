@@ -6,7 +6,7 @@ import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEvolutionWebhook } from '../messaging/evolution-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
-import { syncMailboxes } from '../messaging/mailbox-sync.js';
+import { syncMailboxes, syncNowJob } from '../messaging/mailbox-sync.js';
 import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
 import { huntStep } from '../prospect/hunt.js';
 import { automationStep, dispatchAutomationEvent } from '../automation/engine.js';
@@ -23,6 +23,8 @@ export const handlers: Record<string, Handler> = {
   'whatsapp.webhook': (deps, p) => processWhatsAppWebhook(deps, p),
   'whatsapp.evolution': (deps, p) => processEvolutionWebhook(deps, p),
   'email.received': (deps, p) => processEmailReceived(deps, p),
+  // "Ler agora" da caixa de e-mail: a API pede, o worker lê e guarda o resultado
+  'mailbox.sync_now': (deps, p) => syncNowJob(deps, p),
   'leverai.whatsapp': (deps, p) => sendLeverAiWhatsApp(deps, p),
   'leverai.email': (deps, p) => sendLeverAiEmail(deps, p),
   // resposta automática (fora do horário, menu): mesmo envio seguro, sem repetir

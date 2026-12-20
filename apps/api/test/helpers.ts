@@ -65,7 +65,7 @@ export interface TestCtx {
   ai: ScriptedAi;
 }
 
-export async function createTestApp(env: Record<string, string | undefined> = {}, opts: { productionSurface?: boolean } = {}): Promise<TestCtx> {
+export async function createTestApp(env: Record<string, string | undefined> = {}, opts: { productionSurface?: boolean } = { productionSurface: true }): Promise<TestCtx> {
   const urls = inject('dbUrls');
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -89,19 +89,21 @@ export async function createTestApp(env: Record<string, string | undefined> = {}
   const places = new FakePlaces();
   const deps: Deps = { config, db, gateway, email, messaging, ai, places };
   const app = await buildApp(deps);
-  if (opts.productionSurface) guardPublicSurface(app, db);
+  if (opts.productionSurface !== false) guardPublicSurface(app, db);
   const ctx = { app, deps, gateway, email, db, messaging, ai, places };
   ctxByApp.set(app, ctx);
   return ctx;
 }
 
 /**
- * Em produção a API pública (API_SURFACE=tenant) NÃO recebe DATABASE_PLATFORM_URL. Com
- * productionSurface, toda requisição fora de /api/platform falha alto se usar o banco da
+ * Em produção a API pública (API_SURFACE=tenant) NÃO recebe DATABASE_PLATFORM_URL. Por padrão
+ * (productionSurface), toda requisição fora de /api/platform falha alto se usar o banco da
  * plataforma, como em produção. Os ajudantes do teste (signup, consultas diretas) continuam
  * usando, porque rodam fora de uma requisição.
  */
 const publicRequest = new AsyncLocalStorage<boolean>();
+/** Para teste que simula o worker DENTRO de uma requisição (o worker tem o banco da plataforma). */
+export const outsidePublicRequest = <T>(fn: () => T): T => publicRequest.exit(fn);
 const realPlatform = Object.getOwnPropertyDescriptor(Db.prototype, 'platform')!.get!;
 function guardPublicSurface(app: FastifyInstance, db: Db) {
   Object.defineProperty(db, 'platform', {

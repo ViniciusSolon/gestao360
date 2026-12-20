@@ -26,6 +26,20 @@ const sync = async () => {
   await t.db.platform.query(`UPDATE user_mailboxes SET last_sync_at = now() - interval '2 minutes' WHERE status = 'active' AND last_sync_at IS NOT NULL`);
   return syncMailboxes(t.deps);
 };
+/**
+ * "Ler agora": a API pede (202 + id do pedido), o worker lê e grava o resultado, a tela busca
+ * pelo id. Antes do worker rodar o resultado ainda não está pronto.
+ */
+const readNow = async (who: Session, path = '/api/mailboxes/me') => {
+  const r = await call(t.app, who, 'POST', `${path}/sync`, { days: 7 });
+  expect(r.statusCode, r.body).toBe(202);
+  const { requestId } = r.json();
+  expect((await call(t.app, who, 'GET', `${path}/sync/${requestId}`)).json()).toEqual({ done: false });
+  await drainJobs(t.deps);
+  const res = await call(t.app, who, 'GET', `${path}/sync/${requestId}`);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json();
+};
 const convs = async (tenantId: string) =>
   (await t.db.platform.query(
     `SELECT c.id, c.email, c.assigned_to, c.lead_id, c.unread_count, (SELECT count(*)::int FROM email_messages m WHERE m.conversation_id = c.id) AS n
@@ -188,12 +202,11 @@ describe('Leitura da caixa (worker)', () => {
     await connectMine(seller, 'lucas@usaplast.com.br');
     await sync(); // primeira leitura do worker: só marca o ponto de partida
     t.messaging.deliver('lucas@usaplast.com.br', { from: 'promo@loja.com', subject: 'Oferta', text: 'x', automated: true });
-    const r = await call(t.app, seller, 'POST', '/api/mailboxes/me/sync', { days: 7 });
-    expect(r.statusCode, r.body).toBe(200);
-    expect(r.json()).toMatchObject({ ok: true, imported: 1, skipped: [{ from: 'promo@loja.com', subject: 'Oferta', reason: 'automatico' }] });
+    const r = await readNow(seller);
+    expect(r).toMatchObject({ done: true, ok: true, imported: 1, skipped: [{ from: 'promo@loja.com', subject: 'Oferta', reason: 'automatico' }] });
     expect((await convs(s.tenantId)).map((c) => c.email)).toEqual(['maria@cliente.com']);
     // De novo: nada duplica (o já gravado aparece como repetido)
-    const again = (await call(t.app, seller, 'POST', '/api/mailboxes/me/sync', { days: 7 })).json();
+    const again = await readNow(seller);
     expect(again.imported).toBe(0);
     expect(again.skipped.map((x: any) => x.reason).sort()).toEqual(['automatico', 'repetido']);
     expect((await convs(s.tenantId))[0].n).toBe(1);

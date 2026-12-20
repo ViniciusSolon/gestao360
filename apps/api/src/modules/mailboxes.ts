@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
@@ -10,8 +11,8 @@ import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
 import { throttle } from '../lib/throttle.js';
 import { ProviderError } from '../messaging/providers.js';
 import { validHost, type MailboxConfig } from '../messaging/mailbox.js';
-import { syncReport, type MailboxRow } from '../messaging/mailbox-sync.js';
 import { requireChannelKey } from './channels.js';
+import { enqueue } from '../jobs/queue.js';
 import { guard } from './common.js';
 
 /**
@@ -149,29 +150,52 @@ export async function mailboxRoutes(app: FastifyInstance, deps: Deps) {
   }
 
   /**
-   * "Ler agora": lê a caixa na hora (relendo os últimos N dias; nada duplica) e devolve o que
-   * entrou e o que foi ignorado, com o motivo. Usa a mesma reserva do worker (não lê em dobro).
+   * "Ler agora": pede ao worker para ler a caixa (relendo os últimos N dias; nada duplica). A
+   * API pública não tem o banco da plataforma em produção, então quem lê é o worker (job
+   * mailbox.sync_now). A tela busca o resultado (o que entrou e o que foi ignorado) pelo id.
    */
   async function syncNow(a: TenantAuth, t: Target, days: number) {
-    const key = requireChannelKey(deps);
+    requireChannelKey(deps);
     await throttle(db.app, [{ key: `mailbox-sync:user:${a.userId}`, max: 6, windowSeconds: 600 }]);
-    const cur = await db.withAuth(a, (c) => loadTarget(c, t));
-    if (!cur) throw notFound('Nenhuma caixa conectada');
-    const row = (await db.platform.query<MailboxRow>(
-      `UPDATE user_mailboxes SET sync_locked_until = now() + interval '5 minutes'
-        WHERE id = $1 AND (sync_locked_until IS NULL OR sync_locked_until < now()) RETURNING *`,
-      [cur.id],
-    )).rows[0];
-    if (!row) throw conflict('A caixa está sendo lida agora. Tente de novo em alguns segundos.', 'mailbox_busy');
-    return syncReport(deps, row, key, { sinceDays: days });
+    return db.withAuth(a, async (c) => {
+      const cur = await loadTarget(c, t);
+      if (!cur) throw notFound('Nenhuma caixa conectada');
+      if (cur.sync_locked_until && new Date(cur.sync_locked_until) > new Date()) {
+        throw conflict('A caixa está sendo lida agora. Tente de novo em alguns segundos.', 'mailbox_busy');
+      }
+      const requestId = randomUUID();
+      await enqueue(c, { type: 'mailbox.sync_now', tenantId: a.tenantId, payload: { mailboxId: cur.id, days, requestId }, dedupeKey: `mailbox-sync-now:${requestId}` });
+      return { requestId };
+    });
   }
-  app.post('/mailboxes/me/sync', { preHandler: guard(deps) }, async (req) => {
+  /** Resultado do "Ler agora": pronto quando o worker gravou o resultado deste pedido. */
+  async function syncResult(a: TenantAuth, t: Target, requestId: string) {
+    return db.withAuth(a, async (c) => {
+      const cur = await loadTarget(c, t);
+      if (!cur) throw notFound('Nenhuma caixa conectada');
+      const r = cur.sync_report;
+      if (!r || r.requestId !== requestId) return { done: false };
+      return { done: true, ok: r.ok, error: r.error, imported: r.imported, skipped: r.skipped ?? [] };
+    });
+  }
+  const requestParam = z.object({ requestId: z.string().uuid() });
+  app.post('/mailboxes/me/sync', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
+    reply.code(202);
     return syncNow(a, { kind: 'seller', userId: a.userId }, syncBody.parse(req.body ?? {}).days);
   });
-  app.post('/mailboxes/marketing/sync', { preHandler: guard(deps, 'manager') }, async (req) => {
+  app.get('/mailboxes/me/sync/:requestId', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
+    return syncResult(a, { kind: 'seller', userId: a.userId }, requestParam.parse(req.params).requestId);
+  });
+  app.post('/mailboxes/marketing/sync', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
+    const a = authOf(req);
+    reply.code(202);
     return syncNow(a, { kind: 'marketing' }, syncBody.parse(req.body ?? {}).days);
+  });
+  app.get('/mailboxes/marketing/sync/:requestId', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    return syncResult(a, { kind: 'marketing' }, requestParam.parse(req.params).requestId);
   });
 
   app.put('/mailboxes/me', { preHandler: guard(deps) }, async (req) => {

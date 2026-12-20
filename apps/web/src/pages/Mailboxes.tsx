@@ -141,9 +141,15 @@ const REASON: Record<string, string> = {
 function SyncNow({ path, onDone }: { path: string; onDone: () => void }) {
   const [report, setReport] = useState<SyncReport | null>(null);
   const run = useSubmit(async () => {
-    const r = await api<SyncReport>(`${path}/sync`, { method: 'POST', body: { days: 7 } });
-    setReport(r);
-    onDone();
+    setReport(null);
+    // a API só pede a leitura; o worker lê e grava o resultado (busca até ~2 minutos)
+    const { requestId } = await api<{ requestId: string }>(`${path}/sync`, { method: 'POST', body: { days: 7 } });
+    for (let i = 0; i < 80; i++) {
+      await new Promise((ok) => setTimeout(ok, i < 10 ? 1000 : 2000));
+      const r = await api<SyncReport & { done: boolean }>(`${path}/sync/${requestId}`);
+      if (r.done) { setReport(r); onDone(); return; }
+    }
+    throw new Error('A leitura está demorando. O resultado aparece na Caixa de e-mail quando terminar.');
   });
   return (
     <div className="stack" style={{ gap: '.4rem' }}>

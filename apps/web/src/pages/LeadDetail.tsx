@@ -11,7 +11,7 @@ import { api, brl, CHANNELS, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, dateBR, d
 const EVENT_LABEL: Record<string, string> = {
   created: 'Lead criado', updated: 'Dados atualizados', stage_changed: 'Mudou de etapa', activity_created: 'Atividade criada',
   activity_done: 'Atividade concluída', proposal_created: 'Proposta criada', proposal_accepted: 'Proposta aceita',
-  tags_changed: 'Etiquetas',
+  tags_changed: 'Etiquetas', conversation_closed: 'Atendimento finalizado', note: 'Nota',
 };
 
 /** Texto do histórico para mudança de etiquetas. */
@@ -116,7 +116,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
   const initial = () => ({
     name: lead.name ?? '', company: lead.company ?? '', cnpj: formatCnpj(lead.cnpj), email: lead.email ?? '', phone: lead.phone ?? '',
     channel: lead.channel ?? 'outro', campaign: lead.campaign ?? '', value: centsToInput(lead.value_cents),
-    instagram: lead.instagram ?? '', notes: lead.notes ?? '',
+    instagram: lead.instagram ?? '', notes: lead.notes ?? '', birthDate: lead.birth_date ?? '',
   });
   const [f, setF] = useState(initial);
   const set = (k: keyof ReturnType<typeof initial>) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -136,6 +136,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
     if (cents !== Number(lead.value_cents ?? 0)) body.valueCents = cents;
     if (f.instagram.trim() !== before.instagram) body.instagram = f.instagram.trim() || null;
     if (f.notes.trim() !== before.notes) body.notes = f.notes.trim() || null;
+    if (f.birthDate !== before.birthDate) body.birthDate = f.birthDate || null;
     if (Object.keys(body).length) await api(`/leads/${lead.id}`, { method: 'PATCH', body });
     setEditing(false);
     onSaved();
@@ -159,6 +160,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
           <label>Campanha<input maxLength={120} value={f.campaign} onChange={set('campaign')} placeholder="Opcional" /></label>
           <label>Valor (R$)<input inputMode="decimal" value={f.value} onChange={set('value')} placeholder="0,00" /></label>
           <label>Instagram<input maxLength={80} value={f.instagram} onChange={set('instagram')} placeholder="@usuario" /></label>
+          <label>Data de nascimento<input type="date" min="1900-01-01" max={new Date().toISOString().slice(0, 10)} value={f.birthDate} onChange={set('birthDate')} /></label>
           <label style={{ gridColumn: '1 / -1' }}>Notas internas<textarea rows={3} maxLength={2000} value={f.notes} onChange={set('notes')} placeholder="Só a sua equipe vê" /></label>
         </div>
         {save.error && <div className="error" role="alert">{save.error}</div>}
@@ -183,6 +185,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
         <div><div className="muted">Telefone</div>{lead.phone ?? '—'} <WaButton phone={lead.phone} name={lead.name} leadId={lead.id} /></div>
         <div><div className="muted">Fonte</div>{CHANNELS[lead.channel] ?? lead.channel}{lead.campaign ? ` · ${lead.campaign}` : ''}</div>
         <div><div className="muted">Valor</div>{brl(lead.value_cents)}</div>
+        {lead.birth_date && <div><div className="muted">Aniversário</div>{lead.birth_date.split('-').reverse().join('/')}</div>}
         {lead.instagram && <div><div className="muted">Instagram</div><a href={`https://instagram.com/${lead.instagram}`} target="_blank" rel="noreferrer">@{lead.instagram}</a></div>}
         <div><div className="muted">Pontuação</div>{lead.score} {lead.is_mql && <span className="badge">MQL</span>}</div>
         <RecurringField leadId={lead.id} value={!!lead.is_recurring} onSaved={onSaved} />
@@ -246,7 +249,7 @@ export function LeadDetail() {
       <h2>Histórico</h2>
       <div className="card stack">
         {lead.events.map((e: any) => (
-          <div key={e.id} className="row between"><span>{EVENT_LABEL[e.type] ?? e.type}{e.data?.stageName ? `: ${e.data.stageName}` : ''}{e.data?.title ? `: ${e.data.title}` : ''}{e.type === 'tags_changed' ? `: ${tagsText(e.data)}` : ''}</span><span className="muted">{e.user_name ?? ''} · {dateTimeBR(e.created_at)}</span></div>
+          <div key={e.id} className="row between"><span>{EVENT_LABEL[e.type] ?? e.type}{e.data?.stageName ? `: ${e.data.stageName}` : ''}{e.data?.title ? `: ${e.data.title}` : ''}{e.type === 'tags_changed' ? `: ${tagsText(e.data)}` : ''}</span><span className="muted">{e.user_name ?? (e.automation_name ? `Automação: ${e.automation_name}` : '')} · {dateTimeBR(e.created_at)}</span></div>
         ))}
       </div>
     </div>

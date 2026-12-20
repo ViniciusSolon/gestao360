@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATURE, TEMPERATURE_ICON, toCents, useApi, useIdempotencyKey, useSubmit } from '../lib/api';
+import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATURE, TEMPERATURE_ICON, toCents, useApi, useIdempotencyKey, usePagedApi, useSubmit } from '../lib/api';
+import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 
 function Temp({ t }: { t: string | null }) {
@@ -22,7 +23,8 @@ export function Proposals() {
   useEffect(() => { const t = setTimeout(() => setQDebounced(q.trim()), 250); return () => clearTimeout(t); }, [q]);
   const qs = new URLSearchParams(Object.entries({ status, ownerId: owner, temperature: temp, q: qDebounced, createdFrom, createdTo, closeFrom, closeTo }).filter(([, v]) => v)).toString();
   const hasDates = !!(createdFrom || createdTo || closeFrom || closeTo);
-  const { data, loading } = useApi<any[]>(`/proposals${qs ? `?${qs}` : ''}`);
+  const paged = usePagedApi<any>(`/proposals${qs ? `?${qs}` : ''}`);
+  const { data, loading } = paged;
   const users = useApi<any[]>('/users');
   const isMgr = can(me.user.role, 'manager');
   const total = (data ?? []).reduce((a, p) => a + Number(p.total_cents), 0);
@@ -81,6 +83,7 @@ export function Proposals() {
             {data && !data.length && <tr><td colSpan={8} className="muted">Nenhuma proposta com estes filtros.</td></tr>}
           </tbody>
         </table>
+        <LoadMore p={paged} shown={data?.length ?? 0} noun="propostas" />
       </div>
     </div>
   );

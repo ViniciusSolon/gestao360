@@ -4,7 +4,7 @@
  * no servidor (apps/api/src/automation/graph.ts).
  */
 
-export type NodeType = 'trigger' | 'condition' | 'action' | 'message' | 'wait' | 'random';
+export type NodeType = 'trigger' | 'condition' | 'action' | 'message' | 'wait' | 'random' | 'http' | 'fields' | 'ai';
 export interface FlowNode { id: string; type: NodeType; position: { x: number; y: number }; data: any }
 export interface FlowEdge { id: string; source: string; target: string; sourceHandle?: string | null }
 export interface Graph { nodes: FlowNode[]; edges: FlowEdge[] }
@@ -13,7 +13,9 @@ export interface AutomationSummary {
   id: string; name: string; description: string | null; group: string | null; enabled: boolean;
   triggerType: string | null; version: number; updatedAt: string; activeRuns?: number;
 }
+export interface WebhookInfo { hasKey: boolean; keyHint: string | null; ratePerMin: number; path: string }
 export interface Automation extends AutomationSummary {
+  webhook?: WebhookInfo;
   graph: Graph; createdAt: string; updatedByName?: string | null; problems?: string[];
 }
 export type Stats = Record<string, Partial<Record<'entered' | 'success' | 'alert' | 'canceled' | 'error', number>>>;
@@ -27,7 +29,7 @@ export const TRIGGERS: Category[] = [
     { key: 'lead_created', label: 'Lead criado', desc: 'Quando um lead é criado (tela, WhatsApp, Caçada, importação)', icon: '➕' },
     { key: 'tag_added', label: 'Etiqueta adicionada ao lead', desc: 'Quando uma etiqueta é adicionada ao lead', icon: '🏷' },
     { key: 'tag_removed', label: 'Etiqueta removida do lead', desc: 'Quando uma etiqueta é removida do lead', icon: '⊖' },
-    { key: 'birthday', label: 'É aniversário do lead', desc: 'Todos os dias, para os leads que fazem aniversário', icon: '🎂', soon: true },
+    { key: 'birthday', label: 'É aniversário do lead', desc: 'Todos os dias, para os leads que fazem aniversário', icon: '🎂' },
   ] },
   { key: 'funil', label: 'Negócios (funil)', icon: '💼', hint: 'Adicione gatilhos para o lead no funil', items: [
     { key: 'stage_changed', label: 'Lead movido de etapa', desc: 'Quando o lead é movido para a etapa', icon: '→' },
@@ -38,15 +40,15 @@ export const TRIGGERS: Category[] = [
   ] },
   { key: 'mensagens', label: 'Mensagens', icon: '💬', hint: 'Adicione gatilhos para ações em mensagens', items: [
     { key: 'message_received', label: 'Mensagem recebida (WhatsApp)', desc: 'Quando o contato manda mensagem. Dá para limitar ao primeiro contato.', icon: '💬' },
-    { key: 'conv_closed', label: 'Atendimento finalizado', desc: 'Quando um atendimento é concluído', icon: '☑', soon: true },
+    { key: 'conversation_closed', label: 'Atendimento finalizado', desc: 'Quando um atendimento (WhatsApp ou e-mail) é concluído', icon: '☑' },
   ] },
   { key: 'atividades', label: 'Atividades', icon: '📅', hint: 'Adicione gatilhos para ações em atividades', items: [
     { key: 'activity_done', label: 'Atividade concluída', desc: 'Quando uma atividade do lead é concluída', icon: '✔' },
   ] },
   { key: 'sistema', label: 'Sistema', icon: '⚙', hint: 'Adicione gatilhos para ações no sistema', items: [
-    { key: 'scheduled', label: 'Execução agendada', desc: 'Dispara em um intervalo de tempo fixo', icon: '⏱', soon: true },
-    { key: 'webhook', label: 'Requisição HTTP (webhook)', desc: 'Quando uma requisição HTTP é recebida', icon: '{}', soon: true },
-    { key: 'disconnected', label: 'Conexão desconectada', desc: 'Quando um número de WhatsApp fica desconectado', icon: '🔌', soon: true },
+    { key: 'scheduled', label: 'Execução agendada', desc: 'Todo dia, semana, mês ou numa data: roda para os leads filtrados', icon: '⏱' },
+    { key: 'webhook_in', label: 'Requisição HTTP (webhook)', desc: 'Outro sistema chama uma URL própria (com chave) e o lead entra no fluxo', icon: '{}' },
+    { key: 'connection_lost', label: 'Conexão desconectada', desc: 'Quando um número de WhatsApp fica desconectado (avise a equipe)', icon: '🔌' },
   ] },
   { key: 'redes', label: 'Instagram / Facebook', icon: '📷', hint: 'Gatilhos das redes sociais', items: [
     { key: 'ig_comment', label: 'Comentário do Instagram recebido', desc: 'Quando um comentário do Instagram é recebido', icon: '📷', soon: true },
@@ -93,7 +95,7 @@ export const ACTIONS: Category[] = [
     { key: 'assign_owner', label: 'Transferir responsável do lead', desc: 'Define o vendedor responsável', icon: '🧑' },
     { key: 'remove_owner', label: 'Remover responsável do lead', desc: 'Deixa o lead sem responsável', icon: '🚫' },
     { key: 'set_field', label: 'Alterar campo do lead', desc: 'Valor, campanha, origem ou empresa', icon: '✎' },
-    { key: 'delete_lead', label: 'Deletar lead', desc: 'Remove o lead', icon: '🗑', soon: true, warn: true },
+    { key: 'delete_lead', label: 'Deletar lead', desc: 'Apaga o lead de vez (pede confirmação e fica na auditoria)', icon: '🗑', warn: true },
   ] },
   { key: 'funil', label: 'Negócios (funil)', icon: '💼', hint: 'Adicione ações no funil', items: [
     { key: 'move_stage', label: 'Mover lead de etapa', desc: 'Move para outra etapa (do mesmo ou de outro funil). Ganho e perda também.', icon: '⇄' },
@@ -103,7 +105,7 @@ export const ACTIONS: Category[] = [
   ] },
   { key: 'sistema', label: 'Sistema', icon: '⚙', hint: 'Adicione ações no sistema', items: [
     { key: 'start_automation', label: 'Iniciar outra automação', desc: 'Coloca o lead em outra automação ligada', icon: '🔗' },
-    { key: 'notify', label: 'Enviar notificação', desc: 'Avisa usuários dentro do sistema', icon: '🔔', soon: true },
+    { key: 'notify', label: 'Enviar notificação', desc: 'Avisa usuários no sino do sistema', icon: '🔔' },
   ] },
 ];
 
@@ -117,19 +119,19 @@ export const WAITS: Category[] = [
     { key: 'until', label: 'Espera o dia/horário', desc: 'Espera um dia e horário para continuar', icon: '📅' },
   ] },
   { key: 'mensagens', label: 'Mensagens', icon: '💬', hint: 'Adicione espera com base em mensagens', items: [
-    { key: 'no_reply', label: 'Usuário parou de responder', desc: 'Quando o contato parar de responder', icon: '🔕', soon: true },
+    { key: 'no_reply', label: 'Usuário parou de responder', desc: 'Segue por "respondeu" ou "parou de responder" depois do prazo', icon: '🔕' },
   ] },
 ];
 
-export const BLOCKS: { type: NodeType | 'api' | 'fields' | 'ai' | 'js'; label: string; icon: string; color: string; soon?: boolean }[] = [
+export const BLOCKS: { type: NodeType | 'js'; label: string; icon: string; color: string; soon?: boolean }[] = [
   { type: 'message', label: 'Mensagem', icon: '💬', color: '#3b82f6' },
   { type: 'action', label: 'Ações', icon: '⚡', color: '#eab308' },
   { type: 'condition', label: 'Condições', icon: '⏷', color: '#06b6d4' },
   { type: 'wait', label: 'Espera', icon: '🕐', color: '#8b5cf6' },
   { type: 'random', label: 'Randomizador', icon: '🔀', color: '#f97316' },
-  { type: 'api', label: 'API', icon: '{ }', color: '#22c55e', soon: true },
-  { type: 'fields', label: 'Operações de campos', icon: '⚙', color: '#84cc16', soon: true },
-  { type: 'ai', label: 'IA', icon: '🧠', color: '#a855f7', soon: true },
+  { type: 'http', label: 'API', icon: '{ }', color: '#22c55e' },
+  { type: 'fields', label: 'Operações de campos', icon: '⚙', color: '#84cc16' },
+  { type: 'ai', label: 'IA', icon: '🧠', color: '#a855f7' },
   { type: 'js', label: 'JavaScript', icon: '</>', color: '#f97316', soon: true },
 ];
 export const BLOCK_META: Record<NodeType, { title: string; icon: string; color: string; desc: string }> = {
@@ -139,6 +141,9 @@ export const BLOCK_META: Record<NodeType, { title: string; icon: string; color: 
   condition: { title: 'Condição', icon: '⏷', color: '#06b6d4', desc: 'Faça filtros para seguir caminhos diferentes.' },
   wait: { title: 'Espera', icon: '🕐', color: '#8b5cf6', desc: 'Espera um tempo para continuar.' },
   random: { title: 'Randomizador', icon: '🔀', color: '#f97316', desc: 'Divide o fluxo em ramificações aleatórias.' },
+  http: { title: 'API', icon: '{ }', color: '#22c55e', desc: 'Chama um endereço https de outro sistema.' },
+  fields: { title: 'Operações de campos', icon: '⚙', color: '#84cc16', desc: 'Contas, textos e datas em variáveis ou campos do lead.' },
+  ai: { title: 'IA', icon: '🧠', color: '#a855f7', desc: 'LeverAI escreve um texto ou escolhe um caminho.' },
 };
 
 /** Saídas de cada bloco (sourceHandle) e o rótulo mostrado no bloco. */
@@ -151,7 +156,17 @@ export function outputsOf(n: FlowNode): { id: string; label: string; tone: 'ok' 
     ];
     case 'action': return [{ id: 'error', label: 'Caso ocorra erro na ação', tone: 'bad' }, { id: 'next', label: 'Próximo passo', tone: 'ok' }];
     case 'message': return [{ id: 'error', label: 'Caso ocorra erro no envio', tone: 'bad' }, { id: 'next', label: 'Próximo passo', tone: 'ok' }];
-    case 'wait': return [{ id: 'next', label: 'Próximo passo', tone: 'ok' }];
+    case 'wait': return n.data.mode === 'no_reply'
+      ? [{ id: 'replied', label: 'Respondeu', tone: 'ok' }, { id: 'no_reply', label: 'Parou de responder', tone: 'bad' }]
+      : [{ id: 'next', label: 'Próximo passo', tone: 'ok' }];
+    case 'http': return [{ id: 'error', label: 'Caso dê erro ou não responda 2xx', tone: 'bad' }, { id: 'next', label: 'Próximo passo', tone: 'ok' }];
+    case 'fields': return [{ id: 'error', label: 'Caso ocorra erro na operação', tone: 'bad' }, { id: 'next', label: 'Próximo passo', tone: 'ok' }];
+    case 'ai': return [
+      { id: 'error', label: 'Caso a IA falhe', tone: 'bad' },
+      ...(n.data.mode === 'classify'
+        ? (n.data.options ?? []).map((o: any) => ({ id: o.id, label: o.label || o.id, tone: 'neutral' as const }))
+        : [{ id: 'next', label: 'Próximo passo', tone: 'ok' as const }]),
+    ];
     case 'random': return (n.data.branches ?? []).map((b: any) => ({ id: b.id, label: `${b.label} · ${b.weight}%`, tone: 'neutral' as const }));
   }
 }
@@ -162,6 +177,17 @@ export const FIELD_LABEL: Record<string, string> = {
 };
 export const DAY_LABEL = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 export const UNIT_LABEL: Record<string, string> = { seconds: 'segundos', minutes: 'minutos', hours: 'horas', days: 'dias' };
+export const FIELD_OP_LABEL: Record<string, string> = {
+  set: 'Definir valor', add: 'Somar (A + B)', sub: 'Subtrair (A − B)', mul: 'Multiplicar (A × B)', div: 'Dividir (A ÷ B)',
+  concat: 'Juntar textos (A + B)', upper: 'MAIÚSCULAS', lower: 'minúsculas', trim: 'Tirar espaços', replace: 'Trocar texto',
+  date_add_days: 'Somar dias a uma data', date_format: 'Formatar data',
+};
+export const FIELD_TARGET_LABEL: Record<string, string> = {
+  value: 'Lead: valor (R$)', campaign: 'Lead: campanha', company: 'Lead: empresa', notes: 'Lead: notas', birth_date: 'Lead: data de nascimento',
+};
+/** Triggers sem lead: só alguns blocos funcionam (o servidor confere). */
+export const LEADLESS_TRIGGERS = ['connection_lost'];
+export const VAR_HELP = '{{nome}} {{primeiro_nome}} {{empresa}} {{hoje}} {{lead.email}} {{lead.telefone}} {{lead.valor}} {{var.nome}} {{webhook.campo}} {{conexao.nome}}';
 export const ACTIVITY_LABEL: Record<string, string> = { task: 'Tarefa', call: 'Ligação', meeting: 'Reunião', email: 'E-mail', visit: 'Visita' };
 
 export const allItems = (cats: Category[]) => cats.flatMap((c) => c.items);
@@ -177,6 +203,9 @@ export function newNode(type: NodeType, position: { x: number; y: number }, data
     message: { mode: 'text', text: '' },
     wait: { mode: 'delay', amount: 1, unit: 'days' },
     random: { branches: [{ id: 'a', label: 'A', weight: 50 }, { id: 'b', label: 'B', weight: 50 }] },
+    http: { method: 'POST', url: 'https://', headers: [], body: '', saveAs: 'resposta' },
+    fields: { ops: [{ target: 'var:resultado', op: 'set', a: '' }] },
+    ai: { mode: 'classify', prompt: '', options: [{ id: 'sim', label: 'Interessado' }, { id: 'nao', label: 'Sem interesse' }] },
   };
   return { id, type, position, data: data ?? defaults[type] };
 }

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
@@ -36,6 +36,8 @@ const logsQuery = z.object({
 });
 const runBody = z.object({ leadIds: z.array(z.string().uuid()).min(1).max(200) });
 
+const webhookBody = z.object({ ratePerMin: z.number().int().min(1).max(600).optional() });
+
 const LIST_COLS = `a.id, a.name, a.description, a.group_name, a.enabled, a.trigger_type, a.version, a.created_at, a.updated_at`;
 
 function triggerInfo(g: Graph) {
@@ -61,6 +63,7 @@ function present(row: any) {
   return {
     id: row.id, name: row.name, description: row.description, group: row.group_name, enabled: row.enabled,
     triggerType: row.trigger_type, version: row.version, graph: row.graph, createdAt: row.created_at, updatedAt: row.updated_at,
+    webhook: { hasKey: !!row.webhook_key_hash, keyHint: row.webhook_key_hint ?? null, ratePerMin: row.webhook_rate_per_min, path: `/api/webhooks/automacoes/${row.id}` },
   };
 }
 
@@ -136,7 +139,8 @@ export async function automationRoutes(app: FastifyInstance, deps: Deps) {
       }
       const t = triggerInfo(b.graph);
       const row = (await c.query(
-        `UPDATE automations SET graph = $2, trigger_type = $3, trigger_events = $4, version = version + 1, updated_by = $5, updated_at = now()
+        `UPDATE automations SET graph = $2, trigger_type = $3, trigger_events = $4, version = version + 1, updated_by = $5, updated_at = now(),
+                schedule_last_slot = now()
           WHERE id = $1 RETURNING *`, [id, JSON.stringify(b.graph), t.type, t.events, a.userId])).rows[0];
       await snapshot(c, a, row, 'saved');
       return { automation: { ...present(row), problems: readinessProblems(b.graph) } };
@@ -169,9 +173,11 @@ export async function automationRoutes(app: FastifyInstance, deps: Deps) {
         if (p.length) throw unprocessable(`Antes de ativar: ${p[0]}`, 'not_ready');
       }
       if (cur.enabled === b.enabled) return { automation: present(cur) };
-      // quem liga passa a ser quem executa as ações
+      // as ações rodam como o usuário "Automação"; quem ligou fica no histórico e na auditoria.
+      // Ao ligar, horários agendados que já passaram não disparam (schedule_last_slot = agora).
       const row = (await c.query(
-        `UPDATE automations SET enabled = $2, version = version + 1, updated_by = $3, updated_at = now() WHERE id = $1 RETURNING *`,
+        `UPDATE automations SET enabled = $2, version = version + 1, updated_by = $3, updated_at = now(),
+                schedule_last_slot = CASE WHEN $2 THEN now() ELSE schedule_last_slot END WHERE id = $1 RETURNING *`,
         [id, b.enabled, a.userId])).rows[0];
       await snapshot(c, a, row, b.enabled ? 'enabled' : 'disabled');
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: b.enabled ? 'automation.enabled' : 'automation.disabled', targetType: 'automation', targetId: id, ip: req.ip });
@@ -201,6 +207,50 @@ export async function automationRoutes(app: FastifyInstance, deps: Deps) {
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'automation.deleted', targetType: 'automation', targetId: id, metadata: { name: cur.name }, ip: req.ip });
     });
     reply.code(204);
+  });
+
+  /**
+   * Webhook de entrada: gera (ou troca) a chave. A chave aparece UMA vez; o banco guarda só o
+   * hash e os 4 últimos caracteres. Trocar a chave invalida a anterior na hora.
+   */
+  app.post('/automations/:id/webhook-key', mgr, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const b = webhookBody.parse(req.body ?? {});
+    return db.withAuth(a, async (c) => {
+      const cur = await loadAutomation(c, id, true);
+      if (cur.trigger_type !== 'webhook_in') throw unprocessable('Escolha o gatilho "Webhook HTTP de entrada" e salve antes de gerar a chave', 'not_webhook');
+      const key = `lvh_${randomBytes(24).toString('base64url')}`;
+      const row = (await c.query(
+        `UPDATE automations SET webhook_key_hash = $2, webhook_key_hint = $3, webhook_rate_per_min = coalesce($4, webhook_rate_per_min) WHERE id = $1 RETURNING *`,
+        [id, createHash('sha256').update(key).digest('hex'), key.slice(-4), b.ratePerMin ?? null])).rows[0];
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: cur.webhook_key_hash ? 'automation.webhook_key_rotated' : 'automation.webhook_key_created', targetType: 'automation', targetId: id, ip: req.ip });
+      return { key, automation: present(row) };
+    });
+  });
+
+  /** Webhook de entrada: muda o limite por minuto (sem trocar a chave). */
+  app.patch('/automations/:id/webhook', mgr, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const b = webhookBody.parse(req.body ?? {});
+    return db.withAuth(a, async (c) => {
+      await loadAutomation(c, id, true);
+      const row = (await c.query('UPDATE automations SET webhook_rate_per_min = coalesce($2, webhook_rate_per_min) WHERE id = $1 RETURNING *', [id, b.ratePerMin ?? null])).rows[0];
+      return { automation: present(row) };
+    });
+  });
+
+  /** Webhook de entrada: apaga a chave (a URL para de aceitar chamadas). */
+  app.delete('/automations/:id/webhook-key', mgr, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      await loadAutomation(c, id, true);
+      const row = (await c.query('UPDATE automations SET webhook_key_hash = NULL, webhook_key_hint = NULL WHERE id = $1 RETURNING *', [id])).rows[0];
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'automation.webhook_key_deleted', targetType: 'automation', targetId: id, ip: req.ip });
+      return { automation: present(row) };
+    });
   });
 
   app.get('/automations/:id/history', mgr, async (req) => {

@@ -1,7 +1,7 @@
 import { createContext, memo, useContext, useState, type ReactNode } from 'react';
 import { Handle, NodeToolbar, Position, type NodeProps } from '@xyflow/react';
 import {
-  ACTIONS, ACTIVITY_LABEL, BLOCK_META, CONDITIONS, DAY_LABEL, FIELD_LABEL, TRIGGERS, UNIT_LABEL,
+  ACTIONS, ACTIVITY_LABEL, BLOCK_META, CONDITIONS, DAY_LABEL, FIELD_LABEL, FIELD_OP_LABEL, FIELD_TARGET_LABEL, TRIGGERS, UNIT_LABEL,
   labelOf, outputsOf, type FlowNode, type Stats,
 } from '../lib/automation';
 import type { Pipeline } from '../lib/pipelines';
@@ -13,6 +13,7 @@ export interface RefData {
   users: { id: string; name: string; role: string; active: boolean }[];
   templates: { name: string; label: string; params: number; language: string }[];
   automations: { id: string; name: string; enabled: boolean; triggerType: string | null }[];
+  numbers: { id: string; name: string }[];
 }
 export interface FlowCtx {
   ref: RefData;
@@ -43,7 +44,19 @@ export function triggerText(r: RefData, d: any): string {
   if (d.kind === 'stage_changed' && d.stageIds?.length) s += `: ${list(d.stageIds, (i) => stageName(r, i))}`;
   if ((d.kind === 'tag_added' || d.kind === 'tag_removed') && d.tagIds?.length) s += `: ${list(d.tagIds, (i) => tagName(r, i))}`;
   if (d.kind === 'message_received' && d.firstOnly) s += ' (só o primeiro contato)';
+  if (d.kind === 'scheduled') s += `: ${scheduleText(d.schedule)}`;
+  if (d.kind === 'birthday') s += ` às ${d.time ?? '09:00'}`;
+  if (d.kind === 'connection_lost' && d.numberIds?.length) s += `: ${list(d.numberIds, (i) => r.numbers.find((n) => n.id === i)?.name ?? 'número removido')}`;
+  if (d.kind === 'webhook_in' && d.createLead === false) s += ' (só leads que já existem)';
   return s;
+}
+export function scheduleText(sc: any): string {
+  if (!sc) return 'defina quando';
+  const t = sc.time ?? '09:00';
+  if (sc.mode === 'daily') return `todo dia às ${t}`;
+  if (sc.mode === 'weekly') return `${(sc.days ?? []).map((x: number) => DAY_LABEL[x]).join(', ') || '—'} às ${t}`;
+  if (sc.mode === 'monthly') return `todo dia ${sc.dayOfMonth ?? '?'} às ${t}`;
+  return sc.at ? new Date(sc.at).toLocaleString('pt-BR') : 'escolha a data';
 }
 export function ruleText(r: RefData, x: any): string {
   switch (x.type) {
@@ -78,10 +91,13 @@ export function actionText(r: RefData, x: any): string {
     case 'add_note': return `Nota: ${x.text || '—'}`;
     case 'set_field': return `${FIELD_LABEL[x.field] ?? x.field} = ${x.value || '(vazio)'}`;
     case 'start_automation': return `Iniciar: ${r.automations.find((a) => a.id === x.automationId)?.name ?? '—'}`;
+    case 'notify': return `Notificar ${x.to === 'owner' ? 'o responsável' : x.to === 'managers' ? 'os gerentes' : list(x.userIds, (i) => userName(r, i)) || '—'}: ${x.title || '—'}`;
+    case 'delete_lead': return x.confirm === 'APAGAR' ? '🗑 Apagar o lead' : '🗑 Apagar o lead (falta confirmar)';
   }
   return labelOf(ACTIONS, x.type);
 }
 export function waitText(d: any): string {
+  if (d.mode === 'no_reply') return `Aguarda resposta por ${d.amount} ${UNIT_LABEL[d.unit]}`;
   if (d.mode === 'delay') return `Espera de ${d.amount} ${UNIT_LABEL[d.unit]}`;
   if (d.mode === 'window') return `Até ${(d.days ?? []).map((x: number) => DAY_LABEL[x]).join(', ')} das ${d.from} às ${d.to}`;
   return `Até ${d.at ? new Date(d.at).toLocaleString('pt-BR') : '—'}`;
@@ -128,6 +144,14 @@ function Body({ n }: { n: FlowNode }): ReactNode {
       return <div className="af-item">{waitText(n.data)}</div>;
     case 'random':
       return null;
+    case 'http':
+      return <div className="af-item af-mono">{n.data.method} {n.data.url || '—'}{n.data.saveAs ? ` → var.${n.data.saveAs}` : ''}</div>;
+    case 'fields':
+      return <>{(n.data.ops ?? []).map((o: any, i: number) => (
+        <div key={i} className="af-item">{o.target.startsWith('var:') ? `var.${o.target.slice(4)}` : FIELD_TARGET_LABEL[o.target] ?? o.target} = {FIELD_OP_LABEL[o.op] ?? o.op}</div>
+      ))}</>;
+    case 'ai':
+      return <div className="af-item">{n.data.mode === 'classify' ? 'Classifica a conversa e escolhe um caminho' : `Escreve um texto → var.${n.data.saveAs || '?'}`}</div>;
   }
 }
 

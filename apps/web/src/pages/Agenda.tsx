@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { api, can, useApi, useSubmit } from '../lib/api';
+import { api, can, useApi, usePagedApi, useSubmit } from '../lib/api';
+import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 
 // ---------------------------------------------------------------------------
@@ -74,7 +75,8 @@ export function Agenda() {
 
   const { from, to, days } = range(view, cursor);
   const mine = scope === 'mine' || !isMgr;
-  const { data, reload, error, setData } = useApi<Act[]>(`/activities?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&mine=${mine}`);
+  const paged = usePagedApi<Act>(`/activities?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&mine=${mine}`);
+  const { data, reload, error, setData } = paged;
   const undated = useApi<Act[]>(`/activities?open=true&mine=${mine}`);
 
   const visible = useMemo(
@@ -163,6 +165,7 @@ export function Agenda() {
       </aside>
 
       <section className="cal-main">
+        <LoadMore p={paged} shown={data?.length ?? 0} noun="atividades neste período" />
         <div className="cal-toolbar">
           <button type="button" className="secondary" onClick={() => setCursor(startOfDay(new Date()))}>Hoje</button>
           <button type="button" className="icon-btn nav" aria-label="Anterior" onClick={() => move(-1)}>‹</button>

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
@@ -26,6 +27,7 @@ const listQuery = z.object({
   leadId: z.string().uuid().optional(),
   customerId: z.string().uuid().optional(),
   mine: z.enum(['true', 'false']).optional(),
+  ...pageQuery(500),
 });
 
 /** Vendedor vê/edita só atividades atribuídas a ele ou criadas por ele. */
@@ -84,9 +86,10 @@ export async function completeActivity(c: Client, a: TenantAuth, id: string) {
 export async function activityRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
 
-  app.get('/activities', { preHandler: guard(deps) }, async (req) => {
+  app.get('/activities', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
+    const pg = pageSql(f, 500);
     return db.withAuth(a, async (c) => {
       const p: unknown[] = [a.userId];
       const where = [scopeSql(a, 1)];
@@ -105,10 +108,10 @@ export async function activityRoutes(app: FastifyInstance, deps: Deps) {
            LEFT JOIN customers cu ON cu.id = act.customer_id
            LEFT JOIN users u ON u.id = act.assigned_to
           WHERE ${where.join(' AND ')}
-          ORDER BY act.done_at NULLS FIRST, act.due_at NULLS LAST LIMIT 500`,
+          ORDER BY act.done_at NULLS FIRST, act.due_at NULLS LAST, act.id ${pg.sql}`,
         p,
       );
-      return r.rows;
+      return pageRows(reply, r.rows, pg);
     });
   });
 

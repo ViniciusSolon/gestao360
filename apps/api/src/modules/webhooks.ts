@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../deps.js';
 import { verifySignature, FakeGateway, signPayload } from '../billing/gateway.js';
@@ -140,6 +140,33 @@ export async function webhookRoutes(app: FastifyInstance, deps: Deps) {
     const r = await db.withAnon(async (c) => (await c.query<{ n: boolean | null }>('SELECT record_evolution_webhook($1, $2) AS n', [hash, clean])).rows[0].n);
     if (r === null) throw unauthorized('Token inválido');
     return reply.status(200).send({ received: true, duplicate: !r });
+  });
+
+  // Webhook HTTP de entrada das automações (migration 045). URL própria por automação, chave no
+  // cabeçalho X-Api-Key (guardada só como hash). O banco confere a chave, conta o limite por
+  // minuto e só enfileira; quem cria/acha o lead e roda o fluxo é o worker.
+  // Idempotency-Key (opcional): a mesma chave de requisição não dispara o fluxo duas vezes.
+  app.post('/automacoes/:id', async (req, reply) => {
+    const id = String((req.params as any).id ?? '');
+    if (!/^[0-9a-f-]{36}$/.test(id)) throw notFound('Não encontrado');
+    const k = req.headers['x-api-key'];
+    const key = String(Array.isArray(k) ? k[0] : k ?? '');
+    if (!/^lvh_[A-Za-z0-9_-]{20,80}$/.test(key)) throw unauthorized('Chave inválida');
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw) || !raw.length) throw badRequest('Envie um JSON no corpo');
+    if (raw.length > 32 * 1024) throw new AppError(413, 'payload_too_large', 'Corpo grande demais (máximo 32 KB)');
+    let body: unknown;
+    try { body = JSON.parse(raw.toString('utf8')); } catch { throw badRequest('JSON inválido'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('O corpo precisa ser um objeto JSON');
+    const ik = req.headers['idempotency-key'];
+    const reqKey = String(Array.isArray(ik) ? ik[0] : ik ?? '') || randomUUID();
+    if (!/^[A-Za-z0-9_.:-]{8,100}$/.test(reqKey)) throw badRequest('Idempotency-Key inválida (8 a 100 letras, números, _ . : -)');
+    const hash = createHash('sha256').update(key).digest('hex');
+    const r = await db.withAnon(async (c) => (await c.query<{ r: string | null }>('SELECT automation_webhook_receive($1, $2, $3, $4) AS r', [id, hash, body, reqKey])).rows[0].r);
+    if (r === null) throw unauthorized('Chave inválida');
+    if (r === 'disabled') throw new AppError(409, 'automation_disabled', 'A automação está desligada');
+    if (r === 'rate_limited') { reply.header('retry-after', '60'); throw new AppError(429, 'rate_limited', 'Limite de chamadas por minuto atingido'); }
+    return reply.status(202).send({ received: true, duplicate: r === 'duplicate' });
   });
 
   // Resend: e-mail recebido no domínio de recebimento. Confere a assinatura e só enfileira

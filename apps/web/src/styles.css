@@ -1171,6 +1171,7 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .af-desc { margin: .25rem .7rem .4rem; color: var(--muted); font-size: .75rem; line-height: 1.3; }
 .af-body { padding: 0 .7rem; display: grid; gap: .3rem; }
 .af-item { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: .35rem .5rem; overflow-wrap: anywhere; }
+.af-mono { font-family: ui-monospace, monospace; font-size: .78rem; }
 .af-msg { white-space: pre-wrap; max-height: 96px; overflow: hidden; }
 .af-add { background: transparent; color: var(--primary); border: 1px dashed var(--primary); border-radius: 8px; padding: .4rem; width: 100%; font-size: .8rem; }
 .af-outs { display: grid; gap: .25rem; padding: .5rem .7rem; }
@@ -1299,3 +1300,20 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .conta-price small { font-size: .85rem; font-weight: 400; color: var(--muted); }
 .conta-limits, .conta-features { margin: 0; padding-left: 1.1rem; display: grid; gap: .2rem; font-size: .88rem; }
 @media (max-width: 860px) { .conta-top { grid-template-columns: 1fr; } }
+
+/* Listas paginadas: "Carregar mais" */
+.load-more { display: flex; align-items: center; justify-content: center; gap: .75rem; flex-wrap: wrap; padding: .75rem; margin: .75rem 0; border: 1px dashed var(--border); border-radius: 10px; }
+
+/* Sino de notificações */
+.notif { position: relative; margin: .25rem 0 .5rem; }
+.notif-btn { width: 100%; display: flex; align-items: center; gap: .4rem; justify-content: flex-start; }
+.notif-count { margin-left: auto; background: #dc2626; color: #fff; border-radius: 999px; font-size: .72rem; padding: 0 .45rem; font-weight: 700; }
+.notif-pop { position: absolute; z-index: 60; top: calc(100% + 4px); left: 0; width: min(360px, calc(100vw - 32px)); max-height: 70vh; overflow: auto; padding: .75rem; box-shadow: 0 12px 32px rgba(0,0,0,.25); }
+.notif-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .5rem; }
+.notif-list li { border: 1px solid var(--border); border-radius: 8px; padding: .5rem; display: grid; gap: .2rem; }
+.notif-list li.unread { border-left: 3px solid var(--accent, #3b82f6); }
+.notif-list p { margin: 0; }
+.af-danger { border: 1px solid #dc2626; border-radius: 8px; padding: .5rem; }
+.af-key { border: 1px dashed var(--border); border-radius: 8px; padding: .5rem; }
+.af-vars-help summary { cursor: pointer; }
+.af-rate { gap: .5rem; align-items: center; } .af-rate input { width: 5rem; }

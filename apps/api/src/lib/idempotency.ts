@@ -4,6 +4,9 @@ import type { TenantAuth } from '../auth/guards.js';
 import { badRequest, conflict, unprocessable } from './errors.js';
 import { sha256 } from './crypto.js';
 
+/** Depois disso, uma chave sem resposta é considerada presa e pode ser retomada (RC-02). */
+export const STALE_AFTER = '2 minutes';
+
 export interface StoredResponse {
   status: number;
   body: unknown;
@@ -87,6 +90,23 @@ export async function idempotentExternal(
       [auth.tenantId, key, auth.userId, endpoint, requestHash],
     );
     if (ins.rowCount) return null;
+    // RC-02: chave "em processamento" há mais de STALE_AFTER (o processo morreu no meio) é
+    // retomada por esta requisição: mesma pessoa, mesmo endpoint e mesmo corpo. O serviço
+    // externo recebe a mesma chave, então não duplica a operação.
+    const took = await c.query(
+      `DELETE FROM idempotency_keys
+        WHERE tenant_id = $1 AND key = $2 AND status_code IS NULL AND created_at < now() - $6::interval
+          AND user_id = $3 AND endpoint = $4 AND request_hash = $5
+        RETURNING key`,
+      [auth.tenantId, key, auth.userId, endpoint, requestHash, STALE_AFTER],
+    );
+    if (took.rowCount) {
+      await c.query(
+        `INSERT INTO idempotency_keys (tenant_id, key, user_id, endpoint, request_hash) VALUES ($1, $2, $3, $4, $5)`,
+        [auth.tenantId, key, auth.userId, endpoint, requestHash],
+      );
+    }
+    if (took.rowCount) return null;
     return (await c.query('SELECT * FROM idempotency_keys WHERE tenant_id = $1 AND key = $2', [auth.tenantId, key])).rows[0];
   });
   if (existing) return replay(existing, auth, endpoint, requestHash);

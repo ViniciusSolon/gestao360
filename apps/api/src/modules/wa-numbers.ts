@@ -11,6 +11,7 @@ import { normalizeBrPhone } from '../lib/phone.js';
 import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
 import { ProviderError, type EvoStatus, type WhatsAppCreds } from '../messaging/providers.js';
 import { requireChannelKey } from './channels.js';
+import { emitConnectionLost } from '../automation/triggers.js';
 import { guard, idParam, params } from './common.js';
 
 /**
@@ -561,14 +562,20 @@ export async function waNumberRoutes(app: FastifyInstance, deps: Deps) {
         if (e instanceof ProviderError) throw unprocessable(e.message, 'provider_error');
         throw e;
       });
-      await db.withAuth(a, (c) => c.query(
+      await db.withAuth(a, async (c) => {
+        if (st.state !== 'open' && st.state !== 'connecting') {
+          const was = (await c.query('SELECT secret_enc IS NOT NULL AS on FROM wa_numbers WHERE id = $1', [id])).rows[0]?.on;
+          if (was) await emitConnectionLost(c, a.tenantId, id, 'O aparelho não está mais conectado');
+        }
+        await c.query(
         st.state === 'open'
           ? `UPDATE wa_numbers SET evo_state = 'open', checked_at = now(), check_error = NULL WHERE id = $1`
           : st.state === 'connecting'
             ? `UPDATE wa_numbers SET evo_state = 'connecting', checked_at = now() WHERE id = $1`
             : `UPDATE wa_numbers SET evo_state = 'close', secret_enc = NULL, checked_at = now(), check_error = 'O WhatsApp desconectou este aparelho. Gere um novo QR Code.' WHERE id = $1`,
         [id],
-      ));
+      );
+      });
       return null;
     }
     try {

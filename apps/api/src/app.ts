@@ -33,6 +33,7 @@ import { leverAiRoutes } from './modules/leverai.js';
 import { leverAiActionRoutes } from './modules/leverai-agent.js';
 import { billingRoutes } from './modules/billing.js';
 import { webhookRoutes } from './modules/webhooks.js';
+import { notificationRoutes } from './modules/notifications.js';
 import { platformRoutes } from './modules/platform.js';
 
 /** N proxies confiáveis = confiar só nos N saltos mais próximos (equivale ao trustProxy numérico). */
@@ -110,6 +111,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await waNumberRoutes(api, deps);
         await prospectRoutes(api, deps);
         await automationRoutes(api, deps);
+        await notificationRoutes(api, deps);
         await emailRoutes(api, deps);
         await mailboxRoutes(api, deps);
         await accessRoutes(api, deps);

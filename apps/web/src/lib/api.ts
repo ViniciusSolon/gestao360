@@ -53,6 +53,57 @@ export function useApi<T>(path: string | null) {
   return { data, error, loading, reload, setData };
 }
 
+/**
+ * Lista paginada (leads, atividades, propostas): a primeira página vem como em useApi;
+ * se o servidor avisar no cabeçalho X-Next-Offset que há mais, loadMore() traz a próxima
+ * página e junta no fim. Nada é cortado em silêncio.
+ */
+export function usePagedApi<T>(path: string | null) {
+  const [data, setData] = useState<T[] | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [next, setNext] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const page = useCallback(async (offset: string | null) => {
+    const sep = path!.includes('?') ? '&' : '?';
+    const res = await fetch(`/api${path}${offset ? `${sep}offset=${offset}` : ''}`, { credentials: 'include' });
+    const body = (res.headers.get('content-type') ?? '').includes('application/json') ? await res.json() : null;
+    if (!res.ok) throw new ApiError(res.status, body?.error ?? 'error', body?.message ?? `Erro ${res.status}`);
+    return { rows: body as T[], next: res.headers.get('x-next-offset') };
+  }, [path]);
+  const reload = useCallback(async () => {
+    if (!path) return;
+    setLoading(true);
+    try {
+      const r = await page(null);
+      setData(r.rows);
+      setNext(r.next);
+      setError(null);
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setLoading(false);
+    }
+  }, [path, page]);
+  const loadMore = useCallback(async () => {
+    if (!path || !next || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const r = await page(next);
+      setData((d) => [...(d ?? []), ...r.rows]);
+      setNext(r.next);
+    } catch (e) {
+      setError(e as ApiError);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [path, next, loadingMore, page]);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+  return { data, error, loading, reload, setData, hasMore: !!next, loadMore, loadingMore };
+}
+
 /** Nome em português dos campos, para mensagens de validação legíveis. */
 const FIELD_LABELS: Record<string, string> = {
   cnpj: 'CNPJ', email: 'E-mail', name: 'Nome', company: 'Empresa', phone: 'Telefone', password: 'Senha',

@@ -656,7 +656,14 @@ export async function whatsappRoutes(app: FastifyInstance, deps: Deps) {
       if (b.assignedTo !== undefined) {
         await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'whatsapp.conversation_transferred', targetType: 'wa_conversation', targetId: id, metadata: { to: b.assignedTo, moveLead: b.moveLead } });
       }
-      if (b.status) await c.query('UPDATE wa_conversations SET status = $2 WHERE id = $1', [id, b.status]);
+      if (b.status) {
+        const r = await c.query(`UPDATE wa_conversations SET status = $2 WHERE id = $1 AND status <> $2 RETURNING lead_id`, [id, b.status]);
+        // Atendimento finalizado: entra no histórico do lead (e dispara as automações desse gatilho)
+        if (b.status === 'closed' && r.rows[0]?.lead_id) {
+          await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'conversation_closed', $4)`,
+            [a.tenantId, r.rows[0].lead_id, a.userId, JSON.stringify({ channel: 'whatsapp', conversationId: id })]);
+        }
+      }
       return { ok: true };
     });
   });

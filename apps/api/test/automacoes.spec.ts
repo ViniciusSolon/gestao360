@@ -220,7 +220,7 @@ describe('Automações: execução', () => {
     expect(run.error).toMatch(/não está ativo/);
   });
 
-  it('quem salvou deixou de ser gerente: a execução falha e pede para salvar de novo', async () => {
+  it('usuário "Automação": quem salvou sair da empresa não para a automação; o histórico mostra o nome do fluxo', async () => {
     const s = await signup(t.app, { planCode: 'pro' });
     const mgr = await addMember(t.app, s, 'manager');
     const a = await automation(mgr, 'Do gerente', flow([node('t', 'trigger', { kind: 'lead_created' }), node('a', 'action', { actions: [{ type: 'remove_owner' }] })], [['t', 'a']]));
@@ -228,9 +228,17 @@ describe('Automações: execução', () => {
     const lead = await createLead(t.app, s);
     await drainJobs(t.deps);
     const [run] = await runsOf(a.id);
-    expect(run.status).toBe('failed');
-    expect(run.error).toMatch(/salve a automação de novo/);
-    expect((await t.db.platform.query('SELECT owner_id FROM leads WHERE id = $1', [lead.id])).rows[0].owner_id).toBe(s.userId);
+    expect(run.status).toBe('done');
+    expect((await t.db.platform.query('SELECT owner_id FROM leads WHERE id = $1', [lead.id])).rows[0].owner_id).toBeNull();
+    // a alteração NÃO fica em nome de ninguém: aparece como "Automação: Do gerente"
+    const ev = (await t.db.platform.query(`SELECT user_id, automation_name FROM lead_events WHERE lead_id = $1 AND type = 'updated'`, [lead.id])).rows;
+    expect(ev).toEqual([{ user_id: null, automation_name: 'Do gerente' }]);
+    const shown = (await call(t.app, s, 'GET', `/api/leads/${lead.id}`)).json();
+    expect(shown.events.find((e: any) => e.type === 'updated')).toMatchObject({ user_name: null, automation_name: 'Do gerente' });
+    // fora da automação, o mesmo campo fica vazio (a marcação vale só dentro da transação dela)
+    await call(t.app, s, 'PATCH', `/api/leads/${lead.id}`, { company: 'Manual' });
+    const manual = (await t.db.platform.query(`SELECT user_id, automation_name FROM lead_events WHERE lead_id = $1 AND type = 'updated' ORDER BY id DESC LIMIT 1`, [lead.id])).rows[0];
+    expect(manual).toEqual({ user_id: s.userId, automation_name: null });
   });
 
   it('ganho, randomizador, distribuidor e execução manual', async () => {

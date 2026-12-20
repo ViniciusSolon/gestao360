@@ -13,7 +13,12 @@ export interface AiToolResult { type: 'tool_result'; tool_use_id: string; conten
 export interface AiMessageParam { role: 'user' | 'assistant'; content: string | (AiBlock | AiToolResult)[] }
 export interface AiTool { name: string; description: string; input_schema: Record<string, unknown> }
 export interface AiRequest { system: string; messages: AiMessageParam[]; tools: AiTool[]; max_tokens: number }
-export interface AiMessage { stop_reason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal'; content: AiBlock[] }
+export interface AiMessage {
+  stop_reason: 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal';
+  content: AiBlock[];
+  /** Tokens cobrados pelo provedor (base do custo do bloco IA das automações) */
+  usage?: { input: number; output: number };
+}
 
 /** Falha do provedor, já classificada (sem conteúdo da conversa). */
 export type AiErrorKind = 'auth' | 'quota' | 'rate_limit' | 'model' | 'bad_request' | 'network' | 'provider';
@@ -84,7 +89,8 @@ export function fromOpenAi(res: OpenAI.Chat.ChatCompletion): AiMessage {
   }
   const hasCalls = content.some((b) => b.type === 'tool_use');
   const stop = choice.finish_reason === 'length' ? 'max_tokens' : hasCalls ? 'tool_use' : 'end_turn';
-  return { stop_reason: stop, content };
+  const usage = res.usage ? { input: res.usage.prompt_tokens ?? 0, output: res.usage.completion_tokens ?? 0 } : undefined;
+  return { stop_reason: stop, content, ...(usage ? { usage } : {}) };
 }
 
 /** Modelos de raciocínio aceitam reasoning_effort; os outros (ex.: gpt-4.1-nano) recusam o parâmetro. */

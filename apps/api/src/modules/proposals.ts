@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import PDFDocument from 'pdfkit';
 import { z } from 'zod';
+import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
@@ -57,6 +58,7 @@ const listQuery = z.object({
   createdTo: z.string().date().optional(),
   closeFrom: z.string().date().optional(),
   closeTo: z.string().date().optional(),
+  ...pageQuery(500),
 });
 
 /** Responsável da proposta: vendedor só pode ser ele mesmo; gerente+ escolhe um usuário ativo. */
@@ -135,9 +137,10 @@ export function renderPdf(data: { tenantName: string; proposal: any; lead: any; 
 export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
 
-  app.get('/proposals', { preHandler: guard(deps) }, async (req) => {
+  app.get('/proposals', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
+    const pg = pageSql(f, 500);
     return db.withAuth(a, async (c) => {
       // Vendedor: só propostas em que ele é o responsável (o banco garante o mesmo — migration 018)
       const scope = atLeast(a.role, 'manager') ? 'true' : 'p.owner_id = $11';
@@ -159,10 +162,10 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
             AND ($9::date IS NULL OR p.expected_close_date >= $9)
             AND ($10::date IS NULL OR p.expected_close_date <= $10)
             AND ${scope}
-          ORDER BY p.number DESC LIMIT 500`,
+          ORDER BY p.number DESC ${pg.sql}`,
         params,
       );
-      return r.rows;
+      return pageRows(reply, r.rows, pg);
     });
   });
 

@@ -156,3 +156,41 @@ describe('Webhook de pagamento', () => {
     expect((await call(t.app, s, 'GET', '/api/leads')).statusCode).toBe(200);
   });
 });
+
+describe('Chave de idempotência presa (RC-02)', () => {
+  async function stuck(s: { tenantId: string; userId: string }, key: string, age: string) {
+    const { sha256 } = await import('../src/lib/crypto.js');
+    const hash = sha256(`POST /billing/checkout\n${JSON.stringify({ planCode: 'pro' })}`);
+    await t.db.withTenant(s.tenantId, (c) =>
+      c.query(`INSERT INTO idempotency_keys (tenant_id, key, user_id, endpoint, request_hash, created_at) VALUES ($1,$2,$3,'POST /billing/checkout',$4, now() - $5::interval)`,
+        [s.tenantId, key, s.userId, hash, age]), s.userId, 'owner');
+  }
+
+  it('quando o processo morreu no meio há mais de 2 minutos, então a mesma requisição retoma a chave e conclui', async () => {
+    const s = await signup(t.app);
+    await stuck(s, 'chave-presa-01', '3 minutes');
+    const r = await call(t.app, s, 'POST', '/api/billing/checkout', { planCode: 'pro' }, { 'idempotency-key': 'chave-presa-01' });
+    expect(r.statusCode).toBe(201);
+    expect(t.gateway.checkoutCalls).toHaveLength(1);
+    const r2 = await call(t.app, s, 'POST', '/api/billing/checkout', { planCode: 'pro' }, { 'idempotency-key': 'chave-presa-01' });
+    expect(r2.json()).toEqual(r.json());
+    expect(t.gateway.checkoutCalls).toHaveLength(1);
+  });
+
+  it('quando a chave está em processamento há pouco tempo, então continua 409 (não roda duas vezes)', async () => {
+    const s = await signup(t.app);
+    await stuck(s, 'chave-recente-1', '10 seconds');
+    const r = await call(t.app, s, 'POST', '/api/billing/checkout', { planCode: 'pro' }, { 'idempotency-key': 'chave-recente-1' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error).toBe('idempotency_in_progress');
+    expect(t.gateway.checkoutCalls).toHaveLength(0);
+  });
+
+  it('quando a chave presa foi usada com outro corpo, então não é retomada (422)', async () => {
+    const s = await signup(t.app);
+    await stuck(s, 'chave-presa-02', '3 minutes');
+    const r = await call(t.app, s, 'POST', '/api/billing/checkout', { planCode: 'business' }, { 'idempotency-key': 'chave-presa-02' });
+    expect(r.statusCode).toBe(422);
+    expect(t.gateway.checkoutCalls).toHaveLength(0);
+  });
+});

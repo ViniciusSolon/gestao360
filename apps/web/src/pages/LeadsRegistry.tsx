@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, brl, can, CHANNELS, dateBR, formatCnpj, useApi, useSubmit } from '../lib/api';
+import { api, brl, can, CHANNELS, dateBR, formatCnpj, useApi, usePagedApi, useSubmit } from '../lib/api';
+import { LoadMore } from '../lib/LoadMore';
 import { TagChip, type Tag } from '../lib/tags';
 import { useSession } from '../lib/session';
 import { usePipelines } from '../lib/pipelines';
@@ -29,7 +30,8 @@ export function LeadsRegistry() {
   const [creating, setCreating] = useState(false);
   useEffect(() => { const t = setTimeout(() => setQd(q.trim()), 250); return () => clearTimeout(t); }, [q]);
   const qs = new URLSearchParams(Object.entries({ onlyMine: 'true', q: qd, status, pipelineId, ownerId, recurring, tags: tag }).filter(([, v]) => v)).toString();
-  const { data, loading, reload, setData } = useApi<Row[]>(`/leads?${qs}`);
+  const paged = usePagedApi<Row>(`/leads?${qs}`);
+  const { data, loading, reload, setData } = paged;
 
   const stageInfo = useMemo(() => {
     const m = new Map<string, string>();
@@ -116,6 +118,7 @@ export function LeadsRegistry() {
             {data && !data.length && <tr><td colSpan={9} className="muted">Nenhum lead com estes filtros.</td></tr>}
           </tbody>
         </table>
+        <LoadMore p={paged} shown={data?.length ?? 0} noun="leads" />
       </div>
       {creating && pipes.data && (
         <NewLead pipelines={pipes.data} initial={pipes.data[0]} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); reload(); }} />

@@ -1,5 +1,6 @@
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
+import { emitConnectionLost } from '../automation/triggers.js';
 import { canonicalWaPhone, ensureConversation, recordInbound, recordStatus } from './whatsapp-inbox.js';
 
 /**
@@ -92,6 +93,8 @@ export async function processEvolutionWebhook(deps: Deps, p: any) {
           [numberId, phone, profile],
         );
       } else if (state === 'refused' || (state === 'close' && LOGGED_OUT.has(Number(data?.statusReason)))) {
+        const was = (await c.query('SELECT secret_enc IS NOT NULL AS on FROM wa_numbers WHERE id = $1', [numberId])).rows[0]?.on;
+        if (was) await emitConnectionLost(c, tenantId, numberId, 'O WhatsApp desconectou o aparelho');
         await c.query(
           `UPDATE wa_numbers SET secret_enc = NULL, evo_state = 'close', checked_at = now(),
                   check_error = 'O WhatsApp desconectou este aparelho. Gere um novo QR Code.' WHERE id = $1`,

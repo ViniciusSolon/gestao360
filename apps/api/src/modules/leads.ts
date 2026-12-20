@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import type { Deps } from '../deps.js';
 import type { Client } from '../db/db.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
@@ -36,6 +37,8 @@ const leadFields = z.object({
   campaign: optionalText(120),
   valueCents: z.number().int().min(0).max(1e13),
   expectedCloseDate: z.string().date().optional().nullable(),
+  /** Data de nascimento (gatilho "Aniversário do lead" das automações) */
+  birthDate: z.string().date().refine((d) => d >= '1900-01-01' && d <= new Date().toISOString().slice(0, 10), 'Data de nascimento inválida').optional().nullable(),
   stageId: z.string().uuid().optional(),
   ownerId: z.string().uuid().optional().nullable(),
   isRecurring: z.boolean(),
@@ -68,6 +71,8 @@ const contactsQuery = z.object({
   tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
 });
 const moveBody = z.object({ stageId: z.string().uuid(), lostReason: optionalText(300) });
+/** Máximo de leads por página (o Kanban pede o resto com "Carregar mais"). */
+const LEADS_MAX = 1000;
 const listQuery = z.object({
   q: z.string().trim().max(100).optional(),
   status: z.enum(['open', 'won', 'lost']).optional(),
@@ -78,6 +83,7 @@ const listQuery = z.object({
   tags: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36}){0,49}$/).optional(),
   /** Cadastro de Leads: vendedor vê só os leads em que é o responsável (sem os "sem responsável") */
   onlyMine: z.enum(['true', 'false']).optional(),
+  ...pageQuery(LEADS_MAX),
 });
 
 /**
@@ -125,13 +131,14 @@ export async function updateLead(c: Client, a: TenantAuth, id: string, b: z.infe
     isRecurring: b.isRecurring ?? lead.is_recurring,
     instagram: b.instagram !== undefined ? b.instagram : lead.instagram,
     notes: b.notes !== undefined ? b.notes : lead.notes,
+    birthDate: b.birthDate !== undefined ? b.birthDate : lead.birth_date,
   };
   const score = scoreLead(merged);
   const r = await c.query(
     `UPDATE leads SET name=$2, company=$3, email=$4, phone=$5, channel=$6, value_cents=$7, expected_close_date=$8,
-            owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, instagram=$15, notes=$16, updated_at = now()
+            owner_id=$9, score=$10, is_mql = is_mql OR $11, cnpj=$12, campaign=$13, is_recurring=$14, instagram=$15, notes=$16, birth_date=$17, updated_at = now()
       WHERE id = $1 RETURNING *`,
-    [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring, merged.instagram, merged.notes],
+    [id, merged.name, merged.company, merged.email, merged.phone, merged.channel, merged.valueCents, merged.expectedCloseDate, ownerId, score, score >= MQL_THRESHOLD, merged.cnpj, merged.campaign, merged.isRecurring, merged.instagram, merged.notes, merged.birthDate],
   );
   await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'updated', $4)`, [a.tenantId, id, a.userId, JSON.stringify(Object.keys(b))]);
   return r.rows[0];
@@ -173,9 +180,9 @@ export async function insertLead(c: Client, a: TenantAuth, b: z.infer<typeof lea
   if (stage.kind !== 'open') throw unprocessable('Novos leads entram em etapa aberta', 'invalid_stage');
   await consumeLeadQuota(c);
   const r = await c.query(
-    `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring, instagram, notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
-    [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring, b.instagram ?? null, b.notes ?? null],
+    `INSERT INTO leads (tenant_id, name, company, email, phone, channel, owner_id, stage_id, score, is_mql, value_cents, expected_close_date, cnpj, campaign, is_recurring, instagram, notes, birth_date)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`,
+    [a.tenantId, b.name, b.company, b.email, b.phone, b.channel, ownerId, stage.id, score, score >= MQL_THRESHOLD, b.valueCents, b.expectedCloseDate ?? null, b.cnpj ?? null, b.campaign, b.isRecurring, b.instagram ?? null, b.notes ?? null, b.birthDate ?? null],
   );
   await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'created', '{}')`, [a.tenantId, r.rows[0].id, a.userId]);
   return r.rows[0];
@@ -215,9 +222,10 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
 
-  app.get('/leads', { preHandler: guard(deps) }, async (req) => {
+  app.get('/leads', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
+    const pg = pageSql(f, LEADS_MAX);
     return db.withAuth(a, async (c) => {
       const p: unknown[] = [];
       const where: string[] = ['$SCOPE'];
@@ -244,12 +252,12 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
                 ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}
-          ORDER BY l.updated_at DESC LIMIT 1000`,
+          ORDER BY l.updated_at DESC, l.id ${pg.sql}`,
         leadScope(a),
         p,
       );
       const now = new Date();
-      return (await c.query(q.sql, q.params)).rows.map((l) => {
+      return pageRows(reply, (await c.query(q.sql, q.params)).rows, pg).map((l) => {
         const i = inactivityOf(rules, l, now);
         return { ...l, inactivity: i.level, inactive_days: i.days };
       });
@@ -273,8 +281,10 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const inact = inactivityOf(rules, lead);
       lead.inactivity = inact.level;
       lead.inactive_days = inact.days;
+      /** data pura (AAAA-MM-DD): sem fuso, para não virar o dia anterior no navegador */
+      lead.birth_date = (await c.query(`SELECT to_char(birth_date, 'YYYY-MM-DD') AS d FROM leads WHERE id = $1`, [id])).rows[0]?.d ?? null;
       const [events, activities, proposals] = await Promise.all([
-        c.query(`SELECT e.id, e.type, e.data, e.created_at, u.name AS user_name FROM lead_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.lead_id = $1 ORDER BY e.created_at DESC LIMIT 200`, [id]),
+        c.query(`SELECT e.id, e.type, e.data, e.created_at, u.name AS user_name, e.automation_name FROM lead_events e LEFT JOIN users u ON u.id = e.user_id WHERE e.lead_id = $1 ORDER BY e.created_at DESC LIMIT 200`, [id]),
         c.query(`SELECT id, type, title, due_at, done_at, assigned_to FROM activities WHERE lead_id = $1 ORDER BY coalesce(due_at, created_at)`, [id]),
         c.query(`SELECT id, number, status, total_cents, created_at FROM proposals WHERE lead_id = $1 ORDER BY number DESC`, [id]),
       ]);

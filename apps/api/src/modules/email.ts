@@ -285,7 +285,13 @@ export async function emailRoutes(app: FastifyInstance, deps: Deps) {
         if (!u) throw unprocessable('Pessoa inválida ou inativa', 'invalid_user');
         await c.query('UPDATE email_conversations SET assigned_to = $2 WHERE id = $1', [id, b.assignedTo]);
       }
-      if (b.status) await c.query('UPDATE email_conversations SET status = $2 WHERE id = $1', [id, b.status]);
+      if (b.status) {
+        const r = await c.query(`UPDATE email_conversations SET status = $2 WHERE id = $1 AND status <> $2 RETURNING lead_id`, [id, b.status]);
+        if (b.status === 'closed' && r.rows[0]?.lead_id) {
+          await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1, $2, $3, 'conversation_closed', $4)`,
+            [a.tenantId, r.rows[0].lead_id, a.userId, JSON.stringify({ channel: 'email', conversationId: id })]);
+        }
+      }
       return { ok: true };
     });
   });

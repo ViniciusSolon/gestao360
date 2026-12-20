@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
-import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, SOURCES, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
+import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, SOURCES, maskCnpj, toCents, useApi, usePagedApi, useSubmit } from '../lib/api';
+import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
 import { usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
@@ -30,7 +31,7 @@ export function Kanban() {
   const { me } = useSession();
   const nav = useNavigate();
   const pipes = usePipelines(me.tenant.id);
-  const leads = useApi<Lead[]>('/leads');
+  const leads = usePagedApi<Lead>('/leads');
   const [over, setOver] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState('');
@@ -121,6 +122,7 @@ export function Kanban() {
         </div>
       </div>
       {(err || admin.error) && <div className="error" role="alert">{err ?? admin.error}</div>}
+      <LoadMore p={leads} shown={leads.data?.length ?? 0} noun="leads (de todos os funis)" />
       <div className="kanban">
         {p.stages.map((s) => {
           const items = visible.filter((l) => l.stage_id === s.id);

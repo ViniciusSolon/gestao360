@@ -10,6 +10,7 @@ import { syncMailboxes } from '../messaging/mailbox-sync.js';
 import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
 import { huntStep } from '../prospect/hunt.js';
 import { automationStep, dispatchAutomationEvent } from '../automation/engine.js';
+import { dispatchConnectionLost, dispatchWebhook, runScheduledAutomations } from '../automation/triggers.js';
 
 type Handler = (deps: Deps, payload: any) => Promise<void>;
 
@@ -31,6 +32,8 @@ export const handlers: Record<string, Handler> = {
   // Automações: o evento cria a execução; cada passo executa blocos e agenda a espera
   'automation.event': (deps, p) => dispatchAutomationEvent(deps, p),
   'automation.step': (deps, p) => automationStep(deps, p),
+  'automation.connection': (deps, p) => dispatchConnectionLost(deps, p),
+  'automation.webhook': (deps, p) => dispatchWebhook(deps, p),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 
@@ -94,19 +97,26 @@ export async function purgeExpired(deps: Deps) {
     challenges: await q(`DELETE FROM platform_login_challenges WHERE expires_at < now() - interval '1 hour'`),
     idempotencyKeys: await q(`DELETE FROM idempotency_keys WHERE created_at < now() - interval '7 days'`),
     throttle: await q(`DELETE FROM auth_throttle WHERE window_start < now() - interval '1 day'`),
+    webhookHits: await q(`DELETE FROM automation_webhook_hits WHERE window_start < now() - interval '1 hour'`),
   };
 }
 
 const PURGE_EVERY_MS = 60 * 60 * 1000;
+const SCHEDULE_EVERY_MS = 30 * 1000; // execuções agendadas e aniversários (o horário é por minuto)
 const MAILBOX_EVERY_MS = 20 * 1000; // cada caixa é lida no máximo a cada ~1 min (regra no banco)
 
 export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
   let stopped = false;
   let lastPurge = 0;
+  let lastSchedule = 0;
   const tick = async () => {
     if (stopped) return;
     try {
       await drainJobs(deps);
+      if (Date.now() - lastSchedule > SCHEDULE_EVERY_MS) {
+        lastSchedule = Date.now();
+        await runScheduledAutomations(deps).catch((e) => console.error('[worker] automações agendadas', (e as Error).message));
+      }
       if (Date.now() - lastPurge > PURGE_EVERY_MS) {
         lastPurge = Date.now();
         await purgeExpired(deps);

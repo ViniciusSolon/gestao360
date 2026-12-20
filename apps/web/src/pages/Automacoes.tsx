@@ -261,13 +261,16 @@ const fromRf = (nodes: RfNode[], edges: Edge[]): Graph => ({
 /** Assinatura do fluxo para saber se há alteração não salva (chaves em ordem: não depende de quem montou o objeto). */
 const sig = (g: Graph) => JSON.stringify(g, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
 
+const triggerDefaults = (kind: string) => (kind === 'scheduled' ? { kind, schedule: { mode: 'daily', time: '09:00' } } : { kind });
+
 function useRefData(autos: AutomationSummary[]): RefData | null {
   const tags = useApi<RefData['tags']>('/tags');
   const pipelines = useApi<RefData['pipelines']>('/pipelines');
   const users = useApi<RefData['users']>('/users');
   const templates = useApi<RefData['templates']>('/whatsapp/templates');
+  const numbers = useApi<RefData['numbers']>('/whatsapp/numbers');
   if (!tags.data || !pipelines.data || !users.data) return null;
-  return { tags: tags.data, pipelines: pipelines.data, users: users.data, templates: templates.data ?? [], automations: autos };
+  return { tags: tags.data, pipelines: pipelines.data, users: users.data, templates: templates.data ?? [], automations: autos, numbers: numbers.data ?? [] };
 }
 
 function Editor({ id, autos, onListChanged, onNew }: { id: string; autos: AutomationSummary[]; onListChanged: () => void; onNew: () => void }) {
@@ -397,14 +400,14 @@ function Editor({ id, autos, onListChanged, onNew }: { id: string; autos: Automa
     setPicker(null);
     if (target === '__start') {
       const start = nodes.find((n) => n.id === '__start');
-      const t = newNode('trigger', start?.position ?? { x: 0, y: 0 }, { kind: key });
+      const t = newNode('trigger', start?.position ?? { x: 0, y: 0 }, triggerDefaults(key));
       setNodes((ns) => [...ns.filter((n) => n.id !== '__start'), { id: t.id, type: 'block', position: t.position, data: { n: t }, selected: true }]);
       setSel(t.id);
       return;
     }
     const n = nodes.find((x) => x.id === target)?.data.n;
     if (!n) return;
-    if (n.type === 'trigger') updateData(n.id, { kind: key });
+    if (n.type === 'trigger') updateData(n.id, triggerDefaults(key));
     if (n.type === 'condition') updateData(n.id, { ...n.data, rules: [...n.data.rules, newRule(key)] });
     if (n.type === 'action') updateData(n.id, { ...n.data, actions: [...n.data.actions, newAction(key)] });
     if (n.type === 'wait') updateData(n.id, newWait(key));
@@ -445,11 +448,11 @@ function Editor({ id, autos, onListChanged, onNew }: { id: string; autos: Automa
         {(doSave.error || toggle.error || duplicate.error) && <p className="error" role="alert">{doSave.error || toggle.error || duplicate.error}</p>}
         {notice && <p className="af-notice" role="status">{notice}</p>}
         {!!auto.problems?.length && !auto.enabled && !dirty && <p className="muted sm">Para ativar: {auto.problems.join(' · ')}</p>}
-        {me.user.id && auto.enabled && <p className="muted sm af-actor">As ações rodam em nome de {auto.updatedByName ?? 'quem salvou por último'}.</p>}
+        {me.user.id && auto.enabled && <p className="muted sm af-actor">No histórico do lead as ações aparecem como "Automação: {auto.name}".</p>}
 
         <div className="af-work">
           {selNode
-            ? <Inspector node={selNode} r={ref!} selfId={id} onChange={(d) => updateData(sel!, d)} onRemove={() => ctx.removeNode(sel!)} onClose={() => setSel(null)} onPick={() => setPicker(sel!)} />
+            ? <Inspector node={selNode} r={ref!} selfId={id} auto={auto} onAuto={(x) => setAuto((a) => ({ ...a!, ...x }))} onChange={(d) => updateData(sel!, d)} onRemove={() => ctx.removeNode(sel!)} onClose={() => setSel(null)} onPick={() => setPicker(sel!)} />
             : (
               <aside className="af-panel" aria-label="Blocos">
                 <h3>Blocos básicos</h3>

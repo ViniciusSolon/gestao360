@@ -5,6 +5,7 @@ import { useSession } from '../lib/session';
 import { createPipelineInteractive, usePipelines } from '../lib/pipelines';
 import { ThemeToggle } from '../lib/theme';
 import { CallDock } from '../lib/calls';
+import { NotificationBell } from '../lib/Notifications';
 import { menuOf } from '../lib/access';
 import { GESTAO_BASE, GESTAO_MENU } from '../gestao/menu';
 
@@ -56,6 +57,7 @@ export function AppLayout() {
       <nav className="side">
         <div className="brand">Lever 360</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
+        <NotificationBell />
         {showGestao && (
           <div className="seg module-switch" role="group" aria-label="Módulo">
             <NavLink to="/app" end className={() => (inGestao ? '' : 'on')} aria-current={inGestao ? undefined : 'page'}>Vendas</NavLink>

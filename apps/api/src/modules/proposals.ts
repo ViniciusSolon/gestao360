@@ -13,7 +13,7 @@ import { ProviderError } from '../messaging/providers.js';
 import { loadChannelCreds, requireChannelKey } from './channels.js';
 import { idempotentTx } from '../lib/idempotency.js';
 import { audit, nextCounter } from '../lib/limits.js';
-import { assertDiscountAllowed, priceItem, sumTotals, type PricedItem } from '../lib/pricing.js';
+import { assertDiscountAllowed, priceItem, reformChargedAt, sumTotals, taxSummary, type PricedItem } from '../lib/pricing.js';
 import { guard, idParam, optionalText, params } from './common.js';
 import { loadAttendanceSettings, senderFor } from '../lib/attendance.js';
 import { loadVisibleLead } from './leads.js';
@@ -130,15 +130,22 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       await loadVisibleLead(c, a, b.leadId);
       const ids = [...new Set(b.items.map((i) => i.productId))];
       const prods = (
-        await c.query(`SELECT id, name, price_cents, tax_rate_bp FROM products WHERE id = ANY($1::uuid[]) AND active`, [ids])
+        await c.query(`SELECT id, name, price_cents, tax_rate_bp, ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib
+                           FROM products WHERE id = ANY($1::uuid[]) AND active`, [ids])
       ).rows;
       const byId = new Map(prods.map((p) => [p.id, p]));
+      // CBS/IBS em 2026 são só informativos; a partir de 2027 somam (fica gravado no item)
+      const reformCharged = reformChargedAt();
       const priced: PricedItem[] = b.items.map((it, idx) => {
         const p = byId.get(it.productId);
         if (!p) throw unprocessable('Produto inexistente ou inativo', 'invalid_product');
         return priceItem(
-          { id: p.id, name: p.name, priceCents: Number(p.price_cents), taxRateBp: p.tax_rate_bp },
+          {
+            id: p.id, name: p.name, priceCents: Number(p.price_cents), taxRateBp: p.tax_rate_bp,
+            ipiBp: p.ipi_bp, icmsBp: p.icms_bp, pisCofinsBp: p.pis_cofins_bp, cbsBp: p.cbs_bp, ibsBp: p.ibs_bp, isBp: p.is_bp,
+          },
           { productId: it.productId, quantity: it.quantity, discountBp: discounts[idx] },
+          { reformCharged },
         );
       });
       const t = sumTotals(priced, b.freightCents);
@@ -155,9 +162,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       ).rows[0];
       for (const [i, it] of priced.entries()) {
         await c.query(
-          `INSERT INTO proposal_items (tenant_id, proposal_id, product_id, description, quantity, unit_price_cents, discount_bp, tax_rate_bp, total_cents, position)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-          [a.tenantId, p.id, it.productId, it.description, it.quantity, it.unitPriceCents, it.discountBp, it.taxRateBp, it.totalCents, i],
+          `INSERT INTO proposal_items (tenant_id, proposal_id, product_id, description, quantity, unit_price_cents, discount_bp, tax_rate_bp, total_cents, position,
+                                       ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib, reform_charged)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+          [a.tenantId, p.id, it.productId, it.description, it.quantity, it.unitPriceCents, it.discountBp, it.taxRateBp, it.totalCents, i,
+            it.ipiBp, it.icmsBp, it.pisCofinsBp, it.cbsBp, it.ibsBp, it.isBp, byId.get(it.productId)?.cclass_trib ?? null, it.reformCharged],
         );
       }
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'proposal_created',$4)`, [
@@ -176,7 +185,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       const items = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
       const owner = p.owner_id ? (await c.query('SELECT name FROM users WHERE id = $1', [p.owner_id])).rows[0]?.name ?? null : null;
       const { share_token: _t, ...rest } = p;
-      return { ...rest, owner_name: owner, items };
+      return { ...rest, owner_name: owner, items, taxes: taxSummary(items) };
     });
   });
 

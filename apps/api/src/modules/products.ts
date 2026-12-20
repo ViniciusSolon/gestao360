@@ -15,6 +15,16 @@ const productFields = z.object({
   priceCents: z.number().int().min(0).max(1e12),
   ncm: z.string().regex(/^[0-9]{8}$/, 'NCM deve ter 8 dígitos').optional().nullable(),
   taxRateBp: z.number().int().min(0).max(10000),
+  /** Impostos (basis points: 100 = 1%). Como cada um entra no total: lib/pricing.ts */
+  ipiBp: z.number().int().min(0).max(10000),
+  icmsBp: z.number().int().min(0).max(10000),
+  pisCofinsBp: z.number().int().min(0).max(10000),
+  cbsBp: z.number().int().min(0).max(10000),
+  ibsBp: z.number().int().min(0).max(10000),
+  isBp: z.number().int().min(0).max(10000),
+  /** Classificação tributária do IBS/CBS (cClassTrib) e CST; null = apagar */
+  cclassTrib: z.string().regex(/^[0-9]{6}$/, 'Classificação tributária (cClassTrib) deve ter 6 dígitos').nullable(),
+  cstIbsCbs: z.string().regex(/^[0-9]{3}$/, 'CST deve ter 3 dígitos').nullable(),
   photoUrl: z.string().url().max(500).regex(/^https:\/\//, 'Use um link https').optional().nullable(),
   active: z.boolean(),
   /** Custo (só gerente+; o banco esconde do vendedor). null = apagar o custo. */
@@ -23,6 +33,14 @@ const productFields = z.object({
 /** Criação: padrões só aqui. */
 const productBody = productFields.extend({
   taxRateBp: z.number().int().min(0).max(10000).default(0),
+  ipiBp: z.number().int().min(0).max(10000).default(0),
+  icmsBp: z.number().int().min(0).max(10000).default(0),
+  pisCofinsBp: z.number().int().min(0).max(10000).default(0),
+  cbsBp: z.number().int().min(0).max(10000).default(0),
+  ibsBp: z.number().int().min(0).max(10000).default(0),
+  isBp: z.number().int().min(0).max(10000).default(0),
+  cclassTrib: z.string().regex(/^[0-9]{6}$/, 'Classificação tributária (cClassTrib) deve ter 6 dígitos').nullable().optional(),
+  cstIbsCbs: z.string().regex(/^[0-9]{3}$/, 'CST deve ter 3 dígitos').nullable().optional(),
   active: z.boolean().default(true),
   costCents: z.number().int().min(0).max(1e12).nullable().optional(),
 });
@@ -78,6 +96,7 @@ export async function productRoutes(app: FastifyInstance, deps: Deps) {
     return db.withAuth(a, async (c) => {
       const r = await c.query(
         `SELECT p.id, p.sku, p.name, p.description, p.price_cents, p.ncm, p.tax_rate_bp, p.photo_url, p.active,
+                p.ipi_bp, p.icms_bp, p.pis_cofins_bp, p.cbs_bp, p.ibs_bp, p.is_bp, p.cclass_trib, p.cst_ibs_cbs,
                 i.updated_at AS image_updated_at${withCost ? ', pc.cost_cents' : ''}
            FROM products p LEFT JOIN product_images i ON i.product_id = p.id
            ${withCost ? 'LEFT JOIN product_costs pc ON pc.product_id = p.id' : ''}
@@ -93,9 +112,11 @@ export async function productRoutes(app: FastifyInstance, deps: Deps) {
     const b = productBody.parse(req.body);
     const row = await db.withAuth(a, async (c) => {
       const r = await c.query(
-        `INSERT INTO products (tenant_id, sku, name, description, price_cents, ncm, tax_rate_bp, photo_url, active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [a.tenantId, b.sku, b.name, b.description, b.priceCents, b.ncm ?? null, b.taxRateBp, b.photoUrl ?? null, b.active],
+        `INSERT INTO products (tenant_id, sku, name, description, price_cents, ncm, tax_rate_bp, photo_url, active,
+                               ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib, cst_ibs_cbs)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
+        [a.tenantId, b.sku, b.name, b.description, b.priceCents, b.ncm ?? null, b.taxRateBp, b.photoUrl ?? null, b.active,
+          b.ipiBp, b.icmsBp, b.pisCofinsBp, b.cbsBp, b.ibsBp, b.isBp, b.cclassTrib ?? null, b.cstIbsCbs ?? null],
       );
       const cost = await saveCost(c, a, r.rows[0].id, b.costCents);
       return { ...r.rows[0], cost_cents: cost ?? null };
@@ -111,9 +132,15 @@ export async function productRoutes(app: FastifyInstance, deps: Deps) {
       const r = await c.query(
         `UPDATE products SET sku = coalesce($2, sku), name = coalesce($3, name), description = coalesce($4, description),
                 price_cents = coalesce($5, price_cents), ncm = coalesce($6, ncm), tax_rate_bp = coalesce($7, tax_rate_bp),
-                photo_url = coalesce($8, photo_url), active = coalesce($9, active)
+                photo_url = coalesce($8, photo_url), active = coalesce($9, active),
+                ipi_bp = coalesce($10, ipi_bp), icms_bp = coalesce($11, icms_bp), pis_cofins_bp = coalesce($12, pis_cofins_bp),
+                cbs_bp = coalesce($13, cbs_bp), ibs_bp = coalesce($14, ibs_bp), is_bp = coalesce($15, is_bp),
+                cclass_trib = CASE WHEN $16::boolean THEN $17 ELSE cclass_trib END,
+                cst_ibs_cbs = CASE WHEN $18::boolean THEN $19 ELSE cst_ibs_cbs END
           WHERE id = $1 RETURNING *`,
-        [id, b.sku ?? null, b.name ?? null, b.description ?? null, b.priceCents ?? null, b.ncm ?? null, b.taxRateBp ?? null, b.photoUrl ?? null, b.active ?? null],
+        [id, b.sku ?? null, b.name ?? null, b.description ?? null, b.priceCents ?? null, b.ncm ?? null, b.taxRateBp ?? null, b.photoUrl ?? null, b.active ?? null,
+          b.ipiBp ?? null, b.icmsBp ?? null, b.pisCofinsBp ?? null, b.cbsBp ?? null, b.ibsBp ?? null, b.isBp ?? null,
+          b.cclassTrib !== undefined, b.cclassTrib ?? null, b.cstIbsCbs !== undefined, b.cstIbsCbs ?? null],
       );
       if (!r.rowCount) throw notFound('Produto não encontrado');
       await saveCost(c, a, id, b.costCents);

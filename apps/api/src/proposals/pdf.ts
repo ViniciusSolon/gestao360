@@ -13,7 +13,7 @@
  */
 import PDFDocument from 'pdfkit';
 import { formatCnpj } from '../lib/cnpj.js';
-import { priceItem } from '../lib/pricing.js';
+import { priceItem, reformChargedAt, storedItemTaxes, taxSummary, TAX_KEYS, TAX_LABEL, type TaxBreakdown, type TaxSummaryLine } from '../lib/pricing.js';
 
 export const TEMPLATES = ['moderno', 'classico'] as const;
 export const FONTS = ['helvetica', 'times', 'courier'] as const;
@@ -126,16 +126,35 @@ function tint(hex: string, amount: number) {
   return `#${mix((n >> 16) & 255)}${mix((n >> 8) & 255)}${mix(n & 255)}`;
 }
 
-/** Tributo do item, com a mesma conta da criação da proposta (só para exibir). */
+/** Impostos que somam no total (por fora) no item, com a mesma conta da criação (só para exibir). */
 function itemTax(it: any): number {
-  try {
-    return priceItem(
-      { id: it.product_id ?? '', name: '', priceCents: Number(it.unit_price_cents), taxRateBp: Number(it.tax_rate_bp) },
-      { productId: it.product_id ?? '', quantity: Number(it.quantity), discountBp: Number(it.discount_bp) },
-    ).taxCents;
-  } catch {
-    return 0;
-  }
+  return storedItemTaxes(it)?.taxCents ?? 0;
+}
+
+type TaxGroup = 'added' | 'included' | 'informative';
+const RATE_COL: Record<keyof TaxBreakdown, string> = {
+  other: 'tax_rate_bp', ipi: 'ipi_bp', is: 'is_bp', cbs: 'cbs_bp', ibs: 'ibs_bp', icms: 'icms_bp', pisCofins: 'pis_cofins_bp',
+};
+const GROUP_SUFFIX: Record<TaxGroup, string> = { added: '', included: ' (INCL.)', informative: ' (INF.)' };
+
+/** Impostos presentes na proposta, na ordem de exibição, com o grupo (soma / incluso / informativo). */
+function presentTaxes(items: any[]): { key: keyof TaxBreakdown; group: TaxGroup }[] {
+  const sum = taxSummary(items);
+  const out: { key: keyof TaxBreakdown; group: TaxGroup }[] = [];
+  for (const g of ['added', 'included', 'informative'] as const) for (const l of sum[g]) out.push({ key: l.key, group: g });
+  return out;
+}
+
+const ratesText = (lines: TaxSummaryLine[]) => lines.map((l) => `${l.label} ${l.rates.map(pct).join('/')}`).join(' · ');
+
+/** Linhas de rodapé dos impostos que NÃO somam no total. */
+function nonAddedNotes(items: any[], withRates: boolean): string[] {
+  const s = taxSummary(items);
+  const fmt = (lines: TaxSummaryLine[]) => lines.map((l) => `${l.label}${withRates ? ` ${l.rates.map(pct).join('/')}` : ''} ${brl(l.cents)}`).join(' · ');
+  return [
+    s.included.length ? `Inclusos no preço (destacados): ${fmt(s.included)}` : '',
+    s.informative.length ? `Reforma tributária, fase de teste 2026 (informativo, compensado; não soma): ${fmt(s.informative)}` : '',
+  ].filter(Boolean);
 }
 
 type Doc = PDFKit.PDFDocument;
@@ -192,6 +211,15 @@ function footers(ctx: Ctx, leftText: string) {
     doc.text(`Página ${i - range.start + 1} de ${range.count}`, ctx.right - 80, y, { width: 80, align: 'right', lineBreak: false });
     doc.page.margins.bottom = saved;
   }
+}
+
+/** Linhas dos impostos que somam no total; se a soma não bater com a proposta (dado antigo), mostra o total gravado. */
+function addedTaxRows(items: any[], p: any): [string, string][] {
+  const added = taxSummary(items).added;
+  const total = added.reduce((s, l) => s + l.cents, 0);
+  if (!added.length) return Number(p.tax_cents) > 0 ? [['Impostos', brl(p.tax_cents)]] : [];
+  if (total !== Number(p.tax_cents)) return [['Impostos', brl(p.tax_cents)]];
+  return added.map((l) => [l.label, brl(l.cents)]);
 }
 
 // ───────────────────────────── Moderno ─────────────────────────────
@@ -288,7 +316,6 @@ function renderModerno(ctx: Ctx) {
       doc.y = y + 22;
     };
     header();
-    const taxRates = new Set<number>();
     d.items.forEach((it, idx) => {
       const img = o.showImages && it.product_id ? d.images?.get(it.product_id) : undefined;
       const sub = [
@@ -309,7 +336,6 @@ function renderModerno(ctx: Ctx) {
       doc.font(ctx.bold).fontSize(9.5).fillColor('#0f172a').text(String(it.description), textX, y + 6, { width: textW });
       if (sub) doc.font(ctx.regular).fontSize(7.5).fillColor('#64748b').text(sub, textX, doc.y + 1, { width: textW, lineBreak: false, ellipsis: true });
       const tax = itemTax(it);
-      if (Number(it.tax_rate_bp) > 0) taxRates.add(Number(it.tax_rate_bp));
       const vals: Record<string, string> = {
         q: qty(it.quantity), u: brl(it.unit_price_cents), t: tax ? brl(tax) : '—', s: brl(it.total_cents),
       };
@@ -321,9 +347,15 @@ function renderModerno(ctx: Ctx) {
       doc.y = y + rowH;
       doc.moveTo(ctx.left, doc.y).lineTo(ctx.right, doc.y).lineWidth(0.5).strokeColor('#e2e8f0').stroke();
     });
-    if (o.showTaxes && taxRates.size) {
+    const sum = taxSummary(d.items);
+    if (o.showTaxes && (sum.added.length || sum.included.length || sum.informative.length)) {
+      const parts = [
+        sum.added.length ? `Impostos (somam no total): ${ratesText(sum.added)}` : '',
+        sum.included.length ? `Inclusos no preço: ${ratesText(sum.included)}` : '',
+        sum.informative.length ? `2026, informativo: ${ratesText(sum.informative)}` : '',
+      ].filter(Boolean);
       doc.moveDown(0.4).font(ctx.regular).fontSize(7.5).fillColor('#64748b')
-        .text(`Impostos: ${[...taxRates].sort((a, z) => a - z).map(pct).join(' | ')} (estimativa sobre o valor com desconto)`, ctx.left, doc.y, { width: ctx.width });
+        .text(`${parts.join('   |   ')}. Estimativa sobre o valor com desconto.`, ctx.left, doc.y, { width: ctx.width });
     }
   }
 
@@ -337,7 +369,7 @@ function renderModerno(ctx: Ctx) {
     const rows: [string, string][] = [
       ['Produtos', brl(p.subtotal_cents)],
       ...(Number(p.discount_cents) > 0 ? [['Descontos', `- ${brl(p.discount_cents)}`] as [string, string]] : []),
-      ...(o.showTaxes ? [['Impostos (estimativa)', brl(p.tax_cents)] as [string, string]] : []),
+      ...(o.showTaxes ? addedTaxRows(d.items, p) : []),
       ['Frete', Number(p.freight_cents) > 0 ? brl(p.freight_cents) : 'Sem frete'],
     ];
     const h = Math.max(78, 20 + rows.length * 16);
@@ -352,6 +384,8 @@ function renderModerno(ctx: Ctx) {
     doc.font(ctx.bold).fontSize(8.5).fillColor(accent).text('TOTAL DA PROPOSTA', bx + 14, y0 + h / 2 - 20, { width: rightW - 28, characterSpacing: 1, lineBreak: false });
     doc.font(ctx.bold).fontSize(20).fillColor(onPrimary).text(brl(p.total_cents), bx + 14, y0 + h / 2 - 4, { width: rightW - 28, lineBreak: false, ellipsis: true });
     doc.y = y0 + h;
+    const notes = o.showTaxes ? nonAddedNotes(d.items, false) : [];
+    if (notes.length) doc.moveDown(0.4).font(ctx.regular).fontSize(7.5).fillColor('#64748b').text(notes.join('\n'), ctx.left, doc.y, { width: ctx.width });
   }
 
   // 04 Condições comerciais
@@ -456,7 +490,7 @@ function renderClassico(ctx: Ctx) {
       { k: 'q', l: 'QTDE', w: 0.1 },
       { k: 'u', l: 'VALOR UNITÁRIO', w: 0.16 },
       ...(o.showDiscount ? [{ k: 'd', l: '% DESC.', w: 0.1 }] : []),
-      ...(o.showTaxes ? [{ k: 'tp', l: '% IMPOSTO', w: 0.12 }, { k: 'tv', l: 'VLR IMPOSTO', w: 0.15 }] : []),
+      ...(o.showTaxes ? presentTaxes(d.items).map((t) => ({ k: `tax:${t.key}`, l: `${TAX_LABEL[t.key].toUpperCase()}${GROUP_SUFFIX[t.group]}`, w: 0.13 })) : []),
       { k: 's', l: 'VALOR TOTAL', w: 0.17 },
     ];
     const sum = cols.reduce((s, x) => s + x.w, 0);
@@ -483,21 +517,26 @@ function renderClassico(ctx: Ctx) {
       // cabeçalho da tabela do item
       doc.rect(ctx.left, y, ctx.width, 16).fill(light);
       cols.forEach((col, i) =>
-        doc.font(ctx.bold).fontSize(7.5).fillColor('#0f172a').text(col.l, xs[i], y + 5, { width: ws[i], align: 'center', lineBreak: false }));
+        doc.font(ctx.bold).fontSize(col.k.startsWith('tax:') ? 6.5 : 7.5).fillColor('#0f172a').text(col.l, xs[i] + 1, y + 5, { width: ws[i] - 2, align: 'center', lineBreak: false, ellipsis: true }));
       // valores
-      const tax = itemTax(it);
+      const taxes = storedItemTaxes(it)?.taxes;
       const vals: Record<string, string> = {
-        q: qty(it.quantity), u: brl(it.unit_price_cents), d: pct(it.discount_bp),
-        tp: pct(it.tax_rate_bp), tv: brl(tax), s: brl(it.total_cents),
+        q: qty(it.quantity), u: brl(it.unit_price_cents), d: pct(it.discount_bp), s: brl(it.total_cents),
       };
+      for (const k of TAX_KEYS) {
+        const bp = Number(it[RATE_COL[k]] ?? 0);
+        vals[`tax:${k}`] = bp ? `${pct(bp)}\n${brl(taxes?.[k] ?? 0)}` : '—';
+      }
       const vy = y + 16;
       cols.forEach((col, i) => {
         if (col.k === 'img') {
           if (img) safeImage(doc, img, xs[i] + 6, vy + 4, { fit: [ws[i] - 12, valueH - 8], align: 'center', valign: 'center' });
           return;
         }
-        doc.font(col.k === 's' ? ctx.bold : ctx.regular).fontSize(8.5).fillColor('#0f172a')
-          .text(vals[col.k], xs[i], vy + valueH / 2 - 4, { width: ws[i], align: 'center', lineBreak: false });
+        const isTax = col.k.startsWith('tax:');
+        const v = vals[col.k] ?? '';
+        doc.font(col.k === 's' ? ctx.bold : ctx.regular).fontSize(isTax ? 7.5 : 8.5).fillColor('#0f172a')
+          .text(v, xs[i] + 2, vy + valueH / 2 - (v.includes('\n') ? 8 : 4), { width: ws[i] - 4, align: 'center' });
       });
       // grade
       doc.lineWidth(0.6).strokeColor(border);
@@ -521,7 +560,7 @@ function renderClassico(ctx: Ctx) {
     const cells: [string, string][] = [
       ['Produtos', brl(p.subtotal_cents)],
       ...(o.showDiscount || Number(p.discount_cents) > 0 ? [['Descontos', brl(p.discount_cents)] as [string, string]] : []),
-      ...(o.showTaxes ? [['Impostos', brl(p.tax_cents)] as [string, string]] : []),
+      ...(o.showTaxes ? addedTaxRows(d.items, p) : []),
       ['Frete', brl(p.freight_cents)],
       ['TOTAL', brl(p.total_cents)],
     ];
@@ -537,6 +576,8 @@ function renderClassico(ctx: Ctx) {
       doc.font(ctx.bold).fontSize(last ? 11 : 9).fillColor('#0f172a').text(v, x, y + 18, { width: w, align: 'center', lineBreak: false });
     });
     doc.y = y + 34;
+    const notes = o.showTaxes ? nonAddedNotes(d.items, true) : [];
+    if (notes.length) doc.font(ctx.regular).fontSize(7.5).fillColor('#475569').text(notes.join('\n'), ctx.left, doc.y + 4, { width: ctx.width });
   }
 
   const textBox = (title: string, text: string) => {
@@ -592,12 +633,16 @@ export function sampleProposal(): ProposalPdfData {
   const now = new Date();
   const valid = new Date(now.getTime() + 7 * 86400_000);
   const items = [
-    { description: 'Lixeira 120 L com pedal', quantity: 10, unit_price_cents: 28900, discount_bp: 500, tax_rate_bp: 325, sku: 'LX-120', ncm: '39249000' },
-    { description: 'Contêiner 240 L com rodas', quantity: 4, unit_price_cents: 54900, discount_bp: 0, tax_rate_bp: 325, sku: 'CT-240', ncm: '39249000' },
-    { description: 'Saco de lixo reforçado 100 L (pacote com 100)', quantity: 20, unit_price_cents: 6490, discount_bp: 0, tax_rate_bp: 0, sku: 'SC-100', ncm: '39232190' },
+    { description: 'Lixeira 120 L com pedal', quantity: 10, unit_price_cents: 28900, discount_bp: 500, ipi_bp: 325, icms_bp: 1800, sku: 'LX-120', ncm: '39249000' },
+    { description: 'Contêiner 240 L com rodas', quantity: 4, unit_price_cents: 54900, discount_bp: 0, ipi_bp: 325, icms_bp: 1800, sku: 'CT-240', ncm: '39249000' },
+    { description: 'Saco de lixo reforçado 100 L (pacote com 100)', quantity: 20, unit_price_cents: 6490, discount_bp: 0, ipi_bp: 0, icms_bp: 1200, sku: 'SC-100', ncm: '39232190' },
   ].map((it, i) => {
-    const pr = priceItem({ id: `s${i}`, name: it.description, priceCents: it.unit_price_cents, taxRateBp: it.tax_rate_bp }, { productId: `s${i}`, quantity: it.quantity, discountBp: it.discount_bp });
-    return { ...it, product_id: null, total_cents: pr.totalCents, _gross: pr.grossCents, _disc: pr.discountCents, _tax: pr.taxCents };
+    const row = { ...it, tax_rate_bp: 0, pis_cofins_bp: 0, cbs_bp: 90, ibs_bp: 10, is_bp: 0, reform_charged: reformChargedAt(), product_id: null };
+    const pr = priceItem(
+      { id: `s${i}`, name: it.description, priceCents: it.unit_price_cents, taxRateBp: 0, ipiBp: it.ipi_bp, icmsBp: it.icms_bp, cbsBp: 90, ibsBp: 10 },
+      { productId: `s${i}`, quantity: it.quantity, discountBp: it.discount_bp }, { reformCharged: row.reform_charged },
+    );
+    return { ...row, total_cents: pr.totalCents, _gross: pr.grossCents, _disc: pr.discountCents, _tax: pr.taxCents };
   });
   const subtotal = items.reduce((s, i) => s + i._gross, 0);
   const discount = items.reduce((s, i) => s + i._disc, 0);

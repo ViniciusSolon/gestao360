@@ -16,11 +16,53 @@ export const MAX_DISCOUNT_BP: Record<Role, number> = {
 export const MAX_FREIGHT_CENTS = 10_000_000_00; // R$ 10 milhões
 export const MAX_QUANTITY = 1_000_000;
 
-export interface PricedProduct {
+/**
+ * Alíquotas do produto (basis points: 100 = 1%).
+ *  - taxRateBp: "outros impostos" (a alíquota única antiga) — por fora;
+ *  - IPI e Imposto Seletivo — por fora;
+ *  - CBS e IBS (reforma, LC 214/2025) — por fora quando já cobrados; em 2026 (teste) só informativos;
+ *  - ICMS e PIS/COFINS — por dentro: já estão no preço, só aparecem destacados.
+ * Base de todos: valor do item com desconto (estimativa; não substitui a nota fiscal).
+ */
+export interface TaxRates {
+  taxRateBp: number;
+  ipiBp?: number;
+  icmsBp?: number;
+  pisCofinsBp?: number;
+  cbsBp?: number;
+  ibsBp?: number;
+  isBp?: number;
+}
+
+export interface PricedProduct extends TaxRates {
   id: string;
   name: string;
   priceCents: number;
-  taxRateBp: number;
+}
+
+/** Valor de cada imposto do item, em centavos. */
+export interface TaxBreakdown {
+  other: number;
+  ipi: number;
+  is: number;
+  cbs: number;
+  ibs: number;
+  icms: number;
+  pisCofins: number;
+}
+
+export const TAX_KEYS = ['other', 'ipi', 'is', 'cbs', 'ibs', 'icms', 'pisCofins'] as const;
+
+/** Quais impostos somam no total (por fora). CBS/IBS/IS só a partir de 2027. */
+export function addedTaxes(reformCharged: boolean): (keyof TaxBreakdown)[] {
+  return reformCharged ? ['other', 'ipi', 'is', 'cbs', 'ibs'] : ['other', 'ipi'];
+}
+
+/** Ano em que a CBS/IBS deixa a fase de teste (2026: destacados, mas compensados). */
+export const REFORM_CHARGED_FROM_YEAR = 2027;
+export function reformChargedAt(d: Date = new Date()): boolean {
+  const year = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'America/Sao_Paulo' }).format(d));
+  return year >= REFORM_CHARGED_FROM_YEAR;
 }
 
 export interface ItemInput {
@@ -36,6 +78,14 @@ export interface PricedItem {
   unitPriceCents: number;
   discountBp: number;
   taxRateBp: number;
+  ipiBp: number;
+  icmsBp: number;
+  pisCofinsBp: number;
+  cbsBp: number;
+  ibsBp: number;
+  isBp: number;
+  reformCharged: boolean;
+  taxes: TaxBreakdown;
   grossCents: number;
   discountCents: number;
   taxCents: number;
@@ -55,7 +105,7 @@ function mulDiv(a: bigint, b: bigint, d: bigint): bigint {
   return (a * b * 2n + d) / (2n * d);
 }
 
-export function priceItem(product: PricedProduct, input: ItemInput): PricedItem {
+export function priceItem(product: PricedProduct, input: ItemInput, opts: { reformCharged?: boolean } = {}): PricedItem {
   if (!(input.quantity > 0) || input.quantity > MAX_QUANTITY) throw unprocessable('Quantidade inválida', 'invalid_quantity');
   const qtyMilli = BigInt(Math.round(input.quantity * 1000));
   if (qtyMilli <= 0n) throw unprocessable('Quantidade inválida', 'invalid_quantity');
@@ -63,7 +113,17 @@ export function priceItem(product: PricedProduct, input: ItemInput): PricedItem 
   const gross = mulDiv(unit, qtyMilli, 1000n);
   const discount = mulDiv(gross, BigInt(input.discountBp), 10000n);
   const net = gross - discount;
-  const tax = mulDiv(net, BigInt(product.taxRateBp), 10000n);
+  const rates = {
+    ipiBp: product.ipiBp ?? 0, icmsBp: product.icmsBp ?? 0, pisCofinsBp: product.pisCofinsBp ?? 0,
+    cbsBp: product.cbsBp ?? 0, ibsBp: product.ibsBp ?? 0, isBp: product.isBp ?? 0,
+  };
+  const on = (bp: number) => Number(mulDiv(net, BigInt(bp), 10000n));
+  const taxes: TaxBreakdown = {
+    other: on(product.taxRateBp), ipi: on(rates.ipiBp), is: on(rates.isBp), cbs: on(rates.cbsBp), ibs: on(rates.ibsBp),
+    icms: on(rates.icmsBp), pisCofins: on(rates.pisCofinsBp),
+  };
+  const reformCharged = !!opts.reformCharged;
+  const tax = addedTaxes(reformCharged).reduce((s, k) => s + taxes[k], 0);
   return {
     productId: product.id,
     description: product.name,
@@ -71,10 +131,13 @@ export function priceItem(product: PricedProduct, input: ItemInput): PricedItem 
     unitPriceCents: product.priceCents,
     discountBp: input.discountBp,
     taxRateBp: product.taxRateBp,
+    ...rates,
+    reformCharged,
+    taxes,
     grossCents: Number(gross),
     discountCents: Number(discount),
-    taxCents: Number(tax),
-    totalCents: Number(net + tax),
+    taxCents: tax,
+    totalCents: Number(net) + tax,
   };
 }
 
@@ -125,3 +188,61 @@ export function scoreLead(l: {
 }
 
 export const MQL_THRESHOLD = 50;
+
+/** Recalcula os impostos de um item JÁ GRAVADO (cópia das alíquotas), só para exibir. */
+export function storedItemTaxes(row: any): PricedItem | null {
+  try {
+    return priceItem(
+      {
+        id: row.product_id ?? '', name: '', priceCents: Number(row.unit_price_cents), taxRateBp: Number(row.tax_rate_bp ?? 0),
+        ipiBp: Number(row.ipi_bp ?? 0), icmsBp: Number(row.icms_bp ?? 0), pisCofinsBp: Number(row.pis_cofins_bp ?? 0),
+        cbsBp: Number(row.cbs_bp ?? 0), ibsBp: Number(row.ibs_bp ?? 0), isBp: Number(row.is_bp ?? 0),
+      },
+      { productId: row.product_id ?? '', quantity: Number(row.quantity), discountBp: Number(row.discount_bp ?? 0) },
+      { reformCharged: !!row.reform_charged },
+    );
+  } catch {
+    return null;
+  }
+}
+
+export const TAX_LABEL: Record<keyof TaxBreakdown, string> = {
+  other: 'Outros impostos', ipi: 'IPI', is: 'Imposto Seletivo', cbs: 'CBS', ibs: 'IBS', icms: 'ICMS', pisCofins: 'PIS/COFINS',
+};
+
+export interface TaxSummaryLine { key: keyof TaxBreakdown; label: string; cents: number; rates: number[] }
+
+/**
+ * Resumo dos impostos da proposta:
+ *  - added: somam no total (por fora);
+ *  - included: já estão no preço (ICMS, PIS/COFINS);
+ *  - informative: CBS/IBS/IS de 2026 (destacados, compensados; não somam).
+ */
+export function taxSummary(items: any[]) {
+  const acc = new Map<string, { cents: number; rates: Set<number>; group: 'added' | 'included' | 'informative' }>();
+  for (const row of items) {
+    const p = storedItemTaxes(row);
+    if (!p) continue;
+    const added = new Set(addedTaxes(p.reformCharged));
+    const rateOf: Record<keyof TaxBreakdown, number> = {
+      other: p.taxRateBp, ipi: p.ipiBp, is: p.isBp, cbs: p.cbsBp, ibs: p.ibsBp, icms: p.icmsBp, pisCofins: p.pisCofinsBp,
+    };
+    for (const k of TAX_KEYS) {
+      if (!rateOf[k]) continue;
+      const group = added.has(k) ? 'added' : k === 'icms' || k === 'pisCofins' ? 'included' : 'informative';
+      const id = `${group}:${k}`;
+      const cur = acc.get(id) ?? { cents: 0, rates: new Set<number>(), group };
+      cur.cents += p.taxes[k];
+      cur.rates.add(rateOf[k]);
+      acc.set(id, cur);
+    }
+  }
+  const out = { added: [] as TaxSummaryLine[], included: [] as TaxSummaryLine[], informative: [] as TaxSummaryLine[] };
+  for (const k of TAX_KEYS) {
+    for (const g of ['added', 'included', 'informative'] as const) {
+      const v = acc.get(`${g}:${k}`);
+      if (v) out[g].push({ key: k, label: TAX_LABEL[k], cents: v.cents, rates: [...v.rates].sort((a, b) => a - b) });
+    }
+  }
+  return out;
+}

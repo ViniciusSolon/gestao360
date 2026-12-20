@@ -117,7 +117,10 @@ export function ProposalNew() {
       if (!p) return sum;
       const gross = Number(p.price_cents) * Number(it.quantity.replace(',', '.') || 0);
       const net = gross * (1 - Number(it.discountPercent.replace(',', '.') || 0) / 100);
-      return sum + net * (1 + p.tax_rate_bp / 10000);
+      // Por fora: outros + IPI; CBS/IBS/IS só a partir de 2027 (2026 é fase de teste). ICMS e PIS/COFINS já estão no preço.
+      const reform = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'America/Sao_Paulo' }).format(new Date())) >= 2027;
+      const addedBp = (p.tax_rate_bp ?? 0) + (p.ipi_bp ?? 0) + (reform ? (p.cbs_bp ?? 0) + (p.ibs_bp ?? 0) + (p.is_bp ?? 0) : 0);
+      return sum + net * (1 + addedBp / 10000);
     }, freight ? toCents(freight) || 0 : 0);
   }, [items, products.data, freight]);
 
@@ -218,7 +221,7 @@ export function ProposalView() {
       <div className="card" style={{ maxWidth: 360, marginLeft: 'auto' }}>
         <div className="row between"><span>Subtotal</span><span>{brl(p.subtotal_cents)}</span></div>
         <div className="row between"><span>Descontos</span><span>-{brl(p.discount_cents)}</span></div>
-        <div className="row between"><span>Tributos (estim.)</span><span>{brl(p.tax_cents)}</span></div>
+        <TaxLines p={p} />
         <div className="row between"><span>Frete</span><span>{brl(p.freight_cents)}</span></div>
         <div className="row between" style={{ fontWeight: 700 }}><span>Total</span><span>{brl(p.total_cents)}</span></div>
       </div>
@@ -414,5 +417,28 @@ function LeadPicker({ leads, loading, leadId, onChange, fromCard }: {
       </select>
       <small className="muted">Não achou? Cadastre em <Link to="/app/funil">Funil (Kanban) → + Novo lead</Link>.</small>
     </div>
+  );
+}
+
+type TaxLine = { key: string; label: string; cents: number; rates: number[] };
+const pctBp = (bp: number) => `${(bp / 100).toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%`;
+
+/** Impostos da proposta: os que somam no total; e, à parte, os inclusos no preço e os informativos (2026). */
+function TaxLines({ p }: { p: any }) {
+  const t: { added: TaxLine[]; included: TaxLine[]; informative: TaxLine[] } | undefined = p.taxes;
+  const sumAdded = (t?.added ?? []).reduce((a, l) => a + l.cents, 0);
+  const rates = (l: TaxLine) => l.rates.map(pctBp).join('/');
+  return (
+    <>
+      {t && t.added.length && sumAdded === Number(p.tax_cents)
+        ? t.added.map((l) => <div key={l.key} className="row between"><span>{l.label} <small className="muted">{rates(l)}</small></span><span>{brl(l.cents)}</span></div>)
+        : Number(p.tax_cents) > 0 && <div className="row between"><span>Tributos (estim.)</span><span>{brl(p.tax_cents)}</span></div>}
+      {t && (t.included.length > 0 || t.informative.length > 0) && (
+        <div className="tax-lines muted small">
+          {t.included.map((l) => <div key={l.key} className="row between"><span>{l.label} {rates(l)} (incluso no preço)</span><span>{brl(l.cents)}</span></div>)}
+          {t.informative.map((l) => <div key={l.key} className="row between"><span>{l.label} {rates(l)} (2026, informativo)</span><span>{brl(l.cents)}</span></div>)}
+        </div>
+      )}
+    </>
   );
 }

@@ -4,9 +4,81 @@ import { useSession } from '../lib/session';
 
 interface Product {
   id: string; sku: string; name: string; ncm: string | null; price_cents: string; tax_rate_bp: number;
+  ipi_bp: number; icms_bp: number; pis_cofins_bp: number; cbs_bp: number; ibs_bp: number; is_bp: number;
+  cclass_trib: string | null; cst_ibs_cbs: string | null;
   photo_url: string | null; image_updated_at: string | null; active: boolean;
   /** Só vem para gerente/administrador/proprietário (o servidor nem manda para vendedor). */
   cost_cents?: number | null;
+}
+
+// ---- Impostos (atuais e reforma tributária) ----
+type TaxForm = Record<'other' | 'ipi' | 'icms' | 'pisCofins' | 'cbs' | 'ibs' | 'is' | 'cclassTrib' | 'cstIbsCbs', string>;
+const EMPTY_TAX: TaxForm = { other: '0', ipi: '0', icms: '0', pisCofins: '0', cbs: '0', ibs: '0', is: '0', cclassTrib: '', cstIbsCbs: '' };
+const TAX_FIELDS: { k: keyof TaxForm; label: string; hint: string }[] = [
+  { k: 'ipi', label: 'IPI (%)', hint: 'soma no total' },
+  { k: 'icms', label: 'ICMS (%)', hint: 'já no preço; só destacado' },
+  { k: 'pisCofins', label: 'PIS/COFINS (%)', hint: 'já no preço; só destacado' },
+  { k: 'cbs', label: 'CBS (%)', hint: 'reforma · 2026 informativo (0,9%)' },
+  { k: 'ibs', label: 'IBS (%)', hint: 'reforma · 2026 informativo (0,1%)' },
+  { k: 'is', label: 'Imposto Seletivo (%)', hint: 'reforma · a partir de 2027' },
+  { k: 'other', label: 'Outros impostos (%)', hint: 'soma no total' },
+];
+const pctToBp = (v: string) => Math.round(Number((v || '0').replace(',', '.')) * 100);
+const bpToPct = (bp: number) => String(bp / 100).replace('.', ',');
+const taxFormOf = (p: Product): TaxForm => ({
+  other: bpToPct(p.tax_rate_bp), ipi: bpToPct(p.ipi_bp), icms: bpToPct(p.icms_bp), pisCofins: bpToPct(p.pis_cofins_bp),
+  cbs: bpToPct(p.cbs_bp), ibs: bpToPct(p.ibs_bp), is: bpToPct(p.is_bp), cclassTrib: p.cclass_trib ?? '', cstIbsCbs: p.cst_ibs_cbs ?? '',
+});
+const taxBody = (t: TaxForm) => ({
+  taxRateBp: pctToBp(t.other), ipiBp: pctToBp(t.ipi), icmsBp: pctToBp(t.icms), pisCofinsBp: pctToBp(t.pisCofins),
+  cbsBp: pctToBp(t.cbs), ibsBp: pctToBp(t.ibs), isBp: pctToBp(t.is), cclassTrib: t.cclassTrib || null, cstIbsCbs: t.cstIbsCbs || null,
+});
+/** Resumo curto para a tabela: "IPI 3,25% · ICMS 18% · CBS 0,9%". */
+function taxText(p: Product) {
+  const parts: [string, number][] = [['IPI', p.ipi_bp], ['ICMS', p.icms_bp], ['PIS/COFINS', p.pis_cofins_bp], ['CBS', p.cbs_bp], ['IBS', p.ibs_bp], ['IS', p.is_bp], ['Outros', p.tax_rate_bp]];
+  const t = parts.filter(([, bp]) => bp).map(([k, bp]) => `${k} ${bpToPct(bp)}%`).join(' · ');
+  return t || '—';
+}
+
+function TaxFields({ t, onChange }: { t: TaxForm; onChange: (t: TaxForm) => void }) {
+  const set = (k: keyof TaxForm) => (e: { target: { value: string } }) => onChange({ ...t, [k]: e.target.value });
+  return (
+    <div className="tax-fields">
+      {TAX_FIELDS.map((f) => (
+        <label key={f.k}>{f.label}<input inputMode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" value={t[f.k]} onChange={set(f.k)} /><small className="muted">{f.hint}</small></label>
+      ))}
+      <label>Classificação tributária<input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} placeholder="cClassTrib (6 dígitos)" value={t.cclassTrib} onChange={set('cclassTrib')} /><small className="muted">IBS/CBS · opcional</small></label>
+      <label>CST IBS/CBS<input inputMode="numeric" pattern="[0-9]{3}" maxLength={3} placeholder="3 dígitos" value={t.cstIbsCbs} onChange={set('cstIbsCbs')} /><small className="muted">opcional</small></label>
+    </div>
+  );
+}
+
+function TaxCell({ p, editable, onChanged }: { p: Product; editable: boolean; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [t, setT] = useState<TaxForm>(EMPTY_TAX);
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    await api(`/products/${p.id}`, { method: 'PATCH', body: taxBody(t) });
+    setOpen(false);
+    onChanged();
+  });
+  if (!editable) return <span className="small">{taxText(p)}</span>;
+  return (
+    <>
+      <button type="button" className="secondary tax-btn" title="Editar impostos" onClick={() => { setT(taxFormOf(p)); setOpen(true); }}>{taxText(p)}</button>
+      {open && (
+        <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby={`tax-${p.id}`} onClick={() => setOpen(false)}>
+          <form className="modal card" onSubmit={save.run} onClick={(e) => e.stopPropagation()}>
+            <h2 id={`tax-${p.id}`}>Impostos · {p.name}</h2>
+            <TaxFields t={t} onChange={setT} />
+            <p className="muted small">Propostas já feitas não mudam: cada proposta guarda as alíquotas do dia em que foi criada.</p>
+            {save.error && <div className="error">{save.error}</div>}
+            <div className="row"><button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar impostos'}</button><button type="button" className="secondary" onClick={() => setOpen(false)}>Cancelar</button></div>
+          </form>
+        </div>
+      )}
+    </>
+  );
 }
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -54,8 +126,10 @@ const imageSrc = (p: Product) =>
 export function Products() {
   const { me } = useSession();
   const { data, reload } = useApi<Product[]>('/products');
-  const empty = { sku: '', name: '', price: '', ncm: '', taxPercent: '0', cost: '' };
+  const empty = { sku: '', name: '', price: '', ncm: '', cost: '' };
   const [f, setF] = useState(empty);
+  const [tax, setTax] = useState<TaxForm>(EMPTY_TAX);
+  const [showTax, setShowTax] = useState(false);
   const [newFile, setNewFile] = useState<File | null>(null);
   const [newPreview, setNewPreview] = useState<string | null>(null);
   const newInput = useRef<HTMLInputElement>(null);
@@ -74,9 +148,10 @@ export function Products() {
     e.preventDefault();
     const p = await api<Product>('/products', {
       method: 'POST',
-      body: { sku: f.sku, name: f.name, priceCents: toCents(f.price), ncm: f.ncm || null, taxRateBp: Math.round(Number(f.taxPercent.replace(',', '.')) * 100), ...(f.cost.trim() ? { costCents: toCents(f.cost) } : {}) },
+      body: { sku: f.sku, name: f.name, priceCents: toCents(f.price), ncm: f.ncm || null, ...taxBody(tax), ...(f.cost.trim() ? { costCents: toCents(f.cost) } : {}) },
     });
     setF(empty);
+    setTax(EMPTY_TAX);
     try {
       if (newFile) await uploadImage(p.id, newFile);
     } finally {
@@ -111,8 +186,11 @@ export function Products() {
           <label>Nome<input required value={f.name} onChange={set('name')} /></label>
           <label>Preço (R$)<input required inputMode="decimal" value={f.price} onChange={set('price')} /></label>
           <label>NCM<input pattern="[0-9]{8}" value={f.ncm} onChange={set('ncm')} placeholder="8 dígitos" /></label>
-          <label>Tributos estimados (%)<input inputMode="decimal" value={f.taxPercent} onChange={set('taxPercent')} /></label>
           <label title="Só gerentes, administradores e o proprietário veem o custo">Custo (R$) <small className="muted">· não aparece para vendedores</small><input inputMode="decimal" value={f.cost} onChange={set('cost')} placeholder="opcional" /></label>
+          <div className="tax-section">
+            <button type="button" className="secondary" aria-expanded={showTax} onClick={() => setShowTax(!showTax)}>{showTax ? '▾' : '▸'} Impostos (atuais e reforma tributária)</button>
+            {showTax && <TaxFields t={tax} onChange={setTax} />}
+          </div>
           <div className="row" style={{ alignSelf: 'end' }}><button disabled={submit.busy}>{submit.busy ? 'Salvando…' : 'Adicionar'}</button></div>
           {submit.error && <div className="error">{submit.error}</div>}
         </form>
@@ -122,13 +200,13 @@ export function Products() {
         {data && <span className="muted">{visible.length === data.length ? `${data.length} produtos` : `${visible.length} de ${data.length} produtos`}</span>}
       </div>
       <table>
-        <thead><tr><th>Foto</th><th>SKU</th><th>Produto</th><th>NCM</th><th className="num">Preço</th><th className="num">Tributos</th>{editable && <th className="num" title="Visível só para gerentes, administradores e o proprietário">Custo · margem</th>}<th>Status</th></tr></thead>
+        <thead><tr><th>Foto</th><th>SKU</th><th>Produto</th><th>NCM</th><th className="num">Preço</th><th>Impostos</th>{editable && <th className="num" title="Visível só para gerentes, administradores e o proprietário">Custo · margem</th>}<th>Status</th></tr></thead>
         <tbody>
           {visible.map((p) => (
             <tr key={p.id}>
               <td><ProductPhoto p={p} editable={editable} onChanged={reload} /></td>
               <td>{p.sku}</td><td>{p.name}</td><td>{p.ncm ?? '—'}</td>
-              <td className="num">{brl(p.price_cents)}</td><td className="num">{p.tax_rate_bp / 100}%</td>
+              <td className="num">{brl(p.price_cents)}</td><td><TaxCell p={p} editable={editable} onChanged={reload} /></td>
               {editable && <td className="num"><CostCell p={p} onChanged={reload} /></td>}
               <td>{editable ? <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button> : p.active ? 'Ativo' : 'Inativo'}</td>
             </tr>

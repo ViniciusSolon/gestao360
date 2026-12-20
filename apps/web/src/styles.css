@@ -1373,6 +1373,8 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .proposal-card .pc-total { font-weight: 700; font-size: 1rem; }
 .proposal-card .pc-lead { text-decoration: none; }
 .proposal-card .pc-lead:hover { text-decoration: underline; }
+.proposal-card .pc-number { text-decoration: none; }
+.proposal-card .pc-number:hover { text-decoration: underline; }
 .link-proposal { justify-self: start; margin-top: .3rem; font-size: .78rem; padding: .2rem .5rem; background: var(--warn-bg); color: var(--warn-fg); border: 1px dashed currentColor; }
 .icon-btn.on { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
 .icon-btn.on:hover:not(:disabled) { color: var(--primary); }

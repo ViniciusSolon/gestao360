@@ -258,11 +258,12 @@ function ProposalCardView({ c }: { c: ProposalCard }) {
   return (
     <div className={`lead proposal-card st-${c.status}`} data-id={c.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/proposal', c.id)}>
       <div className="row between pc-head">
-        <Link to={`/app/propostas/${c.id}`} className="t" draggable={false}>📄 Proposta nº {c.number}</Link>
+        <Link to={`/app/leads/${c.lead_id}`} className="t pc-lead" draggable={false}>{c.lead_name}</Link>
         <span className={`badge ${c.status}`}>{PROPOSAL_STATUS[c.status] ?? c.status}</span>
       </div>
+      {c.company && <div className="s">{c.company}</div>}
+      <Link to={`/app/propostas/${c.id}`} className="s pc-number" draggable={false}>📄 Proposta nº {c.number}</Link>
       <div className="pc-total">{brl(c.total_cents)}</div>
-      <Link to={`/app/leads/${c.lead_id}`} className="s pc-lead" draggable={false}>{c.lead_name}{c.company ? ` · ${c.company}` : ''}</Link>
       {c.cnpj && <div className="s cnpj">CNPJ {formatCnpj(c.cnpj)}</div>}
       <div className="s">{c.owner_name ?? 'sem responsável'}</div>
       <div className="s lead-dates">

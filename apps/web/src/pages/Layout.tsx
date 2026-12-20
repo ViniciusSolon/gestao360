@@ -6,6 +6,7 @@ import { createPipelineInteractive, usePipelines } from '../lib/pipelines';
 import { ThemeToggle } from '../lib/theme';
 import { CallDock } from '../lib/calls';
 import { menuOf } from '../lib/access';
+import { GESTAO_BASE, GESTAO_MENU } from '../gestao/menu';
 
 /** Grupo expansível do menu: clicar abre as abas e já leva para a primeira. */
 function NavGroup({ id, label, base, tabs, alsoActive, extra }: { id: string; label: string; base: string; tabs: { to: string; label: string }[]; alsoActive?: boolean; extra?: ReactNode }) {
@@ -42,6 +43,9 @@ export function AppLayout() {
   const nav = useNavigate();
   const { pathname } = useLocation();
   const pipelines = usePipelines(me.tenant.id);
+  // Dois módulos: Lever Vendas (CRM) e Lever Gestão (ERP, em construção: gestores para cima)
+  const showGestao = can(me.user.role, 'manager');
+  const inGestao = showGestao && pathname.startsWith(GESTAO_BASE);
 
   const logout = async () => {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
@@ -52,8 +56,18 @@ export function AppLayout() {
       <nav className="side">
         <div className="brand">Lever 360</div>
         <div className="tenant">{me.tenant.name} · {me.user.name} ({ROLE_LABEL[me.user.role]})</div>
+        {showGestao && (
+          <div className="seg module-switch" role="group" aria-label="Módulo">
+            <NavLink to="/app" end className={() => (inGestao ? '' : 'on')} aria-current={inGestao ? undefined : 'page'}>Vendas</NavLink>
+            <NavLink to={`${GESTAO_BASE}/dashboard`} className={() => (inGestao ? 'on' : '')} aria-current={inGestao ? 'page' : undefined}>Gestão</NavLink>
+          </div>
+        )}
+        {inGestao && GESTAO_MENU.map((g) => (g.items.length === 1
+          ? <NavLink key={g.key} to={`${GESTAO_BASE}/${g.items[0].path}`}>{g.label}</NavLink>
+          : <NavGroup key={g.key} id={`nav-g-${g.key}`} label={g.label} base={`${GESTAO_BASE}/${g.key}`}
+              tabs={g.items.map((i) => ({ to: `${GESTAO_BASE}/${i.path}`, label: i.label }))} />))}
         {/* Menu montado pela Gestão de acesso: o que o cargo vê e em que ordem */}
-        {menuOf(me.access).map((g) => {
+        {!inGestao && menuOf(me.access).map((g) => {
           if (g.key === 'funil') {
             return (
               <NavGroup
@@ -71,6 +85,7 @@ export function AppLayout() {
           return <NavGroup key={g.key} id={`nav-${g.key}`} label={g.label} base={g.base} tabs={g.tabs} />;
         })}
         <div className="spacer" />
+        {can(me.user.role, 'admin') && <NavLink to="/app/conta">👑 Minha conta</NavLink>}
         <ThemeToggle />
         <button className="secondary" onClick={logout}>Sair</button>
       </nav>

@@ -1269,3 +1269,33 @@ tr.clickable:hover td { background: var(--primary-soft); }
   .af-loglist li { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .af-toolbar { width: 100%; }
 }
+
+/* Módulos (Vendas | Gestão) e Lever Gestão */
+.module-switch { display: flex; margin: .4rem 0 .6rem; }
+.module-switch a { flex: 1; text-align: center; padding: .35rem .6rem; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: .9rem; }
+.module-switch a.on { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.gestao-soon { max-width: 760px; }
+.gestao-soon h1 { margin: .1rem 0 .8rem; }
+.gestao-soon-card { padding: 1.1rem 1.2rem; }
+.gestao-soon-links { gap: .4rem 1rem; margin-top: 1rem; font-size: .9rem; }
+
+/* Minha conta */
+.conta-top { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 1rem; align-items: start; }
+.conta-products { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .8rem; }
+.conta-product { display: grid; gap: .45rem; }
+.conta-product.off { opacity: .85; }
+.conta-meter { display: grid; gap: .2rem; font-size: .85rem; }
+.conta-bar { height: 6px; background: var(--border); border-radius: 99px; overflow: hidden; }
+.conta-bar span { display: block; height: 100%; background: var(--primary); border-radius: 99px; }
+.conta-summary { display: grid; gap: .5rem; font-size: .92rem; }
+.conta-disc { color: var(--ok-fg); }
+.conta-total { border-top: 1px solid var(--border); padding-top: .5rem; font-size: 1.05rem; }
+.conta-plans { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; }
+.conta-plan { display: grid; gap: .4rem; align-content: start; }
+.conta-plan.popular { border-color: var(--primary); }
+.conta-plan.current { box-shadow: 0 0 0 2px var(--primary); }
+.conta-plan-name { font-size: 1.15rem; }
+.conta-price { font-size: 1.6rem; font-weight: 700; }
+.conta-price small { font-size: .85rem; font-weight: 400; color: var(--muted); }
+.conta-limits, .conta-features { margin: 0; padding-left: 1.1rem; display: grid; gap: .2rem; font-size: .88rem; }
+@media (max-width: 860px) { .conta-top { grid-template-columns: 1fr; } }

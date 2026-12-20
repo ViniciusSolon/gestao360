@@ -29,6 +29,8 @@ import { IndicadoresIndex, Marketing } from './pages/Marketing';
 import { UserForm, Users } from './pages/Users';
 import { CampaignEditor, CampaignsHome, CampaignView, Unsubscribe } from './pages/Campaigns';
 import { Channels } from './pages/Channels';
+import { Conta } from './pages/Conta';
+import { GestaoModule } from './gestao/GestaoModule';
 import { AdminLayout, AdminLogin } from './admin/AdminLayout';
 import { AdminTenants } from './admin/AdminTenants';
 import { AdminTenant } from './admin/AdminTenant';
@@ -99,7 +101,9 @@ createRoot(document.getElementById('root')!).render(
           <Route path="organizacao/usuarios/novo" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />
           <Route path="organizacao/usuarios/:id" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />
           {/* Assinatura saiu do app dos clientes: links antigos voltam para o início */}
-          <Route path="assinatura/*" element={<Navigate to="/app" replace />} />
+          <Route path="conta" element={<AdminOnly><Conta /></AdminOnly>} />
+          <Route path="gestao/*" element={<ManagerOnly><GestaoModule /></ManagerOnly>} />
+          <Route path="assinatura/*" element={<Navigate to="/app/conta" replace />} />
         </Route>
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin" element={<AdminLayout />}>

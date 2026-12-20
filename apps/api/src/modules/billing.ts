@@ -3,7 +3,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Deps } from '../deps.js';
 import { authOf } from '../auth/guards.js';
-import { conflict, notFound } from '../lib/errors.js';
+import { conflict, forbidden, notFound } from '../lib/errors.js';
+import { atLeast } from '../auth/roles.js';
+import { COMBO_DISCOUNT_PCT, monthlyTotal, PLANS, planByDbCode, PRODUCTS } from '../billing/catalog.js';
 import { idempotentExternal } from '../lib/idempotency.js';
 import { audit } from '../lib/limits.js';
 import { sessionOnly } from './common.js';
@@ -27,6 +29,38 @@ export async function billingRoutes(app: FastifyInstance, deps: Deps) {
       const sub = (await c.query('SELECT status, current_period_end FROM subscriptions')).rows[0] ?? null;
       const plans = (await c.query('SELECT code, name, price_cents, max_users, max_leads FROM plans WHERE public ORDER BY price_cents')).rows;
       return { tenant: t, subscription: sub, plans };
+    });
+  });
+
+  /**
+   * "Minha conta": produtos e planos do catálogo, o plano atual e o uso da empresa
+   * (só leitura; contratar e trocar de plano continua com a nossa equipe).
+   */
+  app.get('/billing/account', { preHandler: sessionOnly(deps) }, async (req) => {
+    const a = authOf(req);
+    if (!atLeast(a.role, 'admin')) throw forbidden('Só o dono ou um administrador vê a assinatura');
+    return db.withAuth(a, async (c) => {
+      const t = (await c.query(
+        `SELECT t.status, t.trial_ends_at, t.seats_used, t.leads_count, p.code AS plan_code, p.name AS plan_name, p.price_cents
+           FROM tenants t JOIN plans p ON p.id = t.plan_id`)).rows[0];
+      const sub = (await c.query('SELECT status, current_period_end FROM subscriptions')).rows[0] ?? null;
+      const n = async (sql: string) => (await c.query(sql)).rows[0].n as number;
+      const usage = {
+        users: t.seats_used as number,
+        leads: t.leads_count as number,
+        pipelines: await n('SELECT count(*)::int AS n FROM pipelines'),
+        waNumbers: await n('SELECT count(*)::int AS n FROM wa_numbers'),
+        automations: await n('SELECT count(*)::int AS n FROM automations'),
+      };
+      const current = planByDbCode(t.plan_code);
+      return {
+        tenant: { status: t.status, trialEndsAt: t.trial_ends_at, subscription: sub },
+        // hoje toda empresa tem o Lever Vendas; o Gestão ainda não é vendido
+        subscriptions: [{ product: 'crm', tier: current?.tier ?? null, planName: t.plan_name, priceCents: t.price_cents }],
+        totals: monthlyTotal(current ? { ...current, priceCents: t.price_cents } : null, null),
+        usage,
+        catalog: { products: PRODUCTS, plans: PLANS, comboDiscountPct: COMBO_DISCOUNT_PCT },
+      };
     });
   });
 

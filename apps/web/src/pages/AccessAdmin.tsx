@@ -145,6 +145,7 @@ export function AccessAdmin() {
           </div>
         </section>
       )}
+      <CreditApprovers />
       <WaNumbersAccess />
     </div>
   );
@@ -217,6 +218,53 @@ function WaNumbersAccess() {
         );
       })}
       {save.error && <p className="error" role="alert">{save.error}</p>}
+    </section>
+  );
+}
+
+/**
+ * Quem pode liberar crédito para clientes (Lever Gestão › Cadastros › Clientes), por perfil (cargo).
+ * Ex.: "Financeiro", "Gerente do Financeiro" — os perfis são criados em Usuários › Perfis de acesso.
+ * O proprietário sempre pode.
+ */
+interface CreditProfile { id: string; name: string; role: 'seller' | 'manager' | 'admin'; allowed: boolean; users: number }
+const LEVEL: Record<CreditProfile['role'], string> = { seller: 'Vendedor', manager: 'Gerente', admin: 'Administrador' };
+
+function CreditApprovers() {
+  const { data, error, reload } = useApi<CreditProfile[]>('/access/credit-approvers');
+  const [sel, setSel] = useState<string[]>([]);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { if (data) setSel(data.filter((p) => p.allowed).map((p) => p.id)); }, [data]);
+  const orig = JSON.stringify((data ?? []).filter((p) => p.allowed).map((p) => p.id).sort());
+  const dirty = !!data && orig !== JSON.stringify([...sel].sort());
+  const save = useSubmit(async () => {
+    await api('/access/credit-approvers', { method: 'PUT', body: { profileIds: sel } });
+    await reload();
+    setSaved(true);
+  });
+  return (
+    <section className="card stack" aria-label="Quem libera crédito" style={{ marginTop: '1.5rem' }}>
+      <h2 style={{ margin: 0 }}>💳 Quem libera crédito para clientes</h2>
+      <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
+        Marque os cargos (perfis) que podem definir o limite de crédito dos clientes em Lever Gestão › Cadastros › Clientes.
+        O pedido só passa da primeira fase depois que o crédito for definido. O proprietário sempre pode.
+        Crie cargos como “Financeiro” e “Gerente do Financeiro” em Usuários › Perfis de acesso; para abrir o Lever Gestão,
+        o cargo precisa ter nível Gerente ou acima.
+      </p>
+      {error && <p className="error">{error.message}</p>}
+      {data?.map((p) => (
+        <label key={p.id} className="acc-check">
+          <input type="checkbox" checked={sel.includes(p.id)}
+            onChange={(e) => { setSaved(false); setSel(e.target.checked ? [...sel, p.id] : sel.filter((x) => x !== p.id)); }} />
+          <span>{p.name}</span>
+          <small className="muted">nível {LEVEL[p.role]} · {p.users} usuário{p.users === 1 ? '' : 's'}{p.role === 'seller' ? ' · não abre o Lever Gestão' : ''}</small>
+        </label>
+      ))}
+      {save.error && <p className="error" role="alert">{save.error}</p>}
+      <div className="row end" style={{ gap: '.5rem', alignItems: 'center' }}>
+        {saved && !dirty && <small className="muted" role="status">Salvo.</small>}
+        <button type="button" disabled={!dirty || save.busy} onClick={() => save.run()}>{save.busy ? 'Salvando…' : 'Salvar quem libera crédito'}</button>
+      </div>
     </section>
   );
 }

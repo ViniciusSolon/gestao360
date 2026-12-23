@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
+import { CLIENTES_PATH, CreditBadge } from '../gestao/credito';
 
 /* ---------------------------------------------------------------- tipos */
 
@@ -224,6 +225,7 @@ export function CarteiraDetail() {
           <Scripts cust={cust} />
         </div>
         <div className="grid">
+          <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
           <CycleCard cust={cust} isMgr={isMgr} onChange={reload} />
           <ReasonCard cust={cust} onChange={reload} />
           {isMgr && <ManagerCard cust={cust} users={users.data ?? []} onChange={reload} />}
@@ -231,6 +233,21 @@ export function CarteiraDetail() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Crédito do cliente (definido pelo financeiro em Lever Gestão › Cadastros › Clientes). */
+function CreditCard({ credit, customerId, isMgr }: { credit: any; customerId: string; isMgr: boolean }) {
+  const nav = useNavigate();
+  if (!credit) return null;
+  return (
+    <section className="card stack" aria-label="Crédito do cliente">
+      <h2 style={{ margin: 0, fontSize: '1rem' }}>💳 Crédito</h2>
+      <CreditBadge c={{ status: credit.status, limit: credit.limit_cents, available: credit.available_cents }} />
+      <small className="muted">Usado em pedidos: {brl(credit.used_cents)}</small>
+      {credit.status === 'undefined' && <small className="muted">Os pedidos deste cliente só passam da primeira fase depois que o financeiro definir o crédito.</small>}
+      {isMgr && <button type="button" className="secondary sm" style={{ alignSelf: 'flex-start' }} onClick={() => nav(`${CLIENTES_PATH}?c=${customerId}`)}>{credit.status === 'undefined' ? 'Definir crédito' : 'Ver crédito'} →</button>}
+    </section>
   );
 }
 

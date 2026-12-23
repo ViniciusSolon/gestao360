@@ -14,6 +14,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import { guard, idParam, params } from './common.js';
+import { creditStatus, creditUsedSql } from './credit.js';
 
 const MAX_STAGES = 30;
 const stageName = z.string().trim().min(1, 'Informe o nome da fase').max(60);
@@ -122,10 +123,13 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
       const r = await c.query(
         `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at,
                 p.id AS proposal_id, p.number, p.total_cents, p.decided_at,
-                p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name
+                p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name,
+                cu.id AS customer_id, cu.name AS customer_name, cu.credit_limit_cents,
+                CASE WHEN cu.id IS NULL THEN 0 ELSE ${creditUsedSql('cu')} END AS credit_used_cents
            FROM orders o
            JOIN proposals p ON p.id = o.proposal_id
            JOIN leads l ON l.id = p.lead_id
+           LEFT JOIN customers cu ON cu.id = l.customer_id
            LEFT JOIN order_stages st ON st.id = o.stage_id
            LEFT JOIN users u ON u.id = p.owner_id
           WHERE ($1::uuid IS NULL OR o.stage_id = $1)
@@ -134,7 +138,30 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
           ORDER BY coalesce(p.decided_at, o.created_at) DESC, p.number DESC ${pg.sql}`,
         [f.stageId ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null, f.q ?? null],
       );
-      return pageRows(reply, r.rows, pg);
+      const rows = r.rows.map((x) => {
+        const limit = x.credit_limit_cents === null ? null : Number(x.credit_limit_cents);
+        const used = Number(x.credit_used_cents);
+        return { ...x, credit_limit_cents: limit, credit_used_cents: used, credit_available_cents: limit === null ? null : limit - used, credit_status: creditStatus(limit) };
+      });
+      return pageRows(reply, rows, pg);
+    });
+  });
+
+  /**
+   * Garante o cadastro do cliente do pedido (Cadastros › Clientes) e devolve o id dele.
+   * Pedidos antigos podem ter o lead sem cliente ligado; o cliente nasce com os dados do lead.
+   */
+  app.post('/orders/:id/customer', { preHandler: guard(deps, 'manager') }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    return db.withAuth(a, async (c) => {
+      const o = (await c.query(
+        `SELECT p.id AS proposal_id, l.customer_id FROM orders o JOIN proposals p ON p.id = o.proposal_id JOIN leads l ON l.id = p.lead_id WHERE o.id = $1`, [id],
+      )).rows[0];
+      if (!o) throw notFound('Pedido não encontrado');
+      if (o.customer_id) return { customerId: o.customer_id };
+      const r = await c.query('SELECT carteira_register_sale($1) AS id', [o.proposal_id]);
+      return { customerId: r.rows[0].id };
     });
   });
 
@@ -146,6 +173,18 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
     return db.withAuth(a, async (c) => {
       const st = (await c.query('SELECT id, name FROM order_stages WHERE id = $1', [stageId])).rows[0];
       if (!st) throw unprocessable('Fase inválida', 'invalid_stage');
+      // Só sai da primeira fase com o crédito do cliente definido (0 também vale; o valor não trava)
+      const first = (await c.query('SELECT id FROM order_stages ORDER BY position, created_at LIMIT 1')).rows[0]?.id;
+      if (stageId !== first) {
+        const cr = (await c.query(
+          `SELECT cu.id AS customer_id, cu.credit_limit_cents FROM orders o JOIN proposals p ON p.id = o.proposal_id
+             JOIN leads l ON l.id = p.lead_id LEFT JOIN customers cu ON cu.id = l.customer_id WHERE o.id = $1`, [id],
+        )).rows[0];
+        if (!cr) throw notFound('Pedido não encontrado');
+        if (cr.credit_limit_cents === null) {
+          throw unprocessable('Defina o crédito do cliente antes de avançar o pedido (Cadastros › Clientes). Pode ser zero.', 'credit_required');
+        }
+      }
       const r = await c.query('UPDATE orders SET stage_id = $2, updated_at = now() WHERE id = $1 RETURNING id, stage_id', [id, stageId]);
       if (!r.rowCount) throw notFound('Pedido não encontrado');
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.stage_changed', targetId: id, metadata: { stage: st.name } });

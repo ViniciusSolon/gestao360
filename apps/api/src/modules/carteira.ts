@@ -12,6 +12,7 @@ import {
   type CycleInfo,
 } from '../lib/carteira.js';
 import { featureGuard, guard, idParam, optionalText, params } from './common.js';
+import { canSetCredit, creditStatus, creditUsedSql } from './credit.js';
 
 const cnpjField = z
   .string()
@@ -230,7 +231,15 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
       const leads = (await c.query(
         `SELECT l.id, l.name, l.status, l.value_cents, l.created_at FROM leads l WHERE l.customer_id = $1 ORDER BY l.created_at DESC LIMIT 50`, [id],
       )).rows;
-      return { ...row, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
+      const cr = (await c.query(
+        `SELECT cu.credit_limit_cents, cu.credit_set_at, ${creditUsedSql('cu')} AS used FROM customers cu WHERE cu.id = $1`, [id],
+      )).rows[0];
+      const limit = cr.credit_limit_cents === null ? null : Number(cr.credit_limit_cents);
+      const credit = {
+        status: creditStatus(limit), limit_cents: limit, used_cents: Number(cr.used),
+        available_cents: limit === null ? null : limit - Number(cr.used), set_at: cr.credit_set_at, can_set: await canSetCredit(c),
+      };
+      return { ...row, credit, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
     });
   });
 

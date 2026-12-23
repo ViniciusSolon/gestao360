@@ -1391,3 +1391,10 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .fases-list li { padding: .35rem .6rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .order-card { border-left: 3px solid var(--ok-fg); }
 .order-card .pc-total { font-weight: 700; font-size: 1rem; }
+
+/* Crédito do cliente (Lever Gestão) */
+.credit-granted { display: inline-flex; flex-direction: column; gap: .1rem; align-items: flex-start; }
+.credit-granted small { font-size: .74rem; }
+.credit-neg { color: var(--bad-fg); }
+.order-credit { margin-top: .25rem; }
+tr.row-focus td { background: var(--primary-soft); }

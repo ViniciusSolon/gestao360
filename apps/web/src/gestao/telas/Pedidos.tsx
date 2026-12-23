@@ -4,13 +4,16 @@ import { api, brl, can, dateBR, formatCnpj, useApi, usePagedApi, useSubmit } fro
 import { LoadMore } from '../../lib/LoadMore';
 import { useSession } from '../../lib/session';
 import { WaButton } from '../../lib/whatsapp';
+import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
 
 interface Fase { id: string; name: string; position: number }
 interface Pedido {
   id: string; stage_id: string | null; stage_name: string | null; created_at: string;
   proposal_id: string; number: number; total_cents: string; decided_at: string | null;
   lead_id: string; lead_name: string; company: string | null; cnpj: string | null; phone: string | null; owner_name: string | null;
+  customer_id: string | null; credit_status: CreditStatus; credit_limit_cents: number | null; credit_available_cents: number | null;
 }
+const creditOf = (p: Pedido) => ({ status: p.credit_status, limit: p.credit_limit_cents, available: p.credit_available_cents });
 
 type View = 'lista' | 'kanban';
 const VIEW_KEY = 'lever.pedidos.view';
@@ -152,7 +155,7 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
     <div className="table-wrap">
       <table className="pedidos">
         <thead>
-          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Tipo</th><th>Status</th><th className="num">Valor</th></tr>
+          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Status</th><th className="num">Valor</th></tr>
         </thead>
         <tbody>
           {list.map((p) => (
@@ -164,7 +167,12 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
                 {p.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(p.cnpj)}</div>}
               </td>
               <td><span className="badge sent">{p.stage_name ?? first.name}</span></td>
-              <td>Pedido</td>
+              <td>
+                <div className="row wrap" style={{ gap: '.35rem' }}>
+                  <CreditBadge c={creditOf(p)} />
+                  <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
+                </div>
+              </td>
               <td><span className="badge draft">Pendente</span></td>
               <td className="num">{brl(p.total_cents)}</td>
             </tr>
@@ -228,8 +236,10 @@ function Kanban({ fases, rows, onMoved }: { fases: Fase[]; rows: Pedido[]; onMov
                   <Link to={`/app/leads/${p.lead_id}`} className="s" draggable={false}>{p.company || p.lead_name}</Link>
                   {p.cnpj && <div className="s cnpj">CNPJ {formatCnpj(p.cnpj)}</div>}
                   <div className="s">{p.owner_name ?? 'sem responsável'}</div>
+                  <div className="order-credit"><CreditBadge c={creditOf(p)} /></div>
                   <div className="lead-actions">
                     <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" draggable={false}>Abrir →</Link>
+                    <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
                     <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} />
                   </div>
                 </div>

@@ -52,7 +52,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'financeiro.regua', label: 'Régua', path: 'financeiro/regua', plano: 'Pro', desc: 'Régua de cobrança: lembretes antes e depois do vencimento.', integra: 'Envia pelo WhatsApp e e-mail do Atendimento.' },
   ] },
   { key: 'cadastros', label: 'Cadastros', icon: '🗂', items: [
-    { key: 'cadastros.clientes', label: 'Clientes', path: 'cadastros/clientes', plano: 'Starter', desc: 'Dados fiscais e de cobrança dos clientes.', integra: 'Mesmo cliente da Carteira do CRM (um cadastro só).' },
+    { key: 'cadastros.clientes', label: 'Clientes', path: 'cadastros/clientes', plano: 'Starter', desc: 'Clientes que viraram pedido, com o limite de crédito definido pelo financeiro.', integra: 'Mesmo cliente da Carteira do CRM (um cadastro só); o lead entra aqui quando vira pedido.' },
     { key: 'cadastros.fornecedores', label: 'Fornecedores', path: 'cadastros/fornecedores', plano: 'Starter', desc: 'Fornecedores com CNPJ, contatos e condições.' },
     { key: 'cadastros.servicos', label: 'Serviços', path: 'cadastros/servicos', plano: 'Starter', desc: 'Serviços prestados, com código e alíquota.' },
     { key: 'cadastros.cnae', label: 'CNAE', path: 'cadastros/cnae', plano: 'Starter', desc: 'Atividades da empresa para a nota de serviço.' },

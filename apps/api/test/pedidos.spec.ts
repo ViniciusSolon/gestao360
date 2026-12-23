@@ -78,6 +78,8 @@ describe('Pedidos e fases do pedido', () => {
     await sale(s, l1.id);
     const p2 = await sale(s, l2.id);
     const o2 = (await orders(s)).find((x) => x.proposal_id === p2.id);
+    // regra da 053: o pedido só sai da 1ª fase com o crédito do cliente definido (0 vale)
+    expect((await call(t.app, s, 'PUT', `/api/gestao/customers/${o2.customer_id}/credit`, { creditCents: 0 })).statusCode).toBe(200);
     const r = await call(t.app, s, 'POST', `/api/orders/${o2.id}/stage`, { stageId: b.id });
     expect(r.statusCode, r.body).toBe(200);
     expect((await orders(s, `?stageId=${b.id}`)).map((x) => x.lead_name)).toEqual(['Loja Centro']);
@@ -99,6 +101,10 @@ describe('Pedidos e fases do pedido', () => {
     const seen = await orders(seller);
     expect(seen.map((x) => x.lead_name)).toEqual(['Do vendedor']);
     const other = (await orders(s)).find((x) => x.lead_name === 'Do dono');
+    // regra da 053: crédito definido (0 vale) para os pedidos poderem sair da 1ª fase
+    for (const o of await orders(s)) {
+      expect((await call(t.app, s, 'PUT', `/api/gestao/customers/${o.customer_id}/credit`, { creditCents: 0 })).statusCode).toBe(200);
+    }
     expect((await call(t.app, seller, 'POST', `/api/orders/${other.id}/stage`, { stageId: b.id })).statusCode).toBe(404);
     expect((await call(t.app, seller, 'POST', `/api/orders/${seen[0].id}/stage`, { stageId: b.id })).statusCode).toBe(200);
     expect((await orders(s)).find((x) => x.lead_name === 'Do dono').stage_id).toBe(a.id);

@@ -48,7 +48,11 @@ describe('Custo do produto', () => {
 
   it('custo e margem nunca vão para a proposta: tela, lista, textos de envio e dados do PDF/link do cliente', async () => {
     const s = await signup(t.app);
-    const prod = await createProduct(t.app, s, { priceCents: 10000, costCents: 6543 });
+    // Valores com sequência de 9-10 dígitos: não aparecem por acaso em timestamps (microssegundos têm 6 dígitos),
+    // UUIDs, telefones ou tokens — senão a busca no JSON falha de forma intermitente.
+    const priceCents = 1_999_999_999; // R$ 19.999.999,99
+    const costCents = 987_654_321; // R$ 9.876.543,21
+    const prod = await createProduct(t.app, s, { priceCents, costCents });
     const lead = await createLead(t.app, s, { phone: '+5521969252843', email: 'cliente@exemplo.com' });
     const created = await call(t.app, s, 'POST', '/api/proposals', { leadId: lead.id, items: [{ productId: prod.id, quantity: 2 }] }, { 'idempotency-key': randomUUID() });
     expect(created.statusCode).toBe(201);
@@ -67,7 +71,24 @@ describe('Custo do produto', () => {
     const pdf = await call(t.app, s, 'GET', `/api/proposals/${p.id}/pdf`);
     expect(pdf.statusCode).toBe(200);
     const all = JSON.stringify(outputs);
-    expect(all).toContain('10000'); // o preço está lá
-    for (const leak of ['6543', '65,43', '65.43', '3457', '34,57', 'cost', 'custo', 'margin', 'margem']) expect(all.toLowerCase()).not.toContain(leak);
+    expect(all).toContain(String(priceCents)); // o preço está lá
+    // custo e margem (unitários e do item com quantidade 2), em centavos e formatados
+    const money = (c: number) => {
+      const reais = Math.floor(c / 100);
+      const cents = String(c % 100).padStart(2, '0');
+      return [String(c), `${reais},${cents}`, `${reais}.${cents}`, `${reais.toLocaleString('pt-BR')},${cents}`];
+    };
+    const marginCents = priceCents - costCents;
+    const leaks = [costCents, marginCents, costCents * 2, marginCents * 2].flatMap(money);
+    const lower = all.toLowerCase();
+    for (const leak of [...leaks, 'cost', 'custo', 'margin', 'margem']) expect(lower).not.toContain(leak);
+    // além do texto, nenhuma chave sensível em nenhum nível dos objetos
+    const keys = new Set<string>();
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { keys.add(k.toLowerCase()); walk(x); }
+    };
+    walk(outputs);
+    for (const k of keys) expect(k).not.toMatch(/cost|custo|margin|margem/);
   });
 });

@@ -1434,6 +1434,9 @@ tr.row-focus td { background: var(--primary-soft); }
     transition: transform .28s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .28s;
     box-shadow: 0 0 40px rgb(0 0 0 / .35); border-right: 1px solid var(--border);
   }
+  /* Gaveta tem a altura da tela e rola: nenhum item encolhe quando os grupos abertos passam da altura */
+  .side > * { flex-shrink: 0; }
+  .side .module-switch { overflow: visible; }
   .drawer-open .side { transform: none; visibility: visible; transition: transform .28s cubic-bezier(.2, .8, .2, 1); }
   .side .drawer-close { position: absolute; top: calc(env(safe-area-inset-top) + .45rem); right: .5rem; }
   .side .brand { font-size: 1.15rem; padding-right: 48px; }

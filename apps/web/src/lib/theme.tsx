@@ -12,6 +12,7 @@ export function useTheme() {
   const [theme, setTheme] = useState<Theme>(currentTheme);
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#ffffff' : '#161830');
     try { localStorage.setItem(KEY, theme); } catch { /* sem armazenamento: vale só nesta visita */ }
   }, [theme]);
   return { theme, toggle: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')) };

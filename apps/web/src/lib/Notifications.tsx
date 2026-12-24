@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, dateTimeBR } from './api';
+import { Icon } from './icons';
 
 interface Note {
   id: number; title: string; body: string | null; leadId: string | null; leadName: string | null;
@@ -8,7 +9,7 @@ interface Note {
 }
 
 /** Sino de notificações (hoje vindas da ação "Enviar notificação" das automações). Atualiza a cada minuto. */
-export function NotificationBell() {
+export function NotificationBell({ compact = false }: { compact?: boolean }) {
   const [data, setData] = useState<{ unread: number; notifications: Note[] } | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -23,11 +24,11 @@ export function NotificationBell() {
   }, [load]);
   useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const h = (e: PointerEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    document.addEventListener('mousedown', h);
+    document.addEventListener('pointerdown', h);
     document.addEventListener('keydown', k);
-    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
+    return () => { document.removeEventListener('pointerdown', h); document.removeEventListener('keydown', k); };
   }, [open]);
   const markAll = async () => {
     await api('/notifications/read', { method: 'POST', body: {} }).catch(() => undefined);
@@ -38,10 +39,10 @@ export function NotificationBell() {
   };
   const unread = data?.unread ?? 0;
   return (
-    <div className="notif" ref={box}>
-      <button type="button" className="secondary notif-btn" aria-expanded={open} aria-haspopup="dialog"
+    <div className={`notif${compact ? ' compact' : ''}`} ref={box}>
+      <button type="button" className={compact ? 'tap-icon notif-btn' : 'secondary notif-btn'} aria-expanded={open} aria-haspopup="dialog"
         aria-label={unread ? `Notificações: ${unread} não lidas` : 'Notificações'} onClick={() => { setOpen((o) => !o); if (!open) load(); }}>
-        🔔 Notificações{unread > 0 && <span className="notif-count">{unread > 99 ? '99+' : unread}</span>}
+        {compact ? <Icon name="bell" /> : '🔔 Notificações'}{unread > 0 && <span className="notif-count">{unread > 99 ? '99+' : unread}</span>}
       </button>
       {open && (
         <div className="card notif-pop" role="dialog" aria-label="Notificações">

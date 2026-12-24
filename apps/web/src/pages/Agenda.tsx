@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, can, useApi, usePagedApi, useSubmit } from '../lib/api';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
+import { useIsMobile } from '../lib/useMedia';
 
 // ---------------------------------------------------------------------------
 // Tipos e calendários (um por tipo de atividade)
@@ -69,6 +70,10 @@ export function Agenda() {
   const [showDone, setShowDone] = useState<boolean>(() => pref('agenda-done', true));
   const [editing, setEditing] = useState<{ act?: Act; date?: Date } | null>(null);
   const [opened, setOpened] = useState<Act | null>(null);
+  // Celular: mês compacto (pontos) + lista do dia escolhido; filtros recolhidos
+  const mobile = useIsMobile();
+  const [selDay, setSelDay] = useState(() => startOfDay(new Date()));
+  const [filtersOpen, setFiltersOpen] = useState(false);
   useEffect(() => save('agenda-view', view), [view]);
   useEffect(() => save('agenda-hidden', hidden), [hidden]);
   useEffect(() => save('agenda-done', showDone), [showDone]);
@@ -131,7 +136,13 @@ export function Agenda() {
 
   return (
     <div className="agenda">
-      <aside className="cal-side">
+      <aside className={`cal-side${filtersOpen ? ' open' : ''}`}>
+        <button type="button" className="secondary cal-filters-toggle" aria-expanded={filtersOpen} aria-controls="cal-filters" onClick={() => setFiltersOpen((o) => !o)}>
+          <span>Calendários</span>
+          <span className="muted">{CALS.length - hidden.length} de {CALS.length}{showDone ? '' : ' · sem concluídas'}{noDate.length ? ` · ${noDate.length} sem data` : ''}</span>
+          <span className="chev" aria-hidden>▾</span>
+        </button>
+        <div className="cal-filters" id="cal-filters">
         <div className="cal-side-head">
           <b>Calendários</b>
           <button type="button" className="icon-btn" aria-label="Novo evento" onClick={() => setEditing({ date: cursor })}>+</button>
@@ -162,6 +173,7 @@ export function Agenda() {
             </div>
           </>
         )}
+        </div>
       </aside>
 
       <section className="cal-main">
@@ -183,7 +195,9 @@ export function Agenda() {
                 <button key={v} type="button" className={view === v ? 'on' : ''} aria-pressed={view === v} onClick={() => setView(v)}>{l}</button>
               ))}
             </div>
-            <button type="button" className="btn-new-ev" onClick={() => setEditing({ date: cursor })}>+ Novo evento</button>
+            <button type="button" className="btn-new-ev" onClick={() => setEditing({ date: mobile && view === 'month' ? selDay : cursor })} aria-label="Novo evento">
+              <span aria-hidden>+</span><span className="btn-new-ev-lbl"> Novo evento</span>
+            </button>
           </div>
         </div>
         {(error || reschedule.error) && <p className="error">{error?.message ?? reschedule.error}</p>}
@@ -197,12 +211,16 @@ export function Agenda() {
               return (
                 <div
                   key={d.toISOString()}
-                  className={`cal-cell ${out ? 'out' : ''} ${sameDay(d, today) ? 'today' : ''}`}
-                  onClick={() => setEditing({ date: d })}
+                  className={`cal-cell ${out ? 'out' : ''} ${sameDay(d, today) ? 'today' : ''} ${mobile && sameDay(d, selDay) ? 'sel' : ''}`}
+                  onClick={() => (mobile ? setSelDay(d) : setEditing({ date: d }))}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => dropOnDay(e, d)}
                 >
-                  <button type="button" className="cal-daynum" onClick={(e) => { e.stopPropagation(); goDay(d); }} aria-label={`Ver o dia ${d.toLocaleDateString('pt-BR')}`}>{d.getDate()}</button>
+                  <button type="button" className="cal-daynum" onClick={(e) => { e.stopPropagation(); if (mobile) setSelDay(d); else goDay(d); }}
+                    aria-label={`${mobile ? 'Escolher' : 'Ver'} o dia ${d.toLocaleDateString('pt-BR')}${evs.length ? ` (${evs.length} evento${evs.length > 1 ? 's' : ''})` : ''}`} aria-pressed={mobile ? sameDay(d, selDay) : undefined}>{d.getDate()}</button>
+                  {mobile && !!evs.length && (
+                    <span className="cal-dots" aria-hidden>{evs.slice(0, 4).map((a) => <i key={a.id} style={{ background: CAL[a.type].color }} />)}</span>
+                  )}
                   <div className="cal-evs">
                     {evs.slice(0, 3).map((a) => chip(a, true))}
                     {evs.length > 3 && <button type="button" className="ev-more" onClick={(e) => { e.stopPropagation(); goDay(d); }}>+{evs.length - 3} mais</button>}
@@ -211,7 +229,18 @@ export function Agenda() {
               );
             })}
           </div>
-        ) : (
+        ) : null}
+        {view === 'month' && mobile && (
+          <section className="cal-daylist" aria-label={`Eventos de ${selDay.toLocaleDateString('pt-BR')}`}>
+            <div className="row between">
+              <h2>{cap(selDay.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }))}</h2>
+              <button type="button" className="secondary sm" onClick={() => goDay(selDay)}>Ver dia</button>
+            </div>
+            {(byDay.get(ymd(selDay)) ?? []).map((a) => chip(a))}
+            {!(byDay.get(ymd(selDay)) ?? []).length && <p className="muted">Nada marcado neste dia.</p>}
+          </section>
+        )}
+        {view !== 'month' && (
           <TimeGrid days={days} byDay={byDay} today={today} chip={chip} onSlot={(d, h) => setEditing({ date: new Date(d.getFullYear(), d.getMonth(), d.getDate(), h) })}
             onDrop={dropOnDay} onDayClick={goDay} single={view === 'day'} />
         )}

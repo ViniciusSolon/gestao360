@@ -143,19 +143,19 @@ export function Users() {
 
           {view === 'list' ? (
             <div className="users-table">
-              <table>
+              <table className="rtable users-rtable">
                 <thead><tr><th /><th>Nome</th><th>Perfil</th><th>Squads</th><th>Celular</th><th>E-mail</th><th>Status</th><th /></tr></thead>
                 <tbody>
                   {list.map((u) => (
                     <tr key={u.id}>
                       <td className="av"><Avatar user={u} /></td>
-                      <td><Link to={`/app/organizacao/usuarios/${u.id}`} className="uname">{u.name}</Link>{u.department_name && <small className="muted">{u.department_name}</small>}</td>
-                      <td>{u.profile_name ?? (u.role === 'owner' ? ROLE_LABEL.owner : '—')}</td>
-                      <td>{u.squads.map((s) => <span key={s.id} className="chip">{s.name}</span>)}</td>
-                      <td>{u.mobile ? fmtPhone(u.mobile) : <span className="warn-text">⚠ Sem celular</span>}</td>
-                      <td><a href={`mailto:${u.email}`} title={u.email} aria-label={`E-mail de ${u.name}: ${u.email}`} className="mail-icon">✉</a></td>
-                      <td><span className={`st st-${u.status}`}>{STATUS_LABEL[u.status]}</span></td>
-                      <td>{menu(u)}</td>
+                      <td className="cell-main"><Link to={`/app/organizacao/usuarios/${u.id}`} className="uname">{u.name}</Link>{u.department_name && <small className="muted">{u.department_name}</small>}</td>
+                      <td data-label="Perfil">{u.profile_name ?? (u.role === 'owner' ? ROLE_LABEL.owner : '—')}</td>
+                      <td data-label="Squads">{u.squads.map((s) => <span key={s.id} className="chip">{s.name}</span>)}</td>
+                      <td data-label="Celular">{u.mobile ? fmtPhone(u.mobile) : <span className="warn-text">⚠ Sem celular</span>}</td>
+                      <td data-label="E-mail"><a href={`mailto:${u.email}`} title={u.email} aria-label={`E-mail de ${u.name}: ${u.email}`} className="mail-icon">✉</a></td>
+                      <td data-label="Status"><span className={`st st-${u.status}`}>{STATUS_LABEL[u.status]}</span></td>
+                      <td className="cell-menu">{menu(u)}</td>
                     </tr>
                   ))}
                   {users.data && !list.length && <tr><td colSpan={8} className="muted">Nenhum usuário com estes filtros.</td></tr>}

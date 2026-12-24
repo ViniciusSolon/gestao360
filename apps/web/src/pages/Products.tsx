@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, brl, can, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
+import { useIsMobile } from '../lib/useMedia';
 
 interface Product {
   id: string; sku: string; name: string; ncm: string | null; price_cents: string; tax_rate_bp: number;
@@ -133,6 +134,9 @@ export function Products() {
   const [newFile, setNewFile] = useState<File | null>(null);
   const [newPreview, setNewPreview] = useState<string | null>(null);
   const newInput = useRef<HTMLInputElement>(null);
+  // Celular: o cadastro fica recolhido atrás de "+ Novo produto" para a lista aparecer primeiro
+  const mobile = useIsMobile();
+  const [formOpen, setFormOpen] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
 
   // Prévia via data: (a CSP do site já permite; não precisa liberar blob:)
@@ -152,6 +156,7 @@ export function Products() {
     });
     setF(empty);
     setTax(EMPTY_TAX);
+    setFormOpen(false);
     try {
       if (newFile) await uploadImage(p.id, newFile);
     } finally {
@@ -172,8 +177,11 @@ export function Products() {
 
   return (
     <div>
-      <h1>Catálogo de produtos</h1>
-      {editable && (
+      <div className="row between page-head">
+        <h1>Catálogo de produtos</h1>
+        {editable && mobile && !formOpen && <button type="button" onClick={() => setFormOpen(true)}>+ Novo produto</button>}
+      </div>
+      {editable && (!mobile || formOpen) && (
         <form className="card form-grid" onSubmit={submit.run} style={{ marginBottom: '1rem' }}>
           <div className="photo-field">
             <span className="photo-label">Foto</span>
@@ -182,16 +190,19 @@ export function Products() {
             </button>
             <input ref={newInput} type="file" accept={ACCEPT} hidden onChange={(e) => pickNew(e.target.files?.[0])} />
           </div>
-          <label>SKU<input required value={f.sku} onChange={set('sku')} /></label>
+          <label>SKU<input required autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.sku} onChange={set('sku')} /></label>
           <label>Nome<input required value={f.name} onChange={set('name')} /></label>
           <label>Preço (R$)<input required inputMode="decimal" value={f.price} onChange={set('price')} /></label>
-          <label>NCM<input pattern="[0-9]{8}" value={f.ncm} onChange={set('ncm')} placeholder="8 dígitos" /></label>
+          <label>NCM<input pattern="[0-9]{8}" inputMode="numeric" value={f.ncm} onChange={set('ncm')} placeholder="8 dígitos" /></label>
           <label title="Só gerentes, administradores e o proprietário veem o custo">Custo (R$) <small className="muted">· não aparece para vendedores</small><input inputMode="decimal" value={f.cost} onChange={set('cost')} placeholder="opcional" /></label>
           <div className="tax-section">
             <button type="button" className="secondary" aria-expanded={showTax} onClick={() => setShowTax(!showTax)}>{showTax ? '▾' : '▸'} Impostos (atuais e reforma tributária)</button>
             {showTax && <TaxFields t={tax} onChange={setTax} />}
           </div>
-          <div className="row" style={{ alignSelf: 'end' }}><button disabled={submit.busy}>{submit.busy ? 'Salvando…' : 'Adicionar'}</button></div>
+          <div className="row" style={{ alignSelf: 'end' }}>
+            <button disabled={submit.busy}>{submit.busy ? 'Salvando…' : 'Adicionar'}</button>
+            {mobile && <button type="button" className="secondary" onClick={() => setFormOpen(false)}>Cancelar</button>}
+          </div>
           {submit.error && <div className="error">{submit.error}</div>}
         </form>
       )}
@@ -199,16 +210,16 @@ export function Products() {
         <input type="search" placeholder="Buscar por nome ou SKU" aria-label="Buscar produto por nome ou SKU" value={q} onChange={(e) => setQ(e.target.value)} />
         {data && <span className="muted">{visible.length === data.length ? `${data.length} produtos` : `${visible.length} de ${data.length} produtos`}</span>}
       </div>
-      <table>
+      <table className="rtable prod-table">
         <thead><tr><th>Foto</th><th>SKU</th><th>Produto</th><th>NCM</th><th className="num">Preço</th><th>Impostos</th>{editable && <th className="num" title="Visível só para gerentes, administradores e o proprietário">Custo · margem</th>}<th>Status</th></tr></thead>
         <tbody>
           {visible.map((p) => (
             <tr key={p.id}>
-              <td><ProductPhoto p={p} editable={editable} onChanged={reload} /></td>
-              <td>{p.sku}</td><td>{p.name}</td><td>{p.ncm ?? '—'}</td>
-              <td className="num">{brl(p.price_cents)}</td><td><TaxCell p={p} editable={editable} onChanged={reload} /></td>
-              {editable && <td className="num"><CostCell p={p} onChanged={reload} /></td>}
-              <td>{editable ? <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button> : p.active ? 'Ativo' : 'Inativo'}</td>
+              <td className="cell-photo"><ProductPhoto p={p} editable={editable} onChanged={reload} /></td>
+              <td className="cell-kicker">{p.sku}</td><td className="cell-main">{p.name}</td><td data-label="NCM">{p.ncm ?? '—'}</td>
+              <td className="num" data-label="Preço">{brl(p.price_cents)}</td><td data-label="Impostos"><TaxCell p={p} editable={editable} onChanged={reload} /></td>
+              {editable && <td className="num" data-label="Custo · margem"><CostCell p={p} onChanged={reload} /></td>}
+              <td data-label="Status">{editable ? <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button> : p.active ? 'Ativo' : 'Inativo'}</td>
             </tr>
           ))}
           {data && !visible.length && <tr><td colSpan={editable ? 8 : 7} className="muted">Nenhum produto encontrado para “{q}”.</td></tr>}

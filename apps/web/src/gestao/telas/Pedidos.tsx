@@ -153,28 +153,28 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
   const total = list.reduce((a, p) => a + Number(p.total_cents), 0);
   return (
     <div className="table-wrap">
-      <table className="pedidos">
+      <table className="pedidos rtable">
         <thead>
           <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Status</th><th className="num">Valor</th></tr>
         </thead>
         <tbody>
           {list.map((p) => (
             <tr key={p.id}>
-              <td>{dateBR(p.decided_at ?? p.created_at)}</td>
-              <td><Link to={`/app/propostas/${p.proposal_id}`}>{p.number}</Link></td>
-              <td>
+              <td data-label="Data">{dateBR(p.decided_at ?? p.created_at)}</td>
+              <td className="cell-kicker"><Link to={`/app/propostas/${p.proposal_id}`}>{p.number}</Link></td>
+              <td className="cell-main">
                 <Link to={`/app/leads/${p.lead_id}`}>{p.company || p.lead_name}</Link>
                 {p.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(p.cnpj)}</div>}
               </td>
-              <td><span className="badge sent">{p.stage_name ?? first.name}</span></td>
-              <td>
+              <td data-label="Fase"><span className="badge sent">{p.stage_name ?? first.name}</span></td>
+              <td data-label="Crédito" className="cell-wide">
                 <div className="row wrap" style={{ gap: '.35rem' }}>
                   <CreditBadge c={creditOf(p)} />
                   <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
                 </div>
               </td>
-              <td><span className="badge draft">Pendente</span></td>
-              <td className="num">{brl(p.total_cents)}</td>
+              <td data-label="Status"><span className="badge draft">Pendente</span></td>
+              <td className="num cell-total">{brl(p.total_cents)}</td>
             </tr>
           ))}
           {!loading && !list.length && <tr><td colSpan={7} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}

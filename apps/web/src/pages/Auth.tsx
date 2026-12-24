@@ -16,6 +16,10 @@ export function AuthPage(_props: { mode: 'login' }) {
   });
 
   return (
+    <>
+    <Link to="/" className="auth-brand" aria-label="Lever 360: página inicial">
+      <img src="/icons/icon.svg" alt="" width={40} height={40} /> <span>Lever 360</span>
+    </Link>
     <div className="auth card">
       <h1>Entrar</h1>
       <form className="stack" onSubmit={submit.run}>
@@ -29,6 +33,7 @@ export function AuthPage(_props: { mode: 'login' }) {
         Ainda não tem acesso? Peça ao responsável pela sua empresa, ou fale com a nossa equipe.
       </p>
     </div>
+    </>
   );
 }
 

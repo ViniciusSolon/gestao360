@@ -149,7 +149,7 @@ function LeadInfo({ lead, onSaved }: { lead: any; onSaved: () => void }) {
         <div className="form-grid">
           <label>Nome<input required maxLength={160} value={f.name} onChange={set('name')} /></label>
           <label>Empresa<input maxLength={160} value={f.company} onChange={set('company')} /></label>
-          <label>CNPJ<input value={f.cnpj} onChange={(e) => setF((x) => ({ ...x, cnpj: maskCnpj(e.target.value) }))} placeholder="00.000.000/0000-00" /></label>
+          <label>CNPJ<input autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.cnpj} onChange={(e) => setF((x) => ({ ...x, cnpj: maskCnpj(e.target.value) }))} placeholder="00.000.000/0000-00" /></label>
           <label>E-mail<input type="email" maxLength={200} value={f.email} onChange={set('email')} placeholder="nome@empresa.com.br" /></label>
           <label>Telefone<input type="tel" maxLength={40} value={f.phone} onChange={set('phone')} placeholder="(21) 99999-9999" /></label>
           <label>Fonte

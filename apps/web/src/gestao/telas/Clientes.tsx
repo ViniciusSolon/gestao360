@@ -60,30 +60,30 @@ export function Clientes() {
       )}
       {error && <div className="error" role="alert">{error.message}</div>}
       <div className="table-wrap">
-        <table className="pedidos">
+        <table className="pedidos rtable">
           <thead>
             <tr><th>Cliente</th><th>Contato</th><th>Responsável</th><th className="num">Pedidos</th><th>Crédito</th><th className="num">Usado</th><th className="num">Disponível</th><th /></tr>
           </thead>
           <tbody>
             {data?.customers.map((c) => (
               <tr key={c.id} id={`cli-${c.id}`} className={focus === c.id ? 'row-focus' : ''}>
-                <td>
+                <td className="cell-main">
                   <Link to={`/app/carteira/${c.id}`}>{c.name}</Link>
                   {c.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(c.cnpj)}</div>}
                 </td>
-                <td style={{ fontSize: '.85rem' }}>
+                <td data-label="Contato" className="cell-wide" style={{ fontSize: '.85rem' }}>
                   {c.contact_name && <div>{c.contact_name}</div>}
                   {c.email && <div className="muted">{c.email}</div>}
                   {c.phone && <div className="muted">{c.phone}</div>}
                 </td>
-                <td>{c.owner_name ?? <span className="muted">sem responsável</span>}</td>
-                <td className="num">{c.orders}</td>
-                <td><CreditBadge c={{ status: c.credit_status, limit: c.credit_limit_cents, available: c.credit_available_cents }} compact /></td>
-                <td className="num">{brl(c.credit_used_cents)}</td>
-                <td className={`num ${c.credit_available_cents !== null && c.credit_available_cents < 0 ? 'credit-neg' : ''}`}>
+                <td data-label="Responsável">{c.owner_name ?? <span className="muted">sem responsável</span>}</td>
+                <td className="num" data-label="Pedidos">{c.orders}</td>
+                <td data-label="Crédito"><CreditBadge c={{ status: c.credit_status, limit: c.credit_limit_cents, available: c.credit_available_cents }} compact /></td>
+                <td className="num" data-label="Usado">{brl(c.credit_used_cents)}</td>
+                <td data-label="Disponível" className={`num ${c.credit_available_cents !== null && c.credit_available_cents < 0 ? 'credit-neg' : ''}`}>
                   {c.credit_available_cents === null ? '—' : brl(c.credit_available_cents)}
                 </td>
-                <td>
+                <td className="cell-wide">
                   <button type="button" className={c.credit_status === 'undefined' ? 'sm' : 'secondary sm'} onClick={() => setEditing(c)}>
                     {c.credit_status === 'undefined' ? 'Definir crédito' : 'Crédito'}
                   </button>

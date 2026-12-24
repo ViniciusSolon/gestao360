@@ -65,19 +65,19 @@ export function Proposals() {
         <span className="muted filters-sum">{loading ? 'Carregando…' : `${data?.length ?? 0} proposta(s) · ${brl(total)}`}</span>
       </div>
       <div className="table-scroll">
-        <table>
+        <table className="rtable">
           <thead><tr><th>Nº</th><th>Cliente</th><th>Responsável</th><th>Situação</th><th>Temperatura</th><th>Previsão de fechamento</th><th>Criada em</th><th className="num">Total</th></tr></thead>
           <tbody>
             {(data ?? []).map((p) => (
               <tr key={p.id}>
-                <td><Link to={`/app/propostas/${p.id}`}>#{p.number}</Link></td>
-                <td>{p.lead_name}{p.company ? ` — ${p.company}` : ''}{p.cnpj && <small className="muted cell-sub">CNPJ {formatCnpj(p.cnpj)}</small>}</td>
-                <td>{p.owner_name ?? '—'}</td>
-                <td><span className={`badge ${p.status}`}>{PROPOSAL_STATUS[p.status] ?? p.status}</span></td>
-                <td><Temp t={p.temperature} /></td>
-                <td>{dateBR(p.expected_close_date)}</td>
-                <td>{dateBR(p.created_at)}</td>
-                <td className="num">{brl(p.total_cents)}</td>
+                <td className="cell-kicker"><Link to={`/app/propostas/${p.id}`} className="row-link">#{p.number}</Link></td>
+                <td className="cell-main">{p.lead_name}{p.company ? ` — ${p.company}` : ''}{p.cnpj && <small className="muted cell-sub">CNPJ {formatCnpj(p.cnpj)}</small>}</td>
+                <td data-label="Responsável">{p.owner_name ?? '—'}</td>
+                <td data-label="Situação"><span className={`badge ${p.status}`}>{PROPOSAL_STATUS[p.status] ?? p.status}</span></td>
+                <td data-label="Temperatura"><Temp t={p.temperature} /></td>
+                <td data-label="Previsão">{dateBR(p.expected_close_date)}</td>
+                <td data-label="Criada em">{dateBR(p.created_at)}</td>
+                <td className="num cell-total">{brl(p.total_cents)}</td>
               </tr>
             ))}
             {data && !data.length && <tr><td colSpan={8} className="muted">Nenhuma proposta com estes filtros.</td></tr>}

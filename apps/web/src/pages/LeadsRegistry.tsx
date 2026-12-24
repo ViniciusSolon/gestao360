@@ -88,31 +88,31 @@ export function LeadsRegistry() {
       </div>
       {toggleRecurring.error && <p className="error">{toggleRecurring.error}</p>}
       <div className="table-scroll">
-        <table>
+        <table className="rtable">
           <thead>
             <tr><th>Lead</th><th>Contato</th><th>Fonte</th><th>Funil › etapa</th><th>Responsável</th><th>Recorrente</th><th className="num">Valor</th><th>Criado</th><th>Atualizado</th></tr>
           </thead>
           <tbody>
             {data?.map((l) => (
               <tr key={l.id}>
-                <td>
-                  <Link to={`/app/leads/${l.id}`}><b>{l.name}</b></Link> <span className={`badge ${l.status}`}>{STATUS[l.status] ?? l.status}</span>
+                <td className="cell-main">
+                  <Link to={`/app/leads/${l.id}`} className="row-link"><b>{l.name}</b></Link> <span className={`badge ${l.status}`}>{STATUS[l.status] ?? l.status}</span>
                   {!!l.tags?.length && <span className="tag-list" style={{ marginTop: '.2rem' }}>{l.tags.map((t) => <TagChip key={t.id} tag={t} small />)}</span>}
                   {(l.company || l.cnpj) && <small className="muted cell-sub">{l.company}{l.company && l.cnpj ? ' · ' : ''}{l.cnpj ? `CNPJ ${formatCnpj(l.cnpj)}` : ''}</small>}
                 </td>
-                <td>{l.email ?? '—'}{l.phone && <small className="muted cell-sub">{l.phone}</small>}</td>
-                <td>{CHANNELS[l.channel] ?? l.channel}</td>
-                <td>{stageInfo.get(l.stage_id) ?? '—'}</td>
-                <td>{l.owner_name ?? <span className="muted">sem responsável</span>}</td>
-                <td>
+                <td data-label="Contato" className="cell-wide">{l.email ?? '—'}{l.phone && <small className="muted cell-sub">{l.phone}</small>}</td>
+                <td data-label="Fonte">{CHANNELS[l.channel] ?? l.channel}</td>
+                <td data-label="Funil › etapa">{stageInfo.get(l.stage_id) ?? '—'}</td>
+                <td data-label="Responsável">{l.owner_name ?? <span className="muted">sem responsável</span>}</td>
+                <td data-label="Recorrente">
                   <label className="switch" title="Cliente que já comprou e volta a comprar">
                     <input type="checkbox" checked={l.is_recurring} onChange={() => toggleRecurring.run(l)} aria-label={`Recorrente: ${l.name}`} />
                     <span>{l.is_recurring ? 'Sim' : 'Não'}</span>
                   </label>
                 </td>
-                <td className="num">{brl(l.value_cents)}</td>
-                <td>{dateBR(l.created_at)}</td>
-                <td>{dateBR(l.updated_at)}</td>
+                <td className="num" data-label="Valor">{brl(l.value_cents)}</td>
+                <td data-label="Criado">{dateBR(l.created_at)}</td>
+                <td data-label="Atualizado">{dateBR(l.updated_at)}</td>
               </tr>
             ))}
             {data && !data.length && <tr><td colSpan={9} className="muted">Nenhum lead com estes filtros.</td></tr>}

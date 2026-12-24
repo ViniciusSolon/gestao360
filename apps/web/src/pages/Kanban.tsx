@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, maskCnpj, toCents, useApi, usePagedApi, useSubmit } from '../lib/api';
 import { LoadMore } from '../lib/LoadMore';
@@ -20,6 +20,20 @@ interface ProposalCard {
 }
 
 const INACT_LABEL = { attention: 'Atenção', risk: 'Em risco', critical: 'Crítico' } as const;
+
+/**
+ * "Mover para…": alternativa ao arrastar (que não funciona no toque do Android nem pelo teclado).
+ * Aparece em telas de toque; usa as mesmas regras do arrastar.
+ */
+function MoveTo({ stages, current, name, onMove }: { stages: Stage[]; current: string; name: string; onMove: (s: Stage) => void }) {
+  return (
+    <select className="move-to" value="" aria-label={`Mover ${name} para outra etapa`}
+      onChange={(e) => { const s = stages.find((x) => x.id === e.target.value); if (s) onMove(s); }}>
+      <option value="" disabled>Mover para…</option>
+      {stages.filter((s) => s.id !== current).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+    </select>
+  );
+}
 
 const shortDate = (d: string) => new Date(d).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: '2-digit' });
 
@@ -46,10 +60,28 @@ export function Kanban() {
   const [q, setQ] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  // Celular: uma coluna por vez (rolagem com snap) e abas com as etapas
+  const boardRef = useRef<HTMLDivElement>(null);
+  const [activeCol, setActiveCol] = useState(0);
   const isAdmin = can(me.user.role, 'admin');
   const all = pipes.data ?? [];
   const p = all.find((x) => x.id === pipelineId);
-  useEffect(() => { setErr(null); setQ(''); setCreating(false); }, [pipelineId]);
+  useEffect(() => { setErr(null); setQ(''); setCreating(false); setActiveCol(0); boardRef.current?.scrollTo({ left: 0 }); }, [pipelineId]);
+  const onBoardScroll = () => {
+    const el = boardRef.current;
+    if (!el) return;
+    const cols = Array.from(el.children) as HTMLElement[];
+    let best = 0;
+    cols.forEach((c, i) => { if (Math.abs(c.offsetLeft - el.offsetLeft - el.scrollLeft) < Math.abs(cols[best].offsetLeft - el.offsetLeft - el.scrollLeft)) best = i; });
+    if (best !== activeCol) setActiveCol(best);
+  };
+  const goCol = (i: number) => {
+    const el = boardRef.current;
+    const col = el?.children[i] as HTMLElement | undefined;
+    if (!el || !col) return;
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollTo({ left: col.offsetLeft - el.offsetLeft - parseFloat(getComputedStyle(el).paddingLeft || '0'), behavior: smooth ? 'smooth' : 'auto' });
+  };
 
   const move = async (leadId: string, stage: Stage) => {
     const lead = leads.data?.find((l) => l.id === leadId);
@@ -156,8 +188,8 @@ export function Kanban() {
           <h1 style={{ marginBottom: '.2rem' }}>{p.name}</h1>
           <small className="muted">{inPipe.length} lead(s){hasProposalStage && ` · ${cards.length} proposta(s)`} · {brl(headTotal)}</small>
         </div>
-        <div className="row">
-          <input placeholder="Nome, empresa ou CNPJ" aria-label="Buscar por nome, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 240 }} />
+        <div className="row kanban-actions">
+          <input type="search" className="kanban-search" placeholder="Nome, empresa ou CNPJ" aria-label="Buscar por nome, empresa ou CNPJ" value={q} onChange={(e) => setQ(e.target.value)} />
           <button onClick={() => setCreating(true)} disabled={!p.stages.some((s) => s.kind === 'open')}>+ Novo lead</button>
           <button className="secondary" onClick={() => setRulesOpen(true)} title="Em quantos dias sem contato o card muda de cor">⏱ Inatividade</button>
           {isAdmin && <>
@@ -169,7 +201,17 @@ export function Kanban() {
       </div>
       {(err || admin.error) && <div className="error" role="alert">{err ?? admin.error}</div>}
       <LoadMore p={leads} shown={leads.data?.length ?? 0} noun="leads (de todos os funis)" />
-      <div className="kanban">
+      <div className="stage-tabs" role="group" aria-label="Etapas do funil">
+        {p.stages.map((s, i) => {
+          const n = visible.filter((l) => l.stage_id === s.id).length + visibleCards.filter((c) => c.stage_id === s.id).length;
+          return (
+            <button key={s.id} type="button" className={i === activeCol ? 'on' : ''} aria-pressed={i === activeCol} onClick={() => goCol(i)}>
+              {s.name} <span className="stage-tab-n">{n}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="kanban" ref={boardRef} onScroll={onBoardScroll}>
         {p.stages.map((s) => {
           const items = visible.filter((l) => l.stage_id === s.id);
           const pcs = visibleCards.filter((c) => c.stage_id === s.id);
@@ -206,7 +248,7 @@ export function Kanban() {
                 </span>
               </h3>
               {s.requires_proposal && <div className="stage-note">📄 Etapa da proposta: daqui em diante o card é a proposta</div>}
-              {pcs.map((c) => <ProposalCardView key={c.id} c={c} />)}
+              {pcs.map((c) => <ProposalCardView key={c.id} c={c} moveTo={<MoveTo stages={p.stages} current={s.id} name={`a proposta nº ${c.number}`} onMove={(st) => moveProposal(c.id, st)} />} />)}
               {items.map((l) => (
                 <div key={l.id} className={`lead ${l.inactivity && l.inactivity !== 'ok' ? `inact-${l.inactivity}` : ''}`} draggable onDragStart={(e) => e.dataTransfer.setData('text/lead', l.id)}>
                   {l.inactivity && l.inactivity !== 'ok' && (
@@ -231,6 +273,7 @@ export function Kanban() {
                     <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
                     <WaButton phone={l.phone} name={l.name} leadId={l.id} />
                   </div>
+                  <MoveTo stages={p.stages} current={s.id} name={l.name} onMove={(st) => move(l.id, st)} />
                 </div>
               ))}
             </div>
@@ -254,7 +297,7 @@ export function Kanban() {
   );
 }
 
-function ProposalCardView({ c }: { c: ProposalCard }) {
+function ProposalCardView({ c, moveTo }: { c: ProposalCard; moveTo?: ReactNode }) {
   return (
     <div className={`lead proposal-card st-${c.status}`} data-id={c.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/proposal', c.id)}>
       <div className="row between pc-head">
@@ -275,6 +318,7 @@ function ProposalCardView({ c }: { c: ProposalCard }) {
         <Link to={`/app/propostas/${c.id}`} className="lead-open" aria-label={`Abrir proposta nº ${c.number}`} draggable={false}>Abrir →</Link>
         <WaButton phone={c.phone} name={c.lead_name} leadId={c.lead_id} />
       </div>
+      {moveTo}
     </div>
   );
 }
@@ -355,9 +399,9 @@ export function NewLead({ pipelines, initial, onClose, onCreated }: { pipelines:
           )}
           <label>Nome*<input required value={f.name} onChange={set('name')} /></label>
           <label>Empresa<input value={f.company} onChange={set('company')} /></label>
-          <label>CNPJ<input value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} placeholder="00.000.000/0000-00" autoComplete="off" /></label>
+          <label>CNPJ<input autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} placeholder="00.000.000/0000-00" autoComplete="off" /></label>
           <label>E-mail<input type="email" value={f.email} onChange={set('email')} /></label>
-          <label>Telefone<input value={f.phone} onChange={set('phone')} /></label>
+          <label>Telefone<input type="tel" autoComplete="tel" value={f.phone} onChange={set('phone')} /></label>
           <label>Fonte
             <select value={f.channel} onChange={set('channel')}>
               {SOURCES.filter(([k]) => !LEGACY_SOURCES.has(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}

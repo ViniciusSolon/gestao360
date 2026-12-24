@@ -112,24 +112,24 @@ export function CarteiraList() {
         <span className="muted filters-sum">{loading ? 'Carregando…' : `${rows.length} cliente(s)`}</span>
       </div>
       <div className="table-scroll">
-        <table>
+        <table className="rtable">
           <thead>
             <tr><th>Cliente</th><th>Curva</th><th>Situação</th><th>Última compra</th><th>Próxima prevista</th><th className="num">Ticket 3 meses</th><th>Próxima ação</th>{isMgr && <th>Dono</th>}</tr>
           </thead>
           <tbody>
             {rows.map((c) => (
               <tr key={c.id}>
-                <td>
-                  <Link to={`/app/carteira/${c.id}`}><b>{c.name}</b></Link>
+                <td className="cell-main">
+                  <Link to={`/app/carteira/${c.id}`} className="row-link"><b>{c.name}</b></Link>
                   {c.cnpj && <small className="muted cell-sub">CNPJ {formatCnpj(c.cnpj)}</small>}
                 </td>
-                <td><span className={`abc abc-${c.abc}`} title={c.abc_manual ? 'Fixada pelo gestor' : 'Calculada pelo faturamento dos últimos 12 meses'}>{c.abc}</span></td>
-                <td><StatusBadge c={c} />{c.delay_reason && <small className="muted cell-sub">Motivo: {REASONS[c.delay_reason]}</small>}</td>
-                <td>{c.last_on ? <>{dBR(c.last_on)}<small className="muted cell-sub">{brl(c.last_cents)} · {c.idleDays} dia(s)</small></> : <span className="muted">—</span>}</td>
-                <td>{c.nextOn ? <>{dBR(c.nextOn)}<small className="muted cell-sub">{cycleText(c)}</small></> : '—'}</td>
-                <td className="num">{c.ticket_3m === null ? '—' : brl(c.ticket_3m)}</td>
-                <td>{c.next_action_at ? <>{dateTimeBR(c.next_action_at)}<small className="muted cell-sub">{c.next_action_title}</small></> : <span className="cart-noaction">sem próxima ação</span>}</td>
-                {isMgr && <td>{c.owner_name ?? <span className="muted">sem dono</span>}</td>}
+                <td data-label="Curva"><span className={`abc abc-${c.abc}`} title={c.abc_manual ? 'Fixada pelo gestor' : 'Calculada pelo faturamento dos últimos 12 meses'}>{c.abc}</span></td>
+                <td data-label="Situação"><StatusBadge c={c} />{c.delay_reason && <small className="muted cell-sub">Motivo: {REASONS[c.delay_reason]}</small>}</td>
+                <td data-label="Última compra">{c.last_on ? <>{dBR(c.last_on)}<small className="muted cell-sub">{brl(c.last_cents)} · {c.idleDays} dia(s)</small></> : <span className="muted">—</span>}</td>
+                <td data-label="Próxima prevista">{c.nextOn ? <>{dBR(c.nextOn)}<small className="muted cell-sub">{cycleText(c)}</small></> : '—'}</td>
+                <td className="num" data-label="Ticket 3 meses">{c.ticket_3m === null ? '—' : brl(c.ticket_3m)}</td>
+                <td data-label="Próxima ação">{c.next_action_at ? <>{dateTimeBR(c.next_action_at)}<small className="muted cell-sub">{c.next_action_title}</small></> : <span className="cart-noaction">sem próxima ação</span>}</td>
+                {isMgr && <td data-label="Dono">{c.owner_name ?? <span className="muted">sem dono</span>}</td>}
               </tr>
             ))}
             {data && !rows.length && <tr><td colSpan={isMgr ? 8 : 7} className="muted">Nenhum cliente neste filtro.</td></tr>}
@@ -155,10 +155,10 @@ function NewCustomer({ isMgr, users, meId, onClose, onCreated }: { isMgr: boolea
       <form className="card modal grid" onSubmit={(e) => { e.preventDefault(); save.run(); }}>
         <h2 id="nc-title" style={{ margin: 0 }}>Novo cliente na carteira</h2>
         <label>Nome / razão social<input required maxLength={160} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-        <label>CNPJ (opcional)<input value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} placeholder="00.000.000/0000-00" /></label>
+        <label>CNPJ (opcional)<input autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} placeholder="00.000.000/0000-00" /></label>
         <div className="grid two">
           <label>E-mail<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
-          <label>Telefone / WhatsApp<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+          <label>Telefone / WhatsApp<input type="tel" autoComplete="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
         </div>
         <div className="grid two">
           <label>Ciclo de compra (dias)<input type="number" min={7} max={365} required value={f.cycleDays} onChange={(e) => setF({ ...f, cycleDays: e.target.value })} /></label>
@@ -386,9 +386,9 @@ function CycleCard({ cust, isMgr, onChange }: { cust: any; isMgr: boolean; onCha
       {edit && (
         <form className="grid" style={{ marginTop: '.5rem' }} onSubmit={(e) => { e.preventDefault(); save.run({ name: f.name, cnpj: f.cnpj || null, email: f.email || null, phone: f.phone || null }); }}>
           <label>Nome<input required maxLength={160} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
-          <label>CNPJ<input value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} /></label>
+          <label>CNPJ<input autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} /></label>
           <label>E-mail<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
-          <label>Telefone / WhatsApp<input value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
+          <label>Telefone / WhatsApp<input type="tel" autoComplete="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
           <button disabled={save.busy}>Salvar dados</button>
         </form>
       )}

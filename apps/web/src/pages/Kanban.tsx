@@ -4,19 +4,20 @@ import { api, brl, can, dateTimeBR, formatCnpj, LEGACY_SOURCES, PROPOSAL_STATUS,
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
+import { StageAge } from '../lib/StageAge';
 import { proposalZone, usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
 
 export interface Lead {
   id: string; name: string; company: string | null; cnpj: string | null; phone?: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
   value_cents: string; owner_name: string | null; channel: string; created_at: string; updated_at: string; is_recurring?: boolean;
-  inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null; has_proposal_card?: boolean;
+  inactivity?: 'ok' | 'attention' | 'risk' | 'critical' | null; inactive_days?: number | null; has_proposal_card?: boolean; stage_entered_at?: string;
 }
 
 /** Card de proposta no funil (da etapa da proposta em diante). */
 interface ProposalCard {
   id: string; number: number; status: string; total_cents: string; stage_id: string; sent_at: string | null; decided_at: string | null;
   valid_until: string | null; temperature: string | null; lead_id: string; lead_name: string; company: string | null; cnpj: string | null;
-  phone: string | null; owner_name: string | null;
+  phone: string | null; owner_name: string | null; stage_entered_at?: string | null;
 }
 
 const INACT_LABEL = { attention: 'Atenção', risk: 'Em risco', critical: 'Crítico' } as const;
@@ -271,7 +272,8 @@ export function Kanban() {
                   )}
                   <div className="lead-actions">
                     <Link to={`/app/leads/${l.id}`} className="lead-open" aria-label={`Abrir ${l.name}`} draggable={false}>Abrir →</Link>
-                    <WaButton phone={l.phone} name={l.name} leadId={l.id} />
+                    <StageAge at={l.stage_entered_at} />
+                    <WaButton phone={l.phone} name={l.name} leadId={l.id} compact className="card-wa" />
                   </div>
                   <MoveTo stages={p.stages} current={s.id} name={l.name} onMove={(st) => move(l.id, st)} />
                 </div>
@@ -316,7 +318,8 @@ function ProposalCardView({ c, moveTo }: { c: ProposalCard; moveTo?: ReactNode }
       </div>
       <div className="lead-actions">
         <Link to={`/app/propostas/${c.id}`} className="lead-open" aria-label={`Abrir proposta nº ${c.number}`} draggable={false}>Abrir →</Link>
-        <WaButton phone={c.phone} name={c.lead_name} leadId={c.lead_id} />
+        <StageAge at={c.stage_entered_at} />
+        <WaButton phone={c.phone} name={c.lead_name} leadId={c.lead_id} compact className="card-wa" />
       </div>
       {moveTo}
     </div>

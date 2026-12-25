@@ -265,7 +265,7 @@ export async function leadRoutes(app: FastifyInstance, deps: Deps) {
       const q = withScope(
         `SELECT l.id, l.name, l.company, l.cnpj, l.email, l.phone, l.channel, l.campaign, l.stage_id, l.status, l.is_mql, l.score,
                 l.value_cents, l.expected_close_date, l.owner_id, u.name AS owner_name, l.created_at, l.updated_at, l.is_recurring,
-                ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags,
+                l.stage_entered_at, ${lastContactSql(typesIdx)} AS last_contact_at, ${tagsJsonSql('l')} AS tags,
                 EXISTS (SELECT 1 FROM proposals pr WHERE pr.lead_id = l.id AND pr.stage_id IS NOT NULL) AS has_proposal_card
            FROM leads l LEFT JOIN users u ON u.id = l.owner_id
           WHERE ${where.join(' AND ')}

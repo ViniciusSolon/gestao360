@@ -4,6 +4,7 @@ import { api, brl, can, dateBR, formatCnpj, useApi, usePagedApi, useSubmit } fro
 import { LoadMore } from '../../lib/LoadMore';
 import { useSession } from '../../lib/session';
 import { WaButton } from '../../lib/whatsapp';
+import { StageAge } from '../../lib/StageAge';
 import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
 
 interface Fase { id: string; name: string; position: number }
@@ -12,6 +13,7 @@ interface Pedido {
   proposal_id: string; number: number; total_cents: string; decided_at: string | null;
   lead_id: string; lead_name: string; company: string | null; cnpj: string | null; phone: string | null; owner_name: string | null;
   customer_id: string | null; credit_status: CreditStatus; credit_limit_cents: number | null; credit_available_cents: number | null;
+  stage_entered_at: string;
 }
 const creditOf = (p: Pedido) => ({ status: p.credit_status, limit: p.credit_limit_cents, available: p.credit_available_cents });
 
@@ -236,11 +238,14 @@ function Kanban({ fases, rows, onMoved }: { fases: Fase[]; rows: Pedido[]; onMov
                   <Link to={`/app/leads/${p.lead_id}`} className="s" draggable={false}>{p.company || p.lead_name}</Link>
                   {p.cnpj && <div className="s cnpj">CNPJ {formatCnpj(p.cnpj)}</div>}
                   <div className="s">{p.owner_name ?? 'sem responsável'}</div>
-                  <div className="order-credit"><CreditBadge c={creditOf(p)} /></div>
+                  <div className="order-credit">
+                    {p.credit_status !== 'undefined' && <CreditBadge c={creditOf(p)} />}
+                    <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} card />
+                  </div>
                   <div className="lead-actions">
-                    <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" draggable={false}>Abrir →</Link>
-                    <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
-                    <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} />
+                    <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" aria-label={`Abrir pedido nº ${p.number}`} draggable={false}>Abrir →</Link>
+                    <StageAge at={p.stage_entered_at} />
+                    <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} compact className="card-wa" />
                   </div>
                 </div>
               ))}

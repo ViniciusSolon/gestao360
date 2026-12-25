@@ -1,4 +1,4 @@
--- 054: Títulos a receber (Lever Gestão › Financeiro › Receitas)
+-- 055: Títulos a receber (Lever Gestão › Financeiro › Receitas)
 --
 -- * receivables: parcelas a receber de cada pedido (e do cliente dele), geradas a partir da
 --   condição de pagamento (ex.: 30/60/90). Guardam vencimento, valor, valor pago e a data do
@@ -8,8 +8,9 @@
 --   baixa e cancelamento passam pelas funções abaixo, que conferem quem pode.
 -- * Quem dá baixa e cancela: os mesmos cargos que liberam crédito (proprietário sempre e os
 --   perfis marcados em Organização › Gestão de acesso, migration 053) — o "financeiro".
--- * Crédito usado do cliente (053) passa a ser: pedidos − valor recebido − saldo de parcelas
---   canceladas (decisão do dono do produto em 25/12/2026). Isso fica em apps/api/src/modules/credit.ts.
+-- * Crédito usado do cliente (053) passa a ser o que ainda não foi recebido: pedido sem parcelas
+--   conta o total; com parcelas, o saldo das parcelas em aberto (decisão do dono do produto em
+--   25/12/2026). Isso fica em apps/api/src/modules/credit.ts.
 --
 -- Só cria tabelas e funções; nada existente é apagado ou alterado.
 

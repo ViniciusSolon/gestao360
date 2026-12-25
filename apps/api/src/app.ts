@@ -30,6 +30,7 @@ import { waNumberRoutes } from './modules/wa-numbers.js';
 import { prospectRoutes } from './modules/prospect.js';
 import { automationRoutes } from './modules/automations.js';
 import { carteiraRoutes } from './modules/carteira.js';
+import { fichaRoutes } from './modules/ficha.js';
 import { emailRoutes } from './modules/email.js';
 import { mailboxRoutes } from './modules/mailboxes.js';
 import { accessRoutes } from './modules/access.js';
@@ -129,6 +130,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await leverAiRoutes(api, deps);
         await leverAiActionRoutes(api, deps);
         await carteiraRoutes(api, deps);
+        await fichaRoutes(api, deps);
         await billingRoutes(api, deps);
       },
       { prefix: '/api' },

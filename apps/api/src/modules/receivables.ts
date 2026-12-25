@@ -1,5 +1,5 @@
 /**
- * Títulos a receber (migration 054) — Lever Gestão › Financeiro › Receitas, Pedidos e a ficha do cliente.
+ * Títulos a receber (migration 055) — Lever Gestão › Financeiro › Receitas, Pedidos e a ficha do cliente.
  *
  * Cada pedido gera parcelas pela condição de pagamento (ex.: 30/60/90 dias a partir da data do
  * pedido). Situação gravada: aberta, paga ou cancelada; "vencida" é calculada (aberta com
@@ -75,7 +75,7 @@ export async function customerReceivables(c: Client, customerId: string) {
   };
 }
 
-/** Erros das funções do banco (054) em respostas da API. */
+/** Erros das funções do banco (055) em respostas da API. */
 function fromFn(e: unknown): never {
   const code = (e as { code?: string }).code;
   if (code === '42501') throw forbidden('Seu cargo não pode dar baixa. O administrador libera em Organização › Gestão de acesso.');

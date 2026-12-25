@@ -215,10 +215,13 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
       if (!row) throw notFound('Cliente não encontrado');
       const purchases = (await c.query(
         `SELECT p.id, p.purchased_on::text AS purchased_on, p.amount_cents, p.source, p.reference, p.proposal_id, p.created_at,
-                s.name AS seller_name
+                s.name AS seller_name, pr.number AS proposal_number, o.id AS order_id, st.name AS order_stage_name
            FROM customer_purchases p LEFT JOIN users s ON s.id = p.seller_id
+           LEFT JOIN proposals pr ON pr.id = p.proposal_id
+           LEFT JOIN orders o ON o.proposal_id = p.proposal_id
+           LEFT JOIN order_stages st ON st.id = o.stage_id
           WHERE p.customer_id = $1 ORDER BY p.purchased_on DESC, p.created_at DESC LIMIT 200`, [id],
-      )).rows.map((x) => ({ ...x, amount_cents: Number(x.amount_cents) }));
+      )).rows.map((x) => ({ ...x, amount_cents: Number(x.amount_cents), proposal_number: x.proposal_number === null ? null : Number(x.proposal_number) }));
       const events = (await c.query(
         `SELECT e.type, e.data, e.created_at, u.name AS user_name FROM customer_events e LEFT JOIN users u ON u.id = e.user_id
           WHERE e.customer_id = $1 ORDER BY e.created_at DESC LIMIT 100`, [id],

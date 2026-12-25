@@ -86,9 +86,12 @@ export function Clientes() {
                   {c.credit_available_cents === null ? '—' : brl(c.credit_available_cents)}
                 </td>
                 <td className="cell-wide">
-                  <button type="button" className={c.credit_status === 'undefined' ? 'sm' : 'secondary sm'} onClick={() => setEditing(c)}>
-                    {c.credit_status === 'undefined' ? 'Definir crédito' : 'Crédito'}
-                  </button>
+                  <div className="row wrap" style={{ gap: '.35rem' }}>
+                    <button type="button" className={c.credit_status === 'undefined' ? 'sm' : 'secondary sm'} onClick={() => setEditing(c)}>
+                      {c.credit_status === 'undefined' ? 'Definir crédito' : 'Crédito'}
+                    </button>
+                    <Link className="btn secondary sm" to={`/app/carteira/${c.id}`} aria-label={`Abrir a ficha de ${c.name}`}>Ficha →</Link>
+                  </div>
                 </td>
               </tr>
             ))}

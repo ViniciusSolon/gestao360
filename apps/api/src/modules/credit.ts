@@ -2,7 +2,7 @@
  * Crédito do cliente (migration 053) — Lever Gestão › Cadastros › Clientes e Pedidos.
  *
  * credit_limit_cents NULL = "Definir crédito"; 0 = "Crédito não liberado"; > 0 = "Crédito de R$ X".
- * Usado = pedidos do cliente − valor recebido nas parcelas (054); disponível = limite − usado (pode
+ * Usado = pedidos do cliente − valor recebido nas parcelas (055); disponível = limite − usado (pode
  * ficar negativo: o valor do crédito não trava o pedido).
  * Quem define: o proprietário e os perfis marcados em Gestão de acesso (o banco confere de novo).
  */
@@ -16,7 +16,7 @@ import { audit } from '../lib/limits.js';
 import { featureGuard, guard, idParam, params } from './common.js';
 
 /**
- * Crédito usado pelo cliente `cu` (SQL), pedido a pedido (Financeiro › Receitas, migration 054):
+ * Crédito usado pelo cliente `cu` (SQL), pedido a pedido (Financeiro › Receitas, migration 055):
  *  - pedido sem parcelas: o valor do pedido;
  *  - pedido com parcelas: o saldo das parcelas em aberto (aberta ou vencida). O que é pago volta
  *    para o disponível; parcela cancelada deixa de usar crédito (todas canceladas = 0).

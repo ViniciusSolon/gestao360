@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, brl, toCents, useApi, useSubmit } from '../lib/api';
 
 /**
- * Títulos a receber (migration 054): peças usadas em Financeiro › Receitas, Pedidos e na ficha do
+ * Títulos a receber (migration 055): peças usadas em Financeiro › Receitas, Pedidos e na ficha do
  * cliente. Situação sempre com cor E texto: paga (azul), em aberto, vencida (vermelho), cancelada.
  */
 export type Situation = 'open' | 'overdue' | 'paid' | 'canceled';

@@ -1808,3 +1808,114 @@ button.rec-btn-overdue { background: var(--bad-fg); color: var(--surface); borde
   .rec-list li .badge { grid-column: 1 / 3; justify-self: start; }
   .rec-list li .rec-actions { grid-column: 1 / -1; }
 }
+
+/* Financeiro › Receitas e Despesas (lista e formulário do título) */
+.fin > * { min-width: 0; }
+.fin-head { display: flex; justify-content: space-between; align-items: flex-end; gap: .75rem; flex-wrap: wrap; }
+.fin-head-actions { gap: .5rem; flex-wrap: wrap; }
+.fin-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.fin-search { flex: 1 1 260px; min-width: 0; }
+.fin-filter-btn.on { border-color: var(--primary); color: var(--primary); }
+.fin-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.fin-chip { display: inline-flex; align-items: center; gap: .4rem; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  border-radius: 999px; padding: .35rem .8rem; font-size: .85rem; font-weight: 600; }
+.fin-chip .dot { width: .7rem; height: .7rem; border-radius: 50%; background: var(--neutral-fg); flex: none; }
+.fin-chip-open .dot { background: #e0a100; }
+.fin-chip-overdue .dot { background: var(--bad-fg); }
+.fin-chip-paid .dot { background: var(--info-fg); }
+.fin-chip-canceled .dot { background: var(--muted); }
+.fin-chip:not(.on) { opacity: .6; font-weight: 500; }
+.fin-chip:not(.on) .dot { background: transparent; box-shadow: inset 0 0 0 2px var(--border); }
+.fin-chip.on { border-color: var(--text); }
+.fin-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr)); gap: .6rem .75rem; align-items: end; }
+.fin-filters label { display: grid; gap: .2rem; font-size: .8rem; color: var(--muted); }
+.fin-row { cursor: pointer; }
+.fin-row:hover td { background: var(--surface-2); }
+.fin-desc { font-weight: 600; text-align: left; }
+.fin-empty .linklike { margin-left: .25rem; }
+.linklike { background: none; border: 0; padding: 0; color: var(--primary); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.fin-desc.linklike { text-decoration: none; color: inherit; }
+.fin-desc.linklike:hover { text-decoration: underline; }
+
+.fin-form { display: grid; gap: .75rem; }
+.fin-form-bar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.fin-form-bar h1 { margin: 0; font-size: 1.35rem; }
+.fin-form-bar-spacer { flex: 1; }
+.fin-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.2fr) minmax(220px, 1fr); gap: .75rem; align-items: start; }
+.fin-col { display: grid; gap: .8rem; align-content: start; min-width: 0; }
+.fin-col h2 { margin: 0; font-size: 1.05rem; }
+.fin-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }
+.fin-field { display: grid; gap: .3rem; min-width: 0; align-content: start; }
+.fin-field > label, .fin-label { display: block; font-size: .85rem; font-weight: 600; }
+.fin-field abbr { color: var(--bad-fg); text-decoration: none; }
+.fin-field select, .fin-field input:not([type=checkbox]), .fin-field textarea { width: 100%; }
+.fin-wide { grid-column: 1 / -1; }
+.fin-switch .switch { min-height: 38px; }
+.fin-add { display: flex; gap: .4rem; align-items: center; }
+.fin-add input { flex: 1; min-width: 0; }
+.fin-who { display: flex; align-items: center; gap: .75rem; }
+.fin-avatar { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: var(--primary-soft); color: var(--primary); font-weight: 700; font-size: 1.3rem; }
+.fin-who-name { font-weight: 600; overflow-wrap: anywhere; }
+.fin-summary { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.fin-summary > div { display: grid; gap: .15rem; background: var(--surface-2); border-radius: 10px; padding: .55rem .7rem; }
+.fin-summary b { font-size: 1.05rem; }
+.fin-count { display: grid; gap: .2rem; font-size: .82rem; color: var(--muted); }
+.fin-preview { list-style: none; margin: 0; padding: 0; display: grid; gap: .2rem; font-size: .85rem; }
+.fin-preview li { display: grid; grid-template-columns: 3.2rem 1fr auto auto; gap: .5rem; align-items: center; padding: .25rem .4rem; border-radius: 6px; }
+.fin-preview li:nth-child(odd) { background: var(--surface-2); }
+.fin-preview li.here { outline: 2px solid var(--primary); }
+.fin-dot { width: .6rem; height: .6rem; border-radius: 50%; background: #e0a100; }
+.fin-dot-overdue { background: var(--bad-fg); }
+.fin-dot-paid { background: var(--info-fg); }
+.fin-dot-canceled { background: var(--muted); }
+.fin-note { margin: 0; font-size: .85rem; }
+.fin-money { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding-left: .6rem; }
+.fin-money span { color: var(--muted); font-size: .9rem; }
+.fin-money input { border: 0; background: transparent; text-align: right; font-variant-numeric: tabular-nums; flex: 1; min-width: 0; }
+.fin-money input:focus { outline: none; }
+.fin-money:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+.fin-money.invalid { border-color: var(--bad-fg); }
+.fin-money:has(input:disabled) { opacity: .7; }
+.fin-total { display: flex; justify-content: space-between; align-items: center; gap: .5rem; border-radius: 10px; padding: .7rem .8rem; font-weight: 600; }
+.fin-total b { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.fin-total.receitas { background: var(--ok-bg); color: var(--ok-fg); }
+.fin-total.despesas { background: var(--bad-bg); color: var(--bad-fg); }
+.fin-payments { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; font-size: .88rem; }
+.fin-payments li { display: flex; flex-wrap: wrap; gap: .2rem .6rem; justify-content: space-between; border-left: 3px solid var(--info-fg); padding-left: .5rem; }
+.fin-payments small { flex-basis: 100%; }
+.fin-problems { margin: 0; padding: .6rem .8rem .6rem 2rem; background: var(--bad-bg); color: var(--bad-fg); border-radius: 10px; font-size: .9rem; }
+.fin-party { position: relative; }
+.fin-party input { width: 100%; }
+.fin-party-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); list-style: none; margin: 0; padding: .3rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); max-height: 280px; overflow: auto; }
+.fin-party-list button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: .5rem .6rem; border-radius: 8px; font-weight: 500; }
+.fin-party-list button:hover, .fin-party-list button:focus-visible { background: var(--surface-2); }
+.fin-party-list .fin-party-add { color: var(--primary); font-weight: 600; border-top: 1px solid var(--border); border-radius: 0 0 8px 8px; }
+.fin-party-empty { padding: .5rem .6rem; font-size: .88rem; }
+.fin-party-chosen { display: flex; align-items: center; justify-content: space-between; gap: .5rem; border: 1px solid var(--border); border-radius: 8px; padding: .4rem .5rem .4rem .7rem; min-height: 40px; }
+.fin-party-chosen > span { min-width: 0; overflow-wrap: anywhere; }
+.fin-party-new { display: grid; gap: .4rem; border: 1px dashed var(--primary); border-radius: 10px; padding: .6rem; }
+.fin-options { max-width: 560px; width: 100%; }
+.fin-options .seg { overflow-x: auto; }
+.fin-opt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; max-height: 50vh; overflow: auto; }
+.fin-opt-list li { display: flex; gap: .6rem; align-items: center; }
+.fin-opt-list li input:not([type=checkbox]) { flex: 1; min-width: 0; }
+.fin-opt-list li.off input:not([type=checkbox]) { color: var(--muted); text-decoration: line-through; }
+.fin-opt-list .switch { flex: none; width: 7.5rem; }
+@media (max-width: 1100px) {
+  .fin-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .fin-grid > .fin-col:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+}
+@media (max-width: 860px) {
+  .fin-grid { grid-template-columns: minmax(0, 1fr); }
+  .fin-grid > .fin-col:nth-child(2) { grid-row: auto; }
+  .fin-fields { grid-template-columns: minmax(0, 1fr); }
+  .fin-form-bar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: .5rem 0; }
+  .fin-form-bar h1 { font-size: 1.1rem; }
+  .fin-chips { flex: 1 1 100%; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .fin-chip { flex: none; min-height: 40px; }
+  .fin-head-actions { width: 100%; }
+  .fin-head-actions > * { flex: 1; }
+  .fin-avatar { width: 48px; height: 48px; font-size: 1.05rem; }
+}

@@ -52,7 +52,7 @@ const ROW_SQL = `
          greatest(receivable_today() - r.due_date, 0) AS days_late
     FROM receivables r
     JOIN customers cu ON cu.id = r.customer_id
-    JOIN (SELECT o.id, o.proposal_id, pr.number FROM orders o JOIN proposals pr ON pr.id = o.proposal_id) p ON p.id = r.order_id`;
+    LEFT JOIN (SELECT o.id, o.proposal_id, pr.number FROM orders o JOIN proposals pr ON pr.id = o.proposal_id) p ON p.id = r.order_id`;
 
 const toRow = (x: Record<string, unknown>) => ({
   ...x,

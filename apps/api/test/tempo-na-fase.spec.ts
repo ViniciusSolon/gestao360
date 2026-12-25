@@ -3,7 +3,7 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { call, createLead, createProduct, createTestApp, resetDb, signup, type Session, type TestCtx } from './helpers.js';
 
-/** Há quanto tempo o card está na fase atual (migration 055): leads, cards de proposta e pedidos. */
+/** Há quanto tempo o card está na fase atual (migration 056): leads, cards de proposta e pedidos. */
 let t: TestCtx;
 beforeAll(async () => { t = await createTestApp(); });
 afterAll(async () => { await t.app.close(); await t.db.close(); });

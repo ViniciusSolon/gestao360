@@ -583,7 +583,9 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .credit-cta:hover:not(:disabled) { filter: brightness(.97); }
 .order-credit-actions { display: flex; gap: .35rem; width: 100%; margin-top: .35rem; }
 .order-credit-actions .credit-cta { margin-top: 0; flex: 1; min-width: 0; }
-.order-credit-actions .ficha-link { flex: none; width: auto; color: var(--primary); }
+.order-credit-actions .ficha-link { flex: none; width: auto; color: var(--primary); display: inline-flex; align-items: center; justify-content: center; }
+.order-parcelas { width: 100%; margin-top: .35rem; }
+.order-parcelas button { width: 100%; }
 .lead-edit .form-grid { margin: 0; }
 
 /* Metas */
@@ -1762,3 +1764,47 @@ tr.row-detail > td { background: var(--surface-2); padding: .6rem .8rem; }
 a.btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
 a.btn.sm { padding: .3rem .6rem; font-size: .82rem; }
 @media (max-width: 860px) { a.btn.sm { min-height: 36px; display: inline-flex; align-items: center; } }
+
+/* Financeiro › Receitas (títulos a receber): paga em azul, vencida em vermelho; cor sempre com texto */
+.badge.rec-paid { background: var(--info-bg); color: var(--info-fg); }
+.badge.rec-open { background: var(--neutral-bg); color: var(--neutral-fg); }
+.badge.rec-overdue { background: var(--bad-bg); color: var(--bad-fg); }
+.badge.rec-canceled { background: var(--neutral-bg); color: var(--muted); text-decoration: line-through; }
+.rec-kpis { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.rec-kpis .kpi { border-left: 4px solid var(--border); }
+.rec-kpi-overdue { border-left-color: var(--bad-fg) !important; }
+.rec-kpi-overdue .value { color: var(--bad-fg); }
+.rec-kpi-paid { border-left-color: var(--info-fg) !important; }
+.rec-kpi-paid .value { color: var(--info-fg); }
+.rec-filters { display: flex; flex-wrap: wrap; gap: .5rem .75rem; align-items: flex-end; }
+.rec-filters label { display: grid; gap: .2rem; font-size: .8rem; color: var(--muted); }
+.rec-filters select, .rec-filters input { min-width: 150px; }
+.rec-table tr.rec-tr-overdue td { color: var(--bad-fg); }
+.rec-table tr.rec-tr-overdue td:first-child { box-shadow: inset 4px 0 0 var(--bad-fg); font-weight: 700; }
+.rec-table tr.rec-tr-paid td:first-child { box-shadow: inset 4px 0 0 var(--info-fg); }
+.rec-table tr.rec-tr-overdue a { color: inherit; }
+.rec-table tr.rec-tr-canceled td { color: var(--muted); }
+.rec-alert { background: var(--bad-bg); color: var(--bad-fg); border-radius: 10px; padding: .6rem .8rem; margin: .5rem 0 1rem; font-size: .92rem; }
+.rec-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+.rec-list li { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: .6rem; align-items: center; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 10px; font-size: .9rem; }
+
+.rec-list li > * { min-width: 0; overflow-wrap: anywhere; }
+.rec-list li.rec-li-overdue { border-color: var(--bad-fg); color: var(--bad-fg); }
+.rec-list li.rec-li-paid { border-left: 4px solid var(--info-fg); }
+.rec-list li.rec-li-overdue { border-left-width: 4px; }
+.rec-list li.rec-li-canceled { opacity: .7; }
+.rec-modal { max-width: 640px; width: 100%; }
+button.rec-btn-overdue { background: var(--bad-fg); color: var(--surface); border-color: var(--bad-fg); }
+@media (max-width: 860px) {
+  .rec-kpis { grid-template-columns: 1fr 1fr; }
+  .rec-kpis .kpi:first-child { grid-column: 1 / -1; }
+  .rec-filters label { flex: 1 1 calc(50% - .75rem); }
+  .rec-filters select, .rec-filters input { min-width: 0; width: 100%; }
+  .rec-table tr.rec-tr-overdue { border-color: var(--bad-fg); box-shadow: inset 4px 0 0 var(--bad-fg); }
+  .rec-table tr.rec-tr-paid { box-shadow: inset 4px 0 0 var(--info-fg); }
+  .rec-table tr td:first-child { box-shadow: none !important; }
+  .rec-table tfoot td.rec-foot-extra { display: none; }
+  .rec-list li { grid-template-columns: auto 1fr auto; }
+  .rec-list li .badge { grid-column: 1 / 3; justify-self: start; }
+  .rec-list li .rec-actions { grid-column: 1 / -1; }
+}

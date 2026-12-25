@@ -7,7 +7,7 @@ interface Cliente {
   id: string; name: string; cnpj: string | null; email: string | null; phone: string | null; created_at: string;
   owner_name: string | null; contact_name: string | null; orders: number;
   credit_status: CreditStatus; credit_limit_cents: number | null; credit_used_cents: number; credit_available_cents: number | null;
-  credit_set_at: string | null; credit_set_by_name: string | null;
+  credit_set_at: string | null; credit_set_by_name: string | null; overdue_count: number;
 }
 interface Resp { canSetCredit: boolean; customers: Cliente[] }
 
@@ -50,7 +50,8 @@ export function Clientes() {
       </div>
       <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
         Todo lead que vira pedido entra aqui com os dados dele (é o mesmo cliente da Carteira). O pedido só passa da primeira
-        fase depois que o crédito do cliente for definido; pode ser R$ 0 (crédito não liberado). Os pedidos do cliente usam o crédito.
+        fase depois que o crédito do cliente for definido; pode ser R$ 0 (crédito não liberado). Os pedidos do cliente usam o crédito
+        e o que é recebido em Financeiro › Receitas volta para o disponível.
       </p>
       {pend > 0 && <div className="info-box" role="status">⚠ {pend} cliente{pend === 1 ? '' : 's'} com pedido aguardando a definição do crédito.</div>}
       {data && !data.canSetCredit && (
@@ -70,6 +71,7 @@ export function Clientes() {
                 <td className="cell-main">
                   <Link to={`/app/carteira/${c.id}`}>{c.name}</Link>
                   {c.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(c.cnpj)}</div>}
+                  {c.overdue_count > 0 && <div><span className="badge rec-overdue">⚠ Em atraso · {c.overdue_count} parcela{c.overdue_count === 1 ? '' : 's'}</span></div>}
                 </td>
                 <td data-label="Contato" className="cell-wide" style={{ fontSize: '.85rem' }}>
                   {c.contact_name && <div>{c.contact_name}</div>}
@@ -122,7 +124,7 @@ function CreditDialog({ c, canSet, onClose, onSaved }: { c: Cliente; canSet: boo
         <h2 id="cred-title" style={{ margin: 0 }}>💳 Crédito de {c.name}</h2>
         <div className="row wrap" style={{ gap: '.5rem 1.5rem' }}>
           <div><small className="muted">Situação</small><div><CreditBadge c={{ status: c.credit_status, limit: c.credit_limit_cents, available: c.credit_available_cents }} /></div></div>
-          <div><small className="muted">Usado em pedidos</small><div><b>{brl(c.credit_used_cents)}</b> · {c.orders} pedido{c.orders === 1 ? '' : 's'}</div></div>
+          <div><small className="muted">Usado (pedidos não recebidos)</small><div><b>{brl(c.credit_used_cents)}</b> · {c.orders} pedido{c.orders === 1 ? '' : 's'}</div></div>
         </div>
         {c.credit_set_at && <small className="muted">Definido por {c.credit_set_by_name ?? '—'} em {dateBR(c.credit_set_at)}.</small>}
         {canSet ? (

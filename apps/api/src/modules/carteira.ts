@@ -13,6 +13,7 @@ import {
 } from '../lib/carteira.js';
 import { featureGuard, guard, idParam, optionalText, params } from './common.js';
 import { canSetCredit, creditStatus, creditUsedSql } from './credit.js';
+import { customerReceivables } from './receivables.js';
 
 const cnpjField = z
   .string()
@@ -242,7 +243,8 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
         status: creditStatus(limit), limit_cents: limit, used_cents: Number(cr.used),
         available_cents: limit === null ? null : limit - Number(cr.used), set_at: cr.credit_set_at, can_set: await canSetCredit(c),
       };
-      return { ...row, credit, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
+      const receivables = await customerReceivables(c, id);
+      return { ...row, credit, receivables, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
     });
   });
 

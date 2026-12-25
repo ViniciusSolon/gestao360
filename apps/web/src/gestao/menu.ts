@@ -43,7 +43,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'servicos.contratos', label: 'Contratos', path: 'servicos/contratos', plano: 'Pro', desc: 'Contratos com cliente, reajuste e faturamento automático.' },
   ] },
   { key: 'financeiro', label: 'Financeiro', icon: '💰', items: [
-    { key: 'financeiro.receitas', label: 'Receitas', path: 'financeiro/receitas', plano: 'Starter', desc: 'Contas a receber: boletos, Pix e baixas.' },
+    { key: 'financeiro.receitas', label: 'Receitas', path: 'financeiro/receitas', plano: 'Starter', desc: 'Contas a receber: parcelas dos pedidos, vencidas e baixas.', integra: 'As parcelas nascem dos pedidos (Vendas › Pedidos); o que é recebido volta para o crédito do cliente.' },
     { key: 'financeiro.despesas', label: 'Despesas', path: 'financeiro/despesas', plano: 'Starter', desc: 'Contas a pagar por categoria e centro de custo.' },
     { key: 'financeiro.extrato', label: 'Extrato', path: 'financeiro/extrato', plano: 'Starter', desc: 'Movimento de cada conta bancária e caixa.' },
     { key: 'financeiro.conciliacao', label: 'Conciliação', path: 'financeiro/conciliacao', plano: 'Pro', desc: 'Importa o extrato do banco (OFX) e casa com os lançamentos.' },

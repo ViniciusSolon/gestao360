@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CLIENTES_PATH, CreditBadge } from '../gestao/credito';
+import { ParcelaList, RECEITAS_PATH, type Parcela } from '../gestao/receitas';
 import { Contatos, EnderecoCard, ExpandBtn, ItensLista, PedidosLista, PropostasLista, enderecoTexto, type Ficha, type PropostaFicha } from './FichaCliente';
 
 /* ---------------------------------------------------------------- tipos */
@@ -222,6 +223,7 @@ export function CarteiraDetail() {
   const reloadAll = () => { reload(); fichaApi.reload(); };
   const count: Partial<Record<Tab, number>> = {
     contatos: ficha?.contacts.length, propostas: ficha?.proposals.length, pedidos: ficha?.orders.length, compras: cust.purchase_list.length,
+    financeiro: c.receivables?.overdue_count || undefined,
   };
   const primary = ficha?.contacts.find((x) => x.is_primary) ?? ficha?.contacts[0];
   const addr = enderecoTexto(ficha?.address ?? null);
@@ -246,6 +248,12 @@ export function CarteiraDetail() {
         </div>
         <StatusBadge c={cust} />
       </div>
+      {c.receivables?.overdue_count > 0 && (
+        <div className="rec-alert" role="alert">
+          <b>⚠ Cliente em atraso:</b> {c.receivables.overdue_count} parcela{c.receivables.overdue_count === 1 ? '' : 's'} vencida{c.receivables.overdue_count === 1 ? '' : 's'}, {brl(c.receivables.overdue_cents)} em aberto.
+          {tab !== 'financeiro' && <> <button type="button" className="link-btn" onClick={() => setTab('financeiro')}>Ver parcelas →</button></>}
+        </div>
+      )}
 
       <div className="ficha-tabs" role="tablist" aria-label="Ficha do cliente" onKeyDown={onKeyTabs}>
         {TABS.map(([k, label]) => (
@@ -313,16 +321,19 @@ export function CarteiraDetail() {
         {tab === 'compras' && <Purchases cust={cust} isMgr={isMgr} proposals={ficha?.proposals ?? []} onChange={reloadAll} />}
         {tab === 'financeiro' && (
           <div className="cart-cols">
-            <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
-            <section className="card stack" aria-labelledby="fin-title">
-              <h2 id="fin-title" style={{ margin: 0, fontSize: '1rem' }}>Faturamento</h2>
-              <dl className="ficha-dl">
-                <dt>Últimos 12 meses</dt><dd>{brl(sumSince(cust.purchase_list, 365))}</dd>
-                <dt>Últimos 3 meses</dt><dd>{brl(sumSince(cust.purchase_list, 90))}</dd>
-                <dt>Desde o início</dt><dd>{brl(cust.purchase_list.reduce((a: number, p: any) => a + p.amount_cents, 0))}</dd>
-              </dl>
-              <small className="muted">Contas a receber e recebimentos entram aqui quando o módulo financeiro estiver ativo; por enquanto o crédito usado é a soma dos pedidos.</small>
-            </section>
+            <div className="grid">
+              <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
+              <section className="card stack" aria-labelledby="fin-title">
+                <h2 id="fin-title" style={{ margin: 0, fontSize: '1rem' }}>Faturamento</h2>
+                <dl className="ficha-dl">
+                  <dt>Últimos 12 meses</dt><dd>{brl(sumSince(cust.purchase_list, 365))}</dd>
+                  <dt>Últimos 3 meses</dt><dd>{brl(sumSince(cust.purchase_list, 90))}</dd>
+                  <dt>Desde o início</dt><dd>{brl(cust.purchase_list.reduce((a: number, p: any) => a + p.amount_cents, 0))}</dd>
+                </dl>
+                <small className="muted">O crédito usado é o que ainda não foi recebido dos pedidos: cada parcela paga volta para o disponível.</small>
+              </section>
+            </div>
+            <ReceivablesCard rec={c.receivables} isMgr={isMgr} />
           </div>
         )}
         {tab === 'historico' && (
@@ -353,9 +364,29 @@ function CreditCard({ credit, customerId, isMgr }: { credit: any; customerId: st
     <section className="card stack" aria-label="Crédito do cliente">
       <h2 style={{ margin: 0, fontSize: '1rem' }}>💳 Crédito</h2>
       <CreditBadge c={{ status: credit.status, limit: credit.limit_cents, available: credit.available_cents }} />
-      <small className="muted">Usado em pedidos: {brl(credit.used_cents)}</small>
+      <small className="muted">Usado (pedidos ainda não recebidos): {brl(credit.used_cents)}</small>
       {credit.status === 'undefined' && <small className="muted">Os pedidos deste cliente só passam da primeira fase depois que o financeiro definir o crédito.</small>}
       {isMgr && <button type="button" className="secondary sm" style={{ alignSelf: 'flex-start' }} onClick={() => nav(`${CLIENTES_PATH}?c=${customerId}`)}>{credit.status === 'undefined' ? 'Definir crédito' : 'Ver crédito'} →</button>}
+    </section>
+  );
+}
+
+/** Contas a receber do cliente: cada parcela com data, valor e situação (paga em azul, vencida em vermelho). */
+function ReceivablesCard({ rec, isMgr }: { rec: { rows: Parcela[]; open_cents: number; overdue_cents: number; overdue_count: number } | undefined; isMgr: boolean }) {
+  if (!rec) return null;
+  return (
+    <section className="card stack" aria-label="Contas a receber do cliente">
+      <h2 style={{ margin: 0, fontSize: '1rem' }}>💰 Contas a receber</h2>
+      {rec.rows.length ? (
+        <>
+          <small className="muted">
+            Em aberto: <b>{brl(rec.open_cents)}</b>
+            {rec.overdue_count > 0 && <span className="credit-neg"> · vencido {brl(rec.overdue_cents)}</span>}
+          </small>
+          <ParcelaList rows={rec.rows} canSettle={false} showOrder />
+        </>
+      ) : <small className="muted">Nenhuma parcela gerada para os pedidos deste cliente.</small>}
+      {isMgr && <Link to={`${RECEITAS_PATH}`} className="sm" style={{ alignSelf: 'flex-start' }}>Abrir Financeiro › Receitas →</Link>}
     </section>
   );
 }

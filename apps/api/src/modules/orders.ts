@@ -122,10 +122,12 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
     return db.withAuth(a, async (c) => {
       const r = await c.query(
         `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at, o.stage_entered_at,
-                p.id AS proposal_id, p.number, p.total_cents, p.decided_at,
+                p.id AS proposal_id, p.number, p.total_cents, p.decided_at, p.payment_terms,
                 p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name,
                 cu.id AS customer_id, cu.name AS customer_name, cu.credit_limit_cents,
-                CASE WHEN cu.id IS NULL THEN 0 ELSE ${creditUsedSql('cu')} END AS credit_used_cents
+                CASE WHEN cu.id IS NULL THEN 0 ELSE ${creditUsedSql('cu')} END AS credit_used_cents,
+                (SELECT count(*)::int FROM receivables r WHERE r.order_id = o.id AND r.status <> 'canceled') AS receivables_count,
+                (SELECT count(*)::int FROM receivables r WHERE r.order_id = o.id AND r.status = 'open' AND r.due_date < receivable_today()) AS receivables_overdue
            FROM orders o
            JOIN proposals p ON p.id = o.proposal_id
            JOIN leads l ON l.id = p.lead_id

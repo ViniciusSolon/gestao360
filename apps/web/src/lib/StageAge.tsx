@@ -8,7 +8,7 @@ export function daysInStage(enteredAt: string, now = new Date()): number {
   return Math.max(0, Math.round((b - a) / 86_400_000));
 }
 
-/** Selo "⏱ 5 dias" (na fase atual) nos cards do kanban (vendas e pedidos). Coluna stage_entered_at (migration 055). */
+/** Selo "⏱ 5 dias" (na fase atual) nos cards do kanban (vendas e pedidos). Coluna stage_entered_at (migration 056). */
 export function StageAge({ at }: { at: string | null | undefined }) {
   if (!at) return null;
   const n = daysInStage(at);

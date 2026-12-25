@@ -2107,3 +2107,42 @@ div.prodf-ph.muted { font-size: .75rem; font-weight: 500; padding: .5rem; }
   .gp-table.prod-estoque tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .gp-table.prod-estoque td.num { text-align: left; }
 }
+
+/* Migrações (Lever Gestão) */
+.mig-tabs button { white-space: nowrap; }
+.mig-box { display: grid; grid-template-columns: minmax(180px, 250px) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.mig-side h2 { margin: 0 0 .35rem; font-size: 1.15rem; }
+.mig-side p { margin: 0 0 .5rem; }
+.mig-intro { font-size: .88rem; }
+.mig-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; min-width: 0; }
+.mig-step { border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.1rem; display: grid; gap: .6rem; min-width: 0; }
+.mig-step.on { border-color: var(--primary); }
+.mig-step h3 { margin: 0; font-size: 1.02rem; display: flex; align-items: center; gap: .55rem; }
+.mig-n { display: inline-grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%; background: var(--primary); color: var(--on-primary, #fff); font-size: .85rem; flex: none; }
+.mig-actions { gap: .5rem; flex-wrap: wrap; align-items: center; }
+.mig-rules { margin: 0; padding-left: 1.2rem; display: grid; gap: .2rem; font-size: .9rem; }
+.mig-cols summary, .mig-occ summary { cursor: pointer; color: var(--primary); font-size: .9rem; min-height: 32px; display: flex; align-items: center; }
+.mig-cols-t td, .mig-cols-t th { font-size: .85rem; }
+.mig-req, .mig-bad { color: var(--bad-fg); font-weight: 600; }
+.mig-ok { color: var(--ok-fg); font-weight: 600; }
+.mig-prev { border-top: 1px dashed var(--border); padding-top: .7rem; gap: .5rem; }
+.mig-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.mig-chip { font-size: .8rem; padding: .2rem .55rem; border-radius: 999px; background: var(--ok-bg); color: var(--ok-fg); }
+.mig-chip small { opacity: .85; }
+.mig-chip.bad { background: var(--bad-bg); color: var(--bad-fg); font-weight: 600; }
+.mig-prev-t { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.mig-prev-t table { font-size: .82rem; }
+.mig-prev-t th, .mig-prev-t td { white-space: nowrap; padding: .35rem .6rem; }
+.mig-go { font-size: 1rem; padding-inline: 1.2rem; }
+.mig-progress { height: 10px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.mig-progress span { display: block; height: 100%; background: var(--primary); transition: width .3s; }
+.mig-sum { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; align-items: baseline; }
+.mig-sum .ok b { color: var(--ok-fg); } .mig-sum .skip b { color: var(--warn-fg); } .mig-sum .bad b { color: var(--bad-fg); }
+.mig-sum b { font-size: 1.3rem; }
+.mig-occ ul { margin: .4rem 0 0; padding-left: 1.1rem; display: grid; gap: .2rem; font-size: .86rem; max-height: 260px; overflow: auto; }
+.mig-occ li.failed b { color: var(--bad-fg); }
+@media (max-width: 860px) {
+  .mig-box { grid-template-columns: 1fr; }
+  .mig-step { padding: .85rem; }
+  .mig-actions > button { flex: 1 1 auto; }
+}

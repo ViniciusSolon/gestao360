@@ -1,12 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, brl, can, dateBR, formatCnpj, useApi, usePagedApi, useSubmit } from '../../lib/api';
 import { LoadMore } from '../../lib/LoadMore';
 import { useSession } from '../../lib/session';
 import { WaButton } from '../../lib/whatsapp';
 import { StageAge } from '../../lib/StageAge';
 import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
-import { OrderReceivablesDialog, ParcelasButton } from '../receitas';
+import { PedidoTela } from './Pedido';
 
 interface Fase { id: string; name: string; position: number }
 interface Pedido {
@@ -16,6 +16,13 @@ interface Pedido {
   customer_id: string | null; credit_status: CreditStatus; credit_limit_cents: number | null; credit_available_cents: number | null;
   payment_terms: string | null; receivables_count: number; receivables_overdue: number;
   stage_entered_at: string;
+  nf_status: 'pending' | 'issued'; nf_number: number | null; nf_model: 'nfe' | 'nfce';
+}
+/** Situação da nota no card e na lista. */
+function NotaBadge({ p }: { p: Pedido }) {
+  return p.nf_status === 'issued'
+    ? <span className="badge accepted">{p.nf_model === 'nfce' ? 'NFC-e' : 'NF-e'} nº {p.nf_number}</span>
+    : <span className="badge draft">Nota pendente</span>;
 }
 const creditOf = (p: Pedido) => ({ status: p.credit_status, limit: p.credit_limit_cents, available: p.credit_available_cents });
 
@@ -37,7 +44,8 @@ export function Pedidos() {
   const [editing, setEditing] = useState(false);
   const [q, setQ] = useState('');
   const [term, setTerm] = useState('');
-  const [parcelas, setParcelas] = useState<Pedido | null>(null);
+  const [sp, setSp] = useSearchParams();
+  const aberto = sp.get('pedido');
   const ready = !!fases.data?.length;
   const rows = usePagedApi<Pedido>(ready ? `/orders${term ? `?q=${encodeURIComponent(term)}` : ''}` : null);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* sem armazenamento */ } };
@@ -46,7 +54,8 @@ export function Pedidos() {
   if (!fases.data) return <div className="muted">Carregando…</div>;
 
   const onFasesChanged = () => { fases.reload(); rows.reload(); };
-  const openParcelas = (p: Pedido) => setParcelas(p);
+  const abrir = (p: Pedido) => setSp((x) => { x.set('pedido', p.id); return x; });
+  if (aberto) return <PedidoTela key={aberto} id={aberto} onClose={() => { setSp((x) => { x.delete('pedido'); return x; }); rows.reload(); }} />;
 
   return (
     <section className="stack" aria-labelledby="ped-title">
@@ -86,16 +95,10 @@ export function Pedidos() {
           <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>Toda proposta aceita (arrastada para Ganho no funil ou marcada como aceita) vira um pedido aqui.</p>
           {rows.error && <div className="error" role="alert">{rows.error.message}</div>}
           {view === 'lista'
-            ? <Lista rows={rows.data} loading={rows.loading} hasMore={rows.hasMore} first={fases.data[0]} onParcelas={openParcelas} />
-            : <Kanban fases={fases.data} rows={rows.data ?? []} onMoved={rows.reload} onParcelas={openParcelas} />}
+            ? <Lista rows={rows.data} loading={rows.loading} hasMore={rows.hasMore} first={fases.data[0]} onOpen={abrir} />
+            : <Kanban fases={fases.data} rows={rows.data ?? []} onMoved={rows.reload} onOpen={abrir} />}
           <LoadMore p={rows} shown={rows.data?.length ?? 0} noun="pedidos" />
         </>
-      )}
-
-      {parcelas && (
-        <OrderReceivablesDialog
-          order={{ id: parcelas.id, number: parcelas.number, total_cents: parcelas.total_cents, name: parcelas.company || parcelas.lead_name, payment_terms: parcelas.payment_terms, date: parcelas.decided_at ?? parcelas.created_at }}
-          onClose={(changed) => { setParcelas(null); if (changed) rows.reload(); }} />
       )}
 
       {editing && (
@@ -160,20 +163,20 @@ function FasesEditor({ fases, onChanged }: { fases: Fase[]; onChanged: () => voi
   );
 }
 
-function Lista({ rows, loading, hasMore, first, onParcelas }: { rows: Pedido[] | null; loading: boolean; hasMore: boolean; first: Fase; onParcelas: (p: Pedido) => void }) {
+function Lista({ rows, loading, hasMore, first, onOpen }: { rows: Pedido[] | null; loading: boolean; hasMore: boolean; first: Fase; onOpen: (p: Pedido) => void }) {
   const list = rows ?? [];
   const total = list.reduce((a, p) => a + Number(p.total_cents), 0);
   return (
     <div className="table-wrap">
       <table className="pedidos rtable">
         <thead>
-          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Parcelas</th><th>Status</th><th className="num">Valor</th></tr>
+          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Nota</th><th className="num">Valor</th></tr>
         </thead>
         <tbody>
           {list.map((p) => (
-            <tr key={p.id}>
+            <tr key={p.id} className="ped-row" onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select,label')) onOpen(p); }}>
               <td data-label="Data">{dateBR(p.decided_at ?? p.created_at)}</td>
-              <td className="cell-kicker"><Link to={`/app/propostas/${p.proposal_id}`}>{p.number}</Link></td>
+              <td className="cell-kicker"><button type="button" className="linklike" onClick={() => onOpen(p)} aria-label={`Abrir pedido nº ${p.number}`}>{p.number}</button></td>
               <td className="cell-main">
                 <Link to={`/app/leads/${p.lead_id}`}>{p.company || p.lead_name}</Link>
                 {p.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(p.cnpj)}</div>}
@@ -186,17 +189,16 @@ function Lista({ rows, loading, hasMore, first, onParcelas }: { rows: Pedido[] |
                   <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
                 </div>
               </td>
-              <td data-label="Parcelas"><ParcelasButton count={p.receivables_count} overdue={p.receivables_overdue} onClick={() => onParcelas(p)} /></td>
-              <td data-label="Status"><span className="badge draft">Pendente</span></td>
+              <td data-label="Nota"><NotaBadge p={p} /></td>
               <td className="num cell-total">{brl(p.total_cents)}</td>
             </tr>
           ))}
-          {!loading && !list.length && <tr><td colSpan={8} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
-          {loading && !rows && <tr><td colSpan={8} className="muted">Carregando…</td></tr>}
+          {!loading && !list.length && <tr><td colSpan={7} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
+          {loading && !rows && <tr><td colSpan={7} className="muted">Carregando…</td></tr>}
         </tbody>
         <tfoot>
           <tr>
-            <td colSpan={7}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
+            <td colSpan={6}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
             <td className="num"><b>Total: {brl(total)}</b></td>
           </tr>
         </tfoot>
@@ -206,7 +208,7 @@ function Lista({ rows, loading, hasMore, first, onParcelas }: { rows: Pedido[] |
 }
 
 /** Kanban de pedidos: uma coluna por fase; arrastar o card muda a fase. Pedido sem fase fica na primeira. */
-function Kanban({ fases, rows, onMoved, onParcelas }: { fases: Fase[]; rows: Pedido[]; onMoved: () => void; onParcelas: (p: Pedido) => void }) {
+function Kanban({ fases, rows, onMoved, onOpen }: { fases: Fase[]; rows: Pedido[]; onMoved: () => void; onOpen: (p: Pedido) => void }) {
   const [over, setOver] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
@@ -241,9 +243,10 @@ function Kanban({ fases, rows, onMoved, onParcelas }: { fases: Fase[]; rows: Ped
                 <span className="muted">{brl(total)}</span>
               </h3>
               {items.map((p) => (
-                <div key={p.id} className="lead order-card" data-id={p.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/order', p.id)}>
+                <div key={p.id} className="lead order-card" data-id={p.id} draggable onDragStart={(e) => e.dataTransfer.setData('text/order', p.id)}
+                  onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button')) onOpen(p); }}>
                   <div className="row between">
-                    <Link to={`/app/propostas/${p.proposal_id}`} className="t" draggable={false}>🧾 Pedido nº {p.number}</Link>
+                    <button type="button" className="t linklike order-title" draggable={false} onClick={() => onOpen(p)}>🧾 Pedido nº {p.number}</button>
                     <span className="s">{dateBR(p.decided_at ?? p.created_at)}</span>
                   </div>
                   <div className="pc-total">{brl(p.total_cents)}</div>
@@ -259,12 +262,10 @@ function Kanban({ fases, rows, onMoved, onParcelas }: { fases: Fase[]; rows: Ped
                           aria-label={`Ficha do cliente ${p.company || p.lead_name}`}>Ficha</Link>
                       )}
                     </div>
-                    <div className="order-parcelas">
-                      <ParcelasButton count={p.receivables_count} overdue={p.receivables_overdue} onClick={() => onParcelas(p)} />
-                    </div>
+                    <div className="order-nota"><NotaBadge p={p} /></div>
                   </div>
                   <div className="lead-actions">
-                    <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" aria-label={`Abrir pedido nº ${p.number}`} draggable={false}>Abrir →</Link>
+                    <button type="button" className="lead-open" aria-label={`Abrir pedido nº ${p.number}`} draggable={false} onClick={() => onOpen(p)}>Abrir →</button>
                     <StageAge at={p.stage_entered_at} />
                     <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} compact className="card-wa" />
                   </div>

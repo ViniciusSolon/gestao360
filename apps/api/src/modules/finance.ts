@@ -186,7 +186,7 @@ async function mustBeFinance(c: Client) {
   if (!(await canSetCredit(c))) throw forbidden('Seu cargo pode ver, mas não lançar títulos. O administrador libera em Organização › Gestão de acesso.');
 }
 
-async function seedOptions(c: Client, tenantId: string) {
+export async function seedOptions(c: Client, tenantId: string) {
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`fin_options:${tenantId}`]);
   if ((await c.query('SELECT 1 FROM fin_options LIMIT 1')).rowCount) return;
   for (const kind of OPTION_KINDS) {

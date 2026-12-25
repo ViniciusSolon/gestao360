@@ -165,6 +165,7 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
               <td className="cell-main">
                 <Link to={`/app/leads/${p.lead_id}`}>{p.company || p.lead_name}</Link>
                 {p.cnpj && <div className="muted" style={{ fontSize: '.78rem' }}>CNPJ {formatCnpj(p.cnpj)}</div>}
+                {p.customer_id && <div style={{ fontSize: '.8rem' }}><Link to={`/app/carteira/${p.customer_id}?aba=pedidos`}>Ficha do cliente →</Link></div>}
               </td>
               <td data-label="Fase"><span className="badge sent">{p.stage_name ?? first.name}</span></td>
               <td data-label="Crédito" className="cell-wide">
@@ -240,6 +241,7 @@ function Kanban({ fases, rows, onMoved }: { fases: Fase[]; rows: Pedido[]; onMov
                   <div className="lead-actions">
                     <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" draggable={false}>Abrir →</Link>
                     <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
+                    {p.customer_id && <Link to={`/app/carteira/${p.customer_id}?aba=pedidos`} className="lead-open" draggable={false}>Ficha</Link>}
                     <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} />
                   </div>
                 </div>

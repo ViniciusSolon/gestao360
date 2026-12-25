@@ -1682,3 +1682,66 @@ tr.row-focus td { background: var(--primary-soft); }
   .seg::-webkit-scrollbar { display: none; }
   .seg > button, .seg > a { flex-shrink: 0; white-space: nowrap; }
 }
+
+/* Ficha do cliente (Vendas › Carteira › cliente) */
+.ficha-back { margin: 0 0 .5rem; }
+.ficha-head h1 { overflow-wrap: anywhere; }
+.ficha-tabs {
+  display: flex; gap: .15rem; margin: 1rem 0 0; border-bottom: 1px solid var(--border);
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.ficha-tabs::-webkit-scrollbar { display: none; }
+.ficha-tabs button {
+  flex: 0 0 auto; background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  padding: .6rem .85rem; margin-bottom: -1px; font-weight: 550; white-space: nowrap; min-height: 44px;
+}
+.ficha-tabs button:hover { color: var(--text); background: transparent; }
+.ficha-tabs button[aria-selected="true"] { color: var(--primary); border-bottom-color: var(--primary); }
+.ficha-tabs button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.ft-count { display: inline-block; margin-left: .4rem; padding: 0 .4rem; border-radius: 999px; font-size: .72rem; background: var(--neutral-bg); color: var(--neutral-fg); }
+.ficha-tabs button[aria-selected="true"] .ft-count { background: var(--primary-soft); color: var(--primary); }
+.ficha-panel { margin-top: 1rem; }
+.ficha-panel > .cart-cols, .ficha-panel > .cart-kpis { margin-top: 0; }
+.ficha-panel > .cart-kpis + .cart-cols { margin-top: 1rem; }
+.ficha-dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; margin: 0; font-size: .9rem; }
+.ficha-dl dt { color: var(--muted); }
+.ficha-dl dd { margin: 0; overflow-wrap: anywhere; }
+.ficha-table { width: 100%; }
+.ficha-table td { vertical-align: top; }
+.ficha-table .cell-sub { display: block; }
+.expand-btn { white-space: nowrap; }
+.expand-btn .chev { display: inline-block; width: .8em; }
+tr.row-detail > td { background: var(--surface-2); padding: .6rem .8rem; }
+.ficha-items ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+.ficha-items li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .2rem 1rem; align-items: baseline; padding: .35rem 0; border-bottom: 1px dashed var(--border); font-size: .88rem; }
+.ficha-items .fi-calc { color: var(--muted); white-space: nowrap; }
+.ficha-items .fi-total { font-weight: 650; text-align: right; white-space: nowrap; }
+.fi-sum { display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; margin: .5rem 0 0; font-size: .88rem; justify-items: end; }
+.fi-sum dt { color: var(--muted); }
+.fi-sum dd { margin: 0; }
+.ficha-contacts { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.ficha-contacts > li { border: 1px solid var(--border); border-radius: 12px; padding: .7rem .85rem; display: grid; gap: .35rem; }
+.fc-head { display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: baseline; }
+.fc-info { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .9rem; }
+.fc-info a { overflow-wrap: anywhere; }
+.fc-actions { gap: .4rem; }
+.ficha-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: .6rem .8rem; }
+.ficha-form label { display: grid; gap: .25rem; font-size: .88rem; }
+.ficha-form .ff-full, .ficha-form .ff-wide { grid-column: 1 / -1; }
+.ficha-form .ff-check { display: flex; align-items: center; gap: .4rem; align-self: end; min-height: 44px; }
+.ficha-form .ff-check input { width: auto; }
+@media (min-width: 700px) { .ficha-form .ff-wide { grid-column: span 2; } }
+@media (max-width: 860px) {
+  .ficha-tabs { margin-left: -1rem; margin-right: -1rem; padding: 0 .5rem; }
+  .rtable tr.row-detail { display: block; margin-top: -.5rem; border-top-left-radius: 0; border-top-right-radius: 0; background: var(--surface-2); }
+  .rtable tr.row-detail > td { background: transparent; padding: 0; }
+  .ficha-items li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ficha-items .fi-desc { grid-column: 1 / -1; }
+  .ficha-items .fi-calc { white-space: normal; }
+  .ficha-table .expand-btn { width: 100%; justify-content: center; min-height: 44px; }
+  .ficha-dl { grid-template-columns: 1fr; gap: .1rem; }
+  .ficha-dl dd { margin-bottom: .45rem; }
+}
+a.btn.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+a.btn.sm { padding: .3rem .6rem; font-size: .82rem; }
+@media (max-width: 860px) { a.btn.sm { min-height: 36px; display: inline-flex; align-items: center; } }

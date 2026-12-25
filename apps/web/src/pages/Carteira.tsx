@@ -1,9 +1,10 @@
 import { WaButton } from '../lib/whatsapp';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CLIENTES_PATH, CreditBadge } from '../gestao/credito';
+import { Contatos, EnderecoCard, ExpandBtn, ItensLista, PedidosLista, PropostasLista, enderecoTexto, type Ficha, type PropostaFicha } from './FichaCliente';
 
 /* ---------------------------------------------------------------- tipos */
 
@@ -188,53 +189,161 @@ const SCRIPTS = [
   { key: 'pos', label: 'Pós-venda', text: '[nome], chegou tudo certo aí? Qualquer falta me avisa. Já deixo seu próximo pedido programado para [data], pode ser?' },
 ];
 
+const TABS = [
+  ['geral', 'Visão geral'], ['contatos', 'Contatos'], ['propostas', 'Propostas'], ['pedidos', 'Pedidos'],
+  ['compras', 'Compras / Notas'], ['financeiro', 'Financeiro e crédito'], ['historico', 'Ciclo e histórico'],
+] as const;
+type Tab = (typeof TABS)[number][0];
+
+/**
+ * Ficha do cliente: tudo do cliente numa tela (visão geral, contatos, propostas, pedidos com itens,
+ * compras, crédito e histórico). Mesma rota para o vendedor (só os clientes dele) e para o gestor;
+ * Gestão › Cadastros › Clientes e Pedidos trazem para cá.
+ */
 export function CarteiraDetail() {
   const { id } = useParams();
   const { me } = useSession();
   const isMgr = can(me.user.role, 'manager');
+  const [sp, setSp] = useSearchParams();
+  const tab: Tab = (TABS.find(([k]) => k === sp.get('aba'))?.[0] ?? 'geral');
+  const setTab = (k: Tab) => { const n = new URLSearchParams(sp); if (k === 'geral') n.delete('aba'); else n.set('aba', k); setSp(n, { replace: true }); };
   const { data: c, error, reload } = useApi<any>(`/carteira/customers/${id}`);
+  const fichaApi = useApi<Ficha>(`/carteira/customers/${id}/ficha`);
   const users = useApi<any[]>(isMgr ? '/users' : null);
+  const loaded = !!c;
+  // Celular: a faixa de abas rola de lado; a aba aberta fica sempre à vista
+  useEffect(() => {
+    if (loaded) document.getElementById(`tab-${tab}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab, loaded]);
   if (error) return <p className="error">{error.status === 404 ? 'Cliente não encontrado (ou não está na sua carteira).' : error.message}</p>;
   if (!c) return <p className="muted">Carregando…</p>;
   const cust = c as Customer & { purchase_list: any[]; events: any[]; actions: any[]; leads: any[]; suggested_cycle: number | null };
+  const ficha = fichaApi.data;
+  const reloadAll = () => { reload(); fichaApi.reload(); };
+  const count: Partial<Record<Tab, number>> = {
+    contatos: ficha?.contacts.length, propostas: ficha?.proposals.length, pedidos: ficha?.orders.length, compras: cust.purchase_list.length,
+  };
+  const primary = ficha?.contacts.find((x) => x.is_primary) ?? ficha?.contacts[0];
+  const addr = enderecoTexto(ficha?.address ?? null);
+  const onKeyTabs = (e: React.KeyboardEvent) => {
+    const i = TABS.findIndex(([k]) => k === tab);
+    const j = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null;
+    if (j === null) return;
+    e.preventDefault();
+    const k = TABS[(j + TABS.length) % TABS.length][0];
+    setTab(k);
+    document.getElementById(`tab-${k}`)?.focus();
+  };
   return (
-    <div className="cart-detail">
-      <p><Link to="/app/carteira">← Carteira</Link></p>
-      <div className="row between">
-        <div>
-          <h1 style={{ marginBottom: '.2rem' }}>{cust.name} <span className={`abc abc-${cust.abc}`}>{cust.abc}</span></h1>
+    <div className="cart-detail ficha">
+      <p className="ficha-back"><Link to="/app/carteira">← Carteira</Link>{isMgr && <> · <Link to={`${CLIENTES_PATH}?c=${cust.id}`}>Cadastros › Clientes</Link></>}</p>
+      <div className="row between wrap ficha-head">
+        <div style={{ minWidth: 0 }}>
+          <h1 style={{ marginBottom: '.2rem' }}>{cust.name} <span className={`abc abc-${cust.abc}`} title={`Curva ${cust.abc}`}>{cust.abc}</span></h1>
           <small className="muted">
             {cust.cnpj ? `CNPJ ${formatCnpj(cust.cnpj)} · ` : ''}Dono: {cust.owner_name ?? 'sem dono'}
-            {cust.phone ? ` · ${cust.phone}` : ''}{cust.email ? ` · ${cust.email}` : ''}
           </small>
         </div>
         <StatusBadge c={cust} />
       </div>
 
-      <div className="grid cart-kpis">
-        <div className="card kpi"><div className="label">Última compra</div><div className="value">{dBR(cust.last_on)}</div><div className="origin">{cust.last_on ? `${brl(cust.last_cents)} · ${cust.idleDays} dia(s) atrás` : 'Nenhuma compra registrada'}</div></div>
-        <div className="card kpi"><div className="label">Próxima compra prevista</div><div className="value">{dBR(cust.nextOn)}</div><div className="origin">{cycleText(cust) || 'Registre a última compra'}</div></div>
-        <div className="card kpi"><div className="label">Ticket médio (3 meses)</div><div className="value">{cust.ticket_3m === null ? '—' : brl(cust.ticket_3m)}</div><div className="origin">{cust.purchases} compra(s) no total</div></div>
-        <div className="card kpi"><div className="label">Tempo sem comprar</div><div className="value">{cust.band ? BAND_LABEL[cust.band] : '—'}</div><div className="origin">Curva {cust.abc}{cust.abc_manual ? ' (fixada pelo gestor)' : ' (pelo faturamento)'}</div></div>
+      <div className="ficha-tabs" role="tablist" aria-label="Ficha do cliente" onKeyDown={onKeyTabs}>
+        {TABS.map(([k, label]) => (
+          <button key={k} type="button" role="tab" id={`tab-${k}`} aria-selected={tab === k} aria-controls="ficha-panel" tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)}>
+            {label}{count[k] !== undefined && <span className="ft-count">{count[k]}</span>}
+          </button>
+        ))}
       </div>
 
-      <div className="cart-cols">
-        <div className="grid">
-          <NextActions cust={cust} onChange={reload} />
-          <Purchases cust={cust} isMgr={isMgr} onChange={reload} />
-          <Scripts cust={cust} />
-        </div>
-        <div className="grid">
-          <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
-          <CycleCard cust={cust} isMgr={isMgr} onChange={reload} />
-          <ReasonCard cust={cust} onChange={reload} />
-          {isMgr && <ManagerCard cust={cust} users={users.data ?? []} onChange={reload} />}
-          <History cust={cust} />
-        </div>
+      <div id="ficha-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} className="ficha-panel">
+        {fichaApi.error && <p className="error" role="alert">{fichaApi.error.message}</p>}
+        {tab === 'geral' && (
+          <>
+            <div className="grid cart-kpis">
+              <div className="card kpi"><div className="label">Última compra</div><div className="value">{dBR(cust.last_on)}</div><div className="origin">{cust.last_on ? `${brl(cust.last_cents)} · ${cust.idleDays} dia(s) atrás` : 'Nenhuma compra registrada'}</div></div>
+              <div className="card kpi"><div className="label">Próxima compra prevista</div><div className="value">{dBR(cust.nextOn)}</div><div className="origin">{cycleText(cust) || 'Registre a última compra'}</div></div>
+              <div className="card kpi"><div className="label">Ticket médio (3 meses)</div><div className="value">{cust.ticket_3m === null ? '—' : brl(cust.ticket_3m)}</div><div className="origin">{cust.purchases} compra(s) no total</div></div>
+              <div className="card kpi"><div className="label">Tempo sem comprar</div><div className="value">{cust.band ? BAND_LABEL[cust.band] : '—'}</div><div className="origin">Curva {cust.abc}{cust.abc_manual ? ' (fixada pelo gestor)' : ' (pelo faturamento)'}</div></div>
+            </div>
+            <div className="cart-cols">
+              <div className="grid">
+                <NextActions cust={cust} onChange={reload} />
+                <Scripts cust={cust} />
+              </div>
+              <div className="grid">
+                <section className="card stack" aria-labelledby="cad-title">
+                  <h2 id="cad-title" style={{ margin: 0, fontSize: '1rem' }}>Cadastro</h2>
+                  <dl className="ficha-dl">
+                    <dt>Contato principal</dt>
+                    <dd>{primary ? <>{primary.name}{primary.role ? ` (${primary.role})` : ''}{primary.phone && <><br /><a href={`tel:${primary.phone.replace(/[^\d+]/g, '')}`}>{primary.phone}</a></>}{primary.email && <><br /><a href={`mailto:${primary.email}`}>{primary.email}</a></>}</> : <span className="muted">nenhum</span>}</dd>
+                    <dt>Telefone da empresa</dt><dd>{cust.phone ?? <span className="muted">—</span>}</dd>
+                    <dt>E-mail da empresa</dt><dd>{cust.email ?? <span className="muted">—</span>}</dd>
+                    <dt>Endereço</dt><dd>{addr ?? <span className="muted">não cadastrado</span>}</dd>
+                  </dl>
+                  <button type="button" className="secondary sm" style={{ alignSelf: 'flex-start' }} onClick={() => setTab('contatos')}>Contatos e endereço →</button>
+                </section>
+                <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
+                {ficha && (
+                  <section className="card stack" aria-labelledby="res-title">
+                    <h2 id="res-title" style={{ margin: 0, fontSize: '1rem' }}>Resumo comercial</h2>
+                    <dl className="ficha-dl">
+                      <dt>Propostas em aberto</dt><dd>{ficha.proposals.filter((p) => p.status === 'draft' || p.status === 'sent').length}</dd>
+                      <dt>Pedidos</dt><dd>{ficha.orders.length} · {brl(ficha.orders.reduce((a, o) => a + o.total_cents, 0))}</dd>
+                      <dt>Compras faturadas</dt><dd>{cust.purchase_list.length} · {brl(cust.purchase_list.reduce((a: number, p: any) => a + p.amount_cents, 0))}</dd>
+                    </dl>
+                  </section>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+        {tab === 'contatos' && (
+          ficha ? (
+            <div className="cart-cols">
+              <Contatos customerId={cust.id} contacts={ficha.contacts} onChange={reloadAll} />
+              <div className="grid">
+                <EnderecoCard key={JSON.stringify(ficha.address)} customerId={cust.id} address={ficha.address} onChange={reloadAll} />
+                <CompanyCard cust={cust} onChange={reload} />
+              </div>
+            </div>
+          ) : <p className="muted">Carregando…</p>
+        )}
+        {tab === 'propostas' && (ficha ? <PropostasLista proposals={ficha.proposals} /> : <p className="muted">Carregando…</p>)}
+        {tab === 'pedidos' && (ficha ? <PedidosLista orders={ficha.orders} /> : <p className="muted">Carregando…</p>)}
+        {tab === 'compras' && <Purchases cust={cust} isMgr={isMgr} proposals={ficha?.proposals ?? []} onChange={reloadAll} />}
+        {tab === 'financeiro' && (
+          <div className="cart-cols">
+            <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
+            <section className="card stack" aria-labelledby="fin-title">
+              <h2 id="fin-title" style={{ margin: 0, fontSize: '1rem' }}>Faturamento</h2>
+              <dl className="ficha-dl">
+                <dt>Últimos 12 meses</dt><dd>{brl(sumSince(cust.purchase_list, 365))}</dd>
+                <dt>Últimos 3 meses</dt><dd>{brl(sumSince(cust.purchase_list, 90))}</dd>
+                <dt>Desde o início</dt><dd>{brl(cust.purchase_list.reduce((a: number, p: any) => a + p.amount_cents, 0))}</dd>
+              </dl>
+              <small className="muted">Contas a receber e recebimentos entram aqui quando o módulo financeiro estiver ativo; por enquanto o crédito usado é a soma dos pedidos.</small>
+            </section>
+          </div>
+        )}
+        {tab === 'historico' && (
+          <div className="cart-cols">
+            <div className="grid">
+              <CycleCard cust={cust} isMgr={isMgr} onChange={reload} />
+              <ReasonCard cust={cust} onChange={reload} />
+              {isMgr && <ManagerCard cust={cust} users={users.data ?? []} onChange={reload} />}
+            </div>
+            <div className="grid"><History cust={cust} /></div>
+          </div>
+        )}
       </div>
     </div>
   );
 }
+
+const sumSince = (list: any[], days: number) => {
+  const from = new Date(Date.now() - 3 * 3600_000 - days * 86400_000).toISOString().slice(0, 10);
+  return list.filter((p) => p.purchased_on > from).reduce((a, p) => a + p.amount_cents, 0);
+};
 
 /** Crédito do cliente (definido pelo financeiro em Lever Gestão › Cadastros › Clientes). */
 function CreditCard({ credit, customerId, isMgr }: { credit: any; customerId: string; isMgr: boolean }) {
@@ -290,8 +399,10 @@ function NextActions({ cust, onChange }: { cust: any; onChange: () => void }) {
   );
 }
 
-function Purchases({ cust, isMgr, onChange }: { cust: any; isMgr: boolean; onChange: () => void }) {
+function Purchases({ cust, isMgr, proposals, onChange }: { cust: any; isMgr: boolean; proposals: PropostaFicha[]; onChange: () => void }) {
   const [f, setF] = useState({ on: todayISO(), value: '', ref: '' });
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const byProposal = useMemo(() => new Map(proposals.map((p) => [p.id, p])), [proposals]);
   const add = useSubmit(async () => {
     const amountCents = toCents(f.value);
     if (!Number.isFinite(amountCents) || amountCents < 0) throw new Error('Valor inválido');
@@ -304,30 +415,56 @@ function Purchases({ cust, isMgr, onChange }: { cust: any; isMgr: boolean; onCha
     await api(`/carteira/purchases/${pid}`, { method: 'DELETE' });
     onChange();
   });
+  const cols = isMgr ? 6 : 5;
   return (
     <section className="card">
-      <h2 style={{ marginTop: 0 }}>Compras faturadas</h2>
-      <p className="muted" style={{ marginTop: 0 }}>Proposta aceita entra sozinha. Pedido fechado fora do sistema: registre aqui (a próxima compra prevista é recalculada na hora).</p>
+      <h2 style={{ marginTop: 0 }}>Compras faturadas e notas</h2>
+      <p className="muted" style={{ marginTop: 0 }}>Proposta aceita entra sozinha, com o pedido e os itens. Pedido fechado fora do sistema: registre aqui com o nº do pedido ou da NF (a próxima compra prevista é recalculada na hora).</p>
       <form className="cart-form" onSubmit={(e) => { e.preventDefault(); add.run(); }}>
         <input aria-label="Data da compra" type="date" required max={todayISO()} value={f.on} onChange={(e) => setF({ ...f, on: e.target.value })} />
         <input aria-label="Valor" placeholder="Valor (R$)" inputMode="decimal" required value={f.value} onChange={(e) => setF({ ...f, value: e.target.value })} />
         <input aria-label="Pedido ou NF" placeholder="Nº do pedido / NF" maxLength={60} value={f.ref} onChange={(e) => setF({ ...f, ref: e.target.value })} />
         <button disabled={add.busy}>Registrar compra</button>
       </form>
-      {(add.error || del.error) && <p className="error">{add.error || del.error}</p>}
-      <table>
-        <thead><tr><th>Data</th><th className="num">Valor</th><th>Pedido / NF</th><th>Origem</th>{isMgr && <th />}</tr></thead>
-        <tbody>
-          {cust.purchase_list.map((p: any) => (
-            <tr key={p.id}>
-              <td>{dBR(p.purchased_on)}</td><td className="num">{brl(p.amount_cents)}</td><td>{p.reference ?? '—'}</td>
-              <td>{SOURCE_LABEL[p.source] ?? p.source}{p.seller_name && <small className="muted cell-sub">{p.seller_name}</small>}</td>
-              {isMgr && <td>{(p.source === 'manual' || p.source === 'import') && <button type="button" className="link-btn" onClick={() => del.run(p.id)}>remover</button>}</td>}
-            </tr>
-          ))}
-          {!cust.purchase_list.length && <tr><td colSpan={isMgr ? 5 : 4} className="muted">Nenhuma compra registrada.</td></tr>}
-        </tbody>
-      </table>
+      {(add.error || del.error) && <p className="error" role="alert">{add.error || del.error}</p>}
+      <div className="table-wrap">
+        <table className="rtable ficha-table">
+          <thead><tr><th>Data</th><th>Pedido / NF</th><th>Origem</th><th className="num">Valor</th><th />{isMgr && <th />}</tr></thead>
+          <tbody>
+            {cust.purchase_list.map((p: any) => {
+              const prop = p.proposal_id ? byProposal.get(p.proposal_id) : undefined;
+              return (
+                <Fragment key={p.id}>
+                  <tr>
+                    <td className="cell-kicker">{dBR(p.purchased_on)}</td>
+                    <td data-label="Pedido / NF">
+                      {p.order_id ? <b>Pedido nº {p.proposal_number}</b> : (p.reference ?? <span className="muted">—</span>)}
+                      {p.order_id && p.order_stage_name && <small className="muted cell-sub">fase: {p.order_stage_name}</small>}
+                      {p.order_id && p.reference && <small className="muted cell-sub">{p.reference}</small>}
+                    </td>
+                    <td data-label="Origem">{SOURCE_LABEL[p.source] ?? p.source}{p.seller_name && <small className="muted cell-sub">{p.seller_name}</small>}</td>
+                    <td className="num cell-total">{brl(p.amount_cents)}</td>
+                    <td className="cell-wide">
+                      {prop ? (
+                        <ExpandBtn open={!!open[p.id]} controls={`ci-${p.id}`} onClick={() => setOpen((o) => ({ ...o, [p.id]: !o[p.id] }))}>
+                          {open[p.id] ? 'Ocultar itens' : `Ver itens (${prop.items.length})`}
+                        </ExpandBtn>
+                      ) : <small className="muted">{p.proposal_id ? 'Itens só para o vendedor da proposta' : 'Sem itens (lançado à mão ou por planilha)'}</small>}
+                    </td>
+                    {isMgr && <td className="cell-wide">{(p.source === 'manual' || p.source === 'import') && <button type="button" className="link-btn" onClick={() => del.run(p.id)}>remover</button>}</td>}
+                  </tr>
+                  {prop && open[p.id] && (
+                    <tr className="row-detail" id={`ci-${p.id}`}>
+                      <td colSpan={cols}><ItensLista items={prop.items} totals={{ discount: prop.discount_cents, freight: prop.freight_cents, tax: prop.tax_cents, total: prop.total_cents }} /></td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+            {!cust.purchase_list.length && <tr><td colSpan={cols} className="muted">Nenhuma compra registrada.</td></tr>}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -360,9 +497,7 @@ function Scripts({ cust }: { cust: any }) {
 
 function CycleCard({ cust, isMgr, onChange }: { cust: any; isMgr: boolean; onChange: () => void }) {
   const [cycle, setCycle] = useState(String(cust.cycle_days));
-  const [edit, setEdit] = useState(false);
-  const [f, setF] = useState({ name: cust.name, cnpj: formatCnpj(cust.cnpj), email: cust.email ?? '', phone: cust.phone ?? '' });
-  const save = useSubmit(async (body: object) => { await api(`/carteira/customers/${cust.id}`, { method: 'PATCH', body }); setEdit(false); onChange(); });
+  const save = useSubmit(async (body: object) => { await api(`/carteira/customers/${cust.id}`, { method: 'PATCH', body }); onChange(); });
   return (
     <section className="card">
       <h2 style={{ marginTop: 0 }}>Ciclo de compra</h2>
@@ -382,17 +517,43 @@ function CycleCard({ cust, isMgr, onChange }: { cust: any; isMgr: boolean; onCha
         </label>
       )}
       <p className="muted" style={{ marginBottom: '.3rem' }}>{cust.abc === 'A' ? 'Curva A: contato pessoal (visita ou ligação), nunca só mensagem automática.' : cust.abc === 'B' ? 'Curva B: WhatsApp com roteiro e ligação se atrasar.' : 'Curva C: cadência mais leve; esforço concentrado quando entra em risco.'}</p>
-      <button type="button" className="link-btn" onClick={() => setEdit(!edit)}>{edit ? 'Fechar' : 'Editar dados do cliente'}</button>
+      {save.error && <p className="error">{save.error}</p>}
+    </section>
+  );
+}
+
+/** Dados da empresa (nome, CNPJ, e-mail e telefone gerais). As pessoas ficam em Contatos. */
+function CompanyCard({ cust, onChange }: { cust: any; onChange: () => void }) {
+  const [edit, setEdit] = useState(false);
+  const [f, setF] = useState({ name: cust.name, cnpj: formatCnpj(cust.cnpj), email: cust.email ?? '', phone: cust.phone ?? '' });
+  const save = useSubmit(async (body: object) => { await api(`/carteira/customers/${cust.id}`, { method: 'PATCH', body }); setEdit(false); onChange(); });
+  return (
+    <section className="card stack" aria-labelledby="emp-title">
+      <div className="row between wrap">
+        <h2 id="emp-title" style={{ margin: 0 }}>Dados da empresa</h2>
+        {!edit && <button type="button" className="secondary sm" onClick={() => setEdit(true)}>Editar</button>}
+      </div>
+      {!edit && (
+        <dl className="ficha-dl">
+          <dt>Razão social / nome</dt><dd>{cust.name}</dd>
+          <dt>CNPJ</dt><dd>{cust.cnpj ? formatCnpj(cust.cnpj) : <span className="muted">—</span>}</dd>
+          <dt>Telefone</dt><dd>{cust.phone ?? <span className="muted">—</span>}</dd>
+          <dt>E-mail</dt><dd>{cust.email ?? <span className="muted">—</span>}</dd>
+        </dl>
+      )}
       {edit && (
-        <form className="grid" style={{ marginTop: '.5rem' }} onSubmit={(e) => { e.preventDefault(); save.run({ name: f.name, cnpj: f.cnpj || null, email: f.email || null, phone: f.phone || null }); }}>
+        <form className="grid" onSubmit={(e) => { e.preventDefault(); save.run({ name: f.name, cnpj: f.cnpj || null, email: f.email || null, phone: f.phone || null }); }}>
           <label>Nome<input required maxLength={160} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
           <label>CNPJ<input autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.cnpj} onChange={(e) => setF({ ...f, cnpj: maskCnpj(e.target.value) })} /></label>
           <label>E-mail<input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
           <label>Telefone / WhatsApp<input type="tel" autoComplete="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
-          <button disabled={save.busy}>Salvar dados</button>
+          <div className="row" style={{ gap: '.5rem' }}>
+            <button disabled={save.busy}>Salvar dados</button>
+            <button type="button" className="secondary" onClick={() => setEdit(false)}>Cancelar</button>
+          </div>
         </form>
       )}
-      {save.error && <p className="error">{save.error}</p>}
+      {save.error && <p className="error" role="alert">{save.error}</p>}
     </section>
   );
 }
@@ -449,6 +610,10 @@ const EVENT_LABEL: Record<string, (d: any) => string> = {
   cycle: (d) => `Ciclo alterado de ${d.from} para ${d.to} dias`,
   abc: (d) => (d.to ? `Curva fixada em ${d.to}` : 'Curva voltou a ser automática'),
   activity_created: (d) => `Ação agendada: ${d.title}`,
+  credit_set: (d) => (d.to === 0 ? 'Crédito não liberado' : `Crédito definido: ${brl(d.to)}`),
+  contact_added: (d) => `Contato adicionado: ${d.name}`,
+  contact_removed: (d) => `Contato removido: ${d.name}`,
+  address: () => 'Endereço atualizado',
 };
 
 function History({ cust }: { cust: any }) {

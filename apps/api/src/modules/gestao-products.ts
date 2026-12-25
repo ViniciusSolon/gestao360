@@ -56,11 +56,11 @@ const fields = z.object({
   colorSecondary: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable(),
   size: text(40),
 });
-const createBody = fields.partial().required({ sku: true, name: true, priceCents: true }).strict();
+export const productCreateBody = fields.partial().required({ sku: true, name: true, priceCents: true }).strict();
 const patchBody = fields.partial().strict();
 
 /** campo da API → coluna */
-const COLS: Record<string, string> = {
+export const PRODUCT_COLS: Record<string, string> = {
   sku: 'sku', name: 'name', description: 'description', active: 'active', priceCents: 'price_cents', minPriceCents: 'min_price_cents',
   commissionBp: 'commission_bp', ncm: 'ncm', cest: 'cest', cclassTrib: 'cclass_trib', cstIbsCbs: 'cst_ibs_cbs', unit: 'unit', origin: 'origin',
   barcode: 'barcode', originalCode: 'original_code', categoryId: 'category_id', productionType: 'production_type',
@@ -108,7 +108,7 @@ async function categoryOk(c: Client, id: string | null | undefined) {
   if (!r.active) throw unprocessable('Categoria desativada', 'invalid_category');
 }
 
-async function saveCost(c: Client, a: TenantAuth, productId: string, cost: number | null | undefined) {
+export async function saveCost(c: Client, a: TenantAuth, productId: string, cost: number | null | undefined) {
   if (cost === undefined || !atLeast(a.role, 'manager')) return;
   if (cost === null) await c.query('DELETE FROM product_costs WHERE product_id = $1', [productId]);
   else {
@@ -222,12 +222,12 @@ export async function gestaoProductRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/gestao/products', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
     const a = authOf(req);
-    const b = createBody.parse(req.body);
+    const b = productCreateBody.parse(req.body);
     const out = await db.withAuth(a, async (c) => {
       await categoryOk(c, b.categoryId);
       if (b.productType === 'service') b.inventoriable = false;
-      const entries = Object.entries(b).filter(([k, x]) => k in COLS && x !== undefined);
-      const cols = ['tenant_id', ...entries.map(([k]) => COLS[k])];
+      const entries = Object.entries(b).filter(([k, x]) => k in PRODUCT_COLS && x !== undefined);
+      const cols = ['tenant_id', ...entries.map(([k]) => PRODUCT_COLS[k])];
       const vals = [a.tenantId, ...entries.map(([, x]) => x)];
       await c.query('SAVEPOINT prod');
       const r = await c.query(`INSERT INTO products (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`, vals)
@@ -248,11 +248,11 @@ export async function gestaoProductRoutes(app: FastifyInstance, deps: Deps) {
       if (!(await c.query('SELECT 1 FROM products WHERE id = $1', [id])).rowCount) throw notFound('Produto não encontrado');
       await categoryOk(c, b.categoryId);
       if (b.productType === 'service') b.inventoriable = false;
-      const entries = Object.entries(b).filter(([k, x]) => k in COLS && x !== undefined);
+      const entries = Object.entries(b).filter(([k, x]) => k in PRODUCT_COLS && x !== undefined);
       if (entries.length) {
         await c.query('SAVEPOINT prod');
         await c.query(
-          `UPDATE products SET ${entries.map(([k], i) => `${COLS[k]} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`,
+          `UPDATE products SET ${entries.map(([k], i) => `${PRODUCT_COLS[k]} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`,
           [id, ...entries.map(([, x]) => x)],
         ).catch(async (e) => { await c.query('ROLLBACK TO SAVEPOINT prod'); skuError(e); });
       }

@@ -2,8 +2,8 @@
  * Crédito do cliente (migration 053) — Lever Gestão › Cadastros › Clientes e Pedidos.
  *
  * credit_limit_cents NULL = "Definir crédito"; 0 = "Crédito não liberado"; > 0 = "Crédito de R$ X".
- * Usado = soma dos pedidos (propostas aceitas) do cliente; disponível = limite − usado (pode ficar
- * negativo: o valor do crédito não trava o pedido). Recebimentos do financeiro (futuro) devolvem o valor.
+ * Usado = pedidos do cliente − valor recebido nas parcelas (054); disponível = limite − usado (pode
+ * ficar negativo: o valor do crédito não trava o pedido).
  * Quem define: o proprietário e os perfis marcados em Gestão de acesso (o banco confere de novo).
  */
 import type { FastifyInstance } from 'fastify';
@@ -15,9 +15,17 @@ import { forbidden, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { featureGuard, guard, idParam, params } from './common.js';
 
-/** Soma dos pedidos do cliente `cu` (SQL). Quando houver recebimentos, descontar aqui o que foi recebido. */
+/**
+ * Crédito usado pelo cliente `cu` (SQL), pedido a pedido (Financeiro › Receitas, migration 054):
+ *  - pedido sem parcelas: o valor do pedido;
+ *  - pedido com parcelas: o saldo das parcelas em aberto (aberta ou vencida). O que é pago volta
+ *    para o disponível; parcela cancelada deixa de usar crédito (todas canceladas = 0).
+ */
 export const creditUsedSql = (cu: string) =>
-  `(SELECT coalesce(sum(cp.total_cents), 0)::bigint FROM orders co JOIN proposals cp ON cp.id = co.proposal_id
+  `(SELECT coalesce(sum(CASE WHEN NOT EXISTS (SELECT 1 FROM receivables cr WHERE cr.order_id = co.id) THEN cp.total_cents
+            ELSE (SELECT coalesce(sum(cr.amount_cents - cr.paid_cents), 0) FROM receivables cr WHERE cr.order_id = co.id AND cr.status = 'open')
+          END), 0)::bigint
+     FROM orders co JOIN proposals cp ON cp.id = co.proposal_id
      JOIN leads cl ON cl.id = cp.lead_id WHERE cl.customer_id = ${cu}.id)`;
 
 export type CreditStatus = 'undefined' | 'blocked' | 'granted';
@@ -45,7 +53,8 @@ export async function creditRoutes(app: FastifyInstance, deps: Deps) {
                 cu.credit_limit_cents, cu.credit_set_at, su.name AS credit_set_by_name,
                 ${creditUsedSql('cu')} AS credit_used_cents,
                 (SELECT count(*)::int FROM orders o JOIN proposals p ON p.id = o.proposal_id JOIN leads l ON l.id = p.lead_id WHERE l.customer_id = cu.id) AS orders,
-                (SELECT l.name FROM leads l WHERE l.customer_id = cu.id ORDER BY l.created_at DESC LIMIT 1) AS contact_name
+                (SELECT l.name FROM leads l WHERE l.customer_id = cu.id ORDER BY l.created_at DESC LIMIT 1) AS contact_name,
+                (SELECT count(*)::int FROM receivables r WHERE r.customer_id = cu.id AND r.status = 'open' AND r.due_date < receivable_today()) AS overdue_count
            FROM customers cu
            LEFT JOIN users u ON u.id = cu.owner_id
            LEFT JOIN users su ON su.id = cu.credit_set_by

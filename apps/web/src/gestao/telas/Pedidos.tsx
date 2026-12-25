@@ -5,6 +5,7 @@ import { LoadMore } from '../../lib/LoadMore';
 import { useSession } from '../../lib/session';
 import { WaButton } from '../../lib/whatsapp';
 import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
+import { OrderReceivablesDialog, ParcelasButton } from '../receitas';
 
 interface Fase { id: string; name: string; position: number }
 interface Pedido {
@@ -12,6 +13,7 @@ interface Pedido {
   proposal_id: string; number: number; total_cents: string; decided_at: string | null;
   lead_id: string; lead_name: string; company: string | null; cnpj: string | null; phone: string | null; owner_name: string | null;
   customer_id: string | null; credit_status: CreditStatus; credit_limit_cents: number | null; credit_available_cents: number | null;
+  payment_terms: string | null; receivables_count: number; receivables_overdue: number;
 }
 const creditOf = (p: Pedido) => ({ status: p.credit_status, limit: p.credit_limit_cents, available: p.credit_available_cents });
 
@@ -33,6 +35,7 @@ export function Pedidos() {
   const [editing, setEditing] = useState(false);
   const [q, setQ] = useState('');
   const [term, setTerm] = useState('');
+  const [parcelas, setParcelas] = useState<Pedido | null>(null);
   const ready = !!fases.data?.length;
   const rows = usePagedApi<Pedido>(ready ? `/orders${term ? `?q=${encodeURIComponent(term)}` : ''}` : null);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* sem armazenamento */ } };
@@ -41,6 +44,7 @@ export function Pedidos() {
   if (!fases.data) return <div className="muted">Carregando…</div>;
 
   const onFasesChanged = () => { fases.reload(); rows.reload(); };
+  const openParcelas = (p: Pedido) => setParcelas(p);
 
   return (
     <section className="stack" aria-labelledby="ped-title">
@@ -80,10 +84,16 @@ export function Pedidos() {
           <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>Toda proposta aceita (arrastada para Ganho no funil ou marcada como aceita) vira um pedido aqui.</p>
           {rows.error && <div className="error" role="alert">{rows.error.message}</div>}
           {view === 'lista'
-            ? <Lista rows={rows.data} loading={rows.loading} hasMore={rows.hasMore} first={fases.data[0]} />
-            : <Kanban fases={fases.data} rows={rows.data ?? []} onMoved={rows.reload} />}
+            ? <Lista rows={rows.data} loading={rows.loading} hasMore={rows.hasMore} first={fases.data[0]} onParcelas={openParcelas} />
+            : <Kanban fases={fases.data} rows={rows.data ?? []} onMoved={rows.reload} onParcelas={openParcelas} />}
           <LoadMore p={rows} shown={rows.data?.length ?? 0} noun="pedidos" />
         </>
+      )}
+
+      {parcelas && (
+        <OrderReceivablesDialog
+          order={{ id: parcelas.id, number: parcelas.number, total_cents: parcelas.total_cents, name: parcelas.company || parcelas.lead_name, payment_terms: parcelas.payment_terms, date: parcelas.decided_at ?? parcelas.created_at }}
+          onClose={(changed) => { setParcelas(null); if (changed) rows.reload(); }} />
       )}
 
       {editing && (
@@ -148,14 +158,14 @@ function FasesEditor({ fases, onChanged }: { fases: Fase[]; onChanged: () => voi
   );
 }
 
-function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loading: boolean; hasMore: boolean; first: Fase }) {
+function Lista({ rows, loading, hasMore, first, onParcelas }: { rows: Pedido[] | null; loading: boolean; hasMore: boolean; first: Fase; onParcelas: (p: Pedido) => void }) {
   const list = rows ?? [];
   const total = list.reduce((a, p) => a + Number(p.total_cents), 0);
   return (
     <div className="table-wrap">
       <table className="pedidos rtable">
         <thead>
-          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Status</th><th className="num">Valor</th></tr>
+          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Parcelas</th><th>Status</th><th className="num">Valor</th></tr>
         </thead>
         <tbody>
           {list.map((p) => (
@@ -173,16 +183,17 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
                   <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
                 </div>
               </td>
+              <td data-label="Parcelas"><ParcelasButton count={p.receivables_count} overdue={p.receivables_overdue} onClick={() => onParcelas(p)} /></td>
               <td data-label="Status"><span className="badge draft">Pendente</span></td>
               <td className="num cell-total">{brl(p.total_cents)}</td>
             </tr>
           ))}
-          {!loading && !list.length && <tr><td colSpan={7} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
-          {loading && !rows && <tr><td colSpan={7} className="muted">Carregando…</td></tr>}
+          {!loading && !list.length && <tr><td colSpan={8} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
+          {loading && !rows && <tr><td colSpan={8} className="muted">Carregando…</td></tr>}
         </tbody>
         <tfoot>
           <tr>
-            <td colSpan={6}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
+            <td colSpan={7}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
             <td className="num"><b>Total: {brl(total)}</b></td>
           </tr>
         </tfoot>
@@ -192,7 +203,7 @@ function Lista({ rows, loading, hasMore, first }: { rows: Pedido[] | null; loadi
 }
 
 /** Kanban de pedidos: uma coluna por fase; arrastar o card muda a fase. Pedido sem fase fica na primeira. */
-function Kanban({ fases, rows, onMoved }: { fases: Fase[]; rows: Pedido[]; onMoved: () => void }) {
+function Kanban({ fases, rows, onMoved, onParcelas }: { fases: Fase[]; rows: Pedido[]; onMoved: () => void; onParcelas: (p: Pedido) => void }) {
   const [over, setOver] = useState<string | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
@@ -240,6 +251,7 @@ function Kanban({ fases, rows, onMoved }: { fases: Fase[]; rows: Pedido[]; onMov
                   <div className="lead-actions">
                     <Link to={`/app/propostas/${p.proposal_id}`} className="lead-open" draggable={false}>Abrir →</Link>
                     <CreditButton orderId={p.id} customerId={p.customer_id} status={p.credit_status} />
+                    <ParcelasButton count={p.receivables_count} overdue={p.receivables_overdue} onClick={() => onParcelas(p)} />
                     <WaButton phone={p.phone} name={p.lead_name} leadId={p.lead_id} />
                   </div>
                 </div>

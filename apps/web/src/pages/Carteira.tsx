@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CLIENTES_PATH, CreditBadge } from '../gestao/credito';
+import { ParcelaList, RECEITAS_PATH, type Parcela } from '../gestao/receitas';
 
 /* ---------------------------------------------------------------- tipos */
 
@@ -210,6 +211,11 @@ export function CarteiraDetail() {
         </div>
         <StatusBadge c={cust} />
       </div>
+      {c.receivables?.overdue_count > 0 && (
+        <div className="rec-alert" role="alert">
+          <b>⚠ Cliente em atraso:</b> {c.receivables.overdue_count} parcela{c.receivables.overdue_count === 1 ? '' : 's'} vencida{c.receivables.overdue_count === 1 ? '' : 's'}, {brl(c.receivables.overdue_cents)} em aberto.
+        </div>
+      )}
 
       <div className="grid cart-kpis">
         <div className="card kpi"><div className="label">Última compra</div><div className="value">{dBR(cust.last_on)}</div><div className="origin">{cust.last_on ? `${brl(cust.last_cents)} · ${cust.idleDays} dia(s) atrás` : 'Nenhuma compra registrada'}</div></div>
@@ -226,6 +232,7 @@ export function CarteiraDetail() {
         </div>
         <div className="grid">
           <CreditCard credit={c.credit} customerId={cust.id} isMgr={isMgr} />
+          <ReceivablesCard rec={c.receivables} isMgr={isMgr} />
           <CycleCard cust={cust} isMgr={isMgr} onChange={reload} />
           <ReasonCard cust={cust} onChange={reload} />
           {isMgr && <ManagerCard cust={cust} users={users.data ?? []} onChange={reload} />}
@@ -244,9 +251,29 @@ function CreditCard({ credit, customerId, isMgr }: { credit: any; customerId: st
     <section className="card stack" aria-label="Crédito do cliente">
       <h2 style={{ margin: 0, fontSize: '1rem' }}>💳 Crédito</h2>
       <CreditBadge c={{ status: credit.status, limit: credit.limit_cents, available: credit.available_cents }} />
-      <small className="muted">Usado em pedidos: {brl(credit.used_cents)}</small>
+      <small className="muted">Usado (pedidos ainda não recebidos): {brl(credit.used_cents)}</small>
       {credit.status === 'undefined' && <small className="muted">Os pedidos deste cliente só passam da primeira fase depois que o financeiro definir o crédito.</small>}
       {isMgr && <button type="button" className="secondary sm" style={{ alignSelf: 'flex-start' }} onClick={() => nav(`${CLIENTES_PATH}?c=${customerId}`)}>{credit.status === 'undefined' ? 'Definir crédito' : 'Ver crédito'} →</button>}
+    </section>
+  );
+}
+
+/** Contas a receber do cliente: cada parcela com data, valor e situação (paga em azul, vencida em vermelho). */
+function ReceivablesCard({ rec, isMgr }: { rec: { rows: Parcela[]; open_cents: number; overdue_cents: number; overdue_count: number } | undefined; isMgr: boolean }) {
+  if (!rec) return null;
+  return (
+    <section className="card stack" aria-label="Contas a receber do cliente">
+      <h2 style={{ margin: 0, fontSize: '1rem' }}>💰 Contas a receber</h2>
+      {rec.rows.length ? (
+        <>
+          <small className="muted">
+            Em aberto: <b>{brl(rec.open_cents)}</b>
+            {rec.overdue_count > 0 && <span className="credit-neg"> · vencido {brl(rec.overdue_cents)}</span>}
+          </small>
+          <ParcelaList rows={rec.rows} canSettle={false} showOrder />
+        </>
+      ) : <small className="muted">Nenhuma parcela gerada para os pedidos deste cliente.</small>}
+      {isMgr && <Link to={`${RECEITAS_PATH}`} className="sm" style={{ alignSelf: 'flex-start' }}>Abrir Financeiro › Receitas →</Link>}
     </section>
   );
 }

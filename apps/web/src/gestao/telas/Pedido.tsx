@@ -8,7 +8,8 @@ import { dayBR } from '../financeiro';
 /**
  * Tela do pedido (Lever Gestão › Vendas › Pedidos › pedido): 1 Cliente, 2 Itens, 3 Conclusão.
  * Mostra o que já veio da proposta e pede o que falta para a nota fiscal. Com tudo preenchido,
- * registra a nota emitida e as parcelas entram em Financeiro › Receitas.
+ * emite a NF-e pelo emissor (Focus NFe) — ou registra a nota emitida em outro sistema — e as
+ * parcelas entram em Financeiro › Receitas.
  */
 type Tab = 'cliente' | 'itens' | 'conclusao';
 interface Pending { key: string; label: string; tab: Tab }
@@ -35,6 +36,8 @@ interface Detail {
   payment: PaymentView;
   receivables: { id: string; number: number; installments: number; due_date: string; amount_cents: number; status: string; situation: string }[];
   pending: Pending[];
+  emission: null | { status: 'processing' | 'error' | 'authorized'; env: 'homologacao' | 'producao'; message: string | null; attempts: number; sent_at: string | null; has_danfe: boolean; has_xml: boolean };
+  fiscal: { configured: boolean; environment: 'homologacao' | 'producao' | null };
 }
 
 const PURPOSE: Record<number, string> = { 1: '1 - Normal', 2: '2 - Complementar', 3: '3 - Ajuste', 4: '4 - Devolução' };
@@ -83,14 +86,17 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
     setCust(custFrom(d)); setAddr(addrFrom(d)); setOrd(orderFrom(d)); setPay(draftFrom(d.payment));
   }, [d]);
   const issued = d?.order.nf_status === 'issued';
+  // nota no emissor aguardando a SEFAZ: os dados da nota e a cobrança travam até a resposta
+  const sending = d?.emission?.status === 'processing';
+  const locked = issued || sending;
   const ro = !d?.canEdit;
   const dirty = !!d && !!cust && !!addr && !!ord && !!pay && (
-    !same(cust, custFrom(d)) || !same(addr, addrFrom(d)) || !same(ord, orderFrom(d)) || (!issued && !same(pay, draftFrom(d.payment))));
+    !same(cust, custFrom(d)) || !same(addr, addrFrom(d)) || !same(ord, orderFrom(d)) || (!locked && !same(pay, draftFrom(d.payment))));
 
   const ensureCustomer = useSubmit(async () => { await api(`/orders/${id}/customer`, { method: 'POST' }); det.reload(); });
   const save = useSubmit(async () => {
     if (!d || !cust || !addr || !ord || !pay) return;
-    if (!issued) { const p = draftProblem(pay, d.proposal.total_cents); if (p) { setTab('conclusao'); throw new Error(p); } }
+    if (!locked) { const p = draftProblem(pay, d.proposal.total_cents); if (p) { setTab('conclusao'); throw new Error(p); } }
     if (d.customer && !same(cust, custFrom(d))) {
       await api(`/carteira/customers/${d.customer.id}`, { method: 'PATCH', body: {
         email: cust.email.trim() || null, phone: cust.phone.trim() || null, mobile: cust.mobile.trim() || null,
@@ -106,9 +112,9 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
     const base = orderFrom(d);
     const body: Record<string, unknown> = {};
     if (ord.tracking !== base.tracking) body.tracking = ord.tracking || null;
-    if (ord.extraInfo !== base.extraInfo) body.extraInfo = ord.extraInfo || null;
+    if (!sending && ord.extraInfo !== base.extraInfo) body.extraInfo = ord.extraInfo || null;
     if (ord.internalNotes !== base.internalNotes) body.internalNotes = ord.internalNotes || null;
-    if (!issued) {
+    if (!locked) {
       if (ord.cfop !== base.cfop) body.cfop = ord.cfop || null;
       if (ord.nfModel !== base.nfModel) body.nfModel = ord.nfModel;
       if (ord.nfPurpose !== base.nfPurpose) body.nfPurpose = ord.nfPurpose;
@@ -239,12 +245,12 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
           <section className="card ped-sec">
             <div className="ped-fields">
               <Field id="pi-cfop" label="CFOP principal" req wide missing={d.pending.some((p) => p.key === 'cfop')}>
-                <input id="pi-cfop" list="pi-cfops" inputMode="numeric" maxLength={4} disabled={ro || issued} placeholder="Ex.: 5102" value={ord.cfop}
+                <input id="pi-cfop" list="pi-cfops" inputMode="numeric" maxLength={4} disabled={ro || locked} placeholder="Ex.: 5102" value={ord.cfop}
                   onChange={(e) => setO('cfop', e.target.value.replace(/\D/g, ''))} />
                 <datalist id="pi-cfops">{CFOPS.map(([c, l]) => <option key={c} value={c}>{l}</option>)}</datalist>
                 <small className="muted">{CFOPS.find(([c]) => c === ord.cfop)?.[1] ?? '5102 é a venda comum de mercadoria de terceiros dentro do estado.'}</small>
               </Field>
-              <fieldset className="fin-field ped-model" disabled={ro || issued}>
+              <fieldset className="fin-field ped-model" disabled={ro || locked}>
                 <legend className="fin-label">Documento</legend>
                 <div className="seg">
                   <button type="button" className={ord.nfModel === 'nfe' ? 'on' : ''} aria-pressed={ord.nfModel === 'nfe'} onClick={() => setO('nfModel', 'nfe')}>NF-e</button>
@@ -295,12 +301,12 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
             </div>
             <div className="ped-fields">
               <Field id="pn-purpose" label="Finalidade">
-                <select id="pn-purpose" disabled={ro || issued} value={ord.nfPurpose} onChange={(e) => setO('nfPurpose', Number(e.target.value))}>
+                <select id="pn-purpose" disabled={ro || locked} value={ord.nfPurpose} onChange={(e) => setO('nfPurpose', Number(e.target.value))}>
                   {Object.entries(PURPOSE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select>
               </Field>
               <Field id="pn-presence" label="Esta operação será">
-                <select id="pn-presence" disabled={ro || issued} value={ord.nfPresence} onChange={(e) => setO('nfPresence', Number(e.target.value))}>
+                <select id="pn-presence" disabled={ro || locked} value={ord.nfPresence} onChange={(e) => setO('nfPresence', Number(e.target.value))}>
                   {Object.entries(PRESENCE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select>
               </Field>
@@ -308,7 +314,7 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
           </section>
           <section className="card ped-sec">
             <div className="ped-sec-head"><h2>Dados de conclusão</h2><small className="muted">Cobrança: vira as parcelas em Receitas quando a nota é registrada</small></div>
-            <PaymentFields value={pay} onChange={setPay} totalCents={d.proposal.total_cents} sellerName={d.proposal.owner_name} disabled={ro || issued}
+            <PaymentFields value={pay} onChange={setPay} totalCents={d.proposal.total_cents} sellerName={d.proposal.owner_name} disabled={ro || locked}
               statuses={d.receivables.filter((r) => r.status !== 'canceled').map((r) => ({ number: r.number, situation: r.situation, label: SIT[r.situation] ?? r.situation }))} />
             {issued && d.receivables.length > 0 && <Link to="/app/gestao/financeiro/receitas" className="ped-mini">Ver em Financeiro › Receitas →</Link>}
           </section>
@@ -316,7 +322,7 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
             <div className="ped-sec-head"><h2>Outras informações</h2></div>
             <div className="ped-fields">
               <Field id="pn-extra" label="Informação complementar (sai na nota)" wide>
-                <textarea id="pn-extra" rows={3} maxLength={5000} disabled={ro} value={ord.extraInfo} onChange={(e) => setO('extraInfo', e.target.value)}
+                <textarea id="pn-extra" rows={3} maxLength={5000} disabled={ro || sending} value={ord.extraInfo} onChange={(e) => setO('extraInfo', e.target.value)}
                   placeholder={d.customer?.email ? `Ex.: Email: ${d.customer.email}` : 'Ex.: pedido de compra do cliente, dados de entrega'} />
               </Field>
               <Field id="pn-internal" label="Observações internas (não saem na nota)" wide>
@@ -340,8 +346,134 @@ function Field({ id, label, req, wide, missing, children }: { id: string; label:
   );
 }
 
-/** Nota fiscal: o que falta, ou o registro da nota emitida (número, série, chave e data). */
+/** Arquivos da nota (DANFE e XML), baixados pelo servidor. */
+function NotaArquivos({ d }: { d: Detail }) {
+  const e = d.emission;
+  if (!e || (!e.has_danfe && !e.has_xml)) return null;
+  const test = e.env === 'homologacao';
+  return (
+    <div className="ped-nf-files">
+      {e.has_danfe && <a className="ped-file" href={`/api/orders/${d.order.id}/nfe/danfe`} download>⬇ DANFE (PDF){test ? ' de teste' : ''}</a>}
+      {e.has_xml && <a className="ped-file" href={`/api/orders/${d.order.id}/nfe/xml`} download>⬇ XML{test ? ' de teste' : ''}</a>}
+    </div>
+  );
+}
+
+const POLL_MS = 4000;
+const POLL_MAX = 30; // ~2 minutos; depois, só no botão
+
+/**
+ * Nota fiscal do pedido: o que falta; a emissão pelo emissor (enviar, acompanhar a SEFAZ,
+ * baixar DANFE/XML); ou o registro da nota emitida em outro sistema.
+ */
 function NotaFiscal({ d, dirty, onDone }: { d: Detail; dirty: boolean; onDone: () => void }) {
+  const label = nfLabel(d.order.nf_model);
+  const em = d.emission;
+  const processing = em?.status === 'processing';
+  const emit = useSubmit(async () => {
+    const prod = d.fiscal.environment === 'producao';
+    if (prod && !confirm(`Emitir a ${label} do pedido ${d.order.number} em PRODUÇÃO? A nota vale de verdade e só pode ser desfeita por cancelamento.`)) return;
+    await api(`/orders/${d.order.id}/nfe`, { method: 'POST', body: {} });
+    onDone();
+  });
+  const refresh = useSubmit(async () => { await api(`/orders/${d.order.id}/nfe/refresh`, { method: 'POST', body: {} }); onDone(); });
+
+  // Em processamento: consulta sozinho de tempos em tempos
+  const [polls, setPolls] = useState(0);
+  useEffect(() => { if (!processing) setPolls(0); }, [processing]);
+  useEffect(() => {
+    if (!processing || !d.canEdit || polls >= POLL_MAX) return;
+    const t = setTimeout(() => {
+      setPolls((n) => n + 1);
+      api(`/orders/${d.order.id}/nfe/refresh`, { method: 'POST', body: {} }).then(onDone, () => undefined);
+    }, POLL_MS);
+    return () => clearTimeout(t);
+  }, [processing, polls, d.canEdit, d.order.id, onDone]);
+
+  if (d.order.nf_status === 'issued') {
+    return (
+      <section className="card ped-sec ped-nf ok" aria-labelledby="nf-h">
+        <div className="ped-sec-head"><h2 id="nf-h">✓ {label} {em?.status === 'authorized' ? 'autorizada' : 'registrada'}</h2></div>
+        <dl className="prop-pay-dl">
+          <div><dt>Número</dt><dd>{d.order.nf_number}</dd></div>
+          <div><dt>Série</dt><dd>{d.order.nf_series}</dd></div>
+          <div><dt>Emissão</dt><dd>{dayBR(d.order.nf_issued_on)}</dd></div>
+          <div className="wide"><dt>Chave de acesso</dt><dd className="ped-key">{keyFmt(d.order.nf_key ?? '')}</dd></div>
+        </dl>
+        <NotaArquivos d={d} />
+        <small className="muted">{d.receivables.filter((r) => r.status !== 'canceled').length} parcela(s) em Financeiro › Receitas.</small>
+      </section>
+    );
+  }
+
+  const testAuthorized = em?.status === 'authorized' && em.env === 'homologacao';
+  return (
+    <section className="card ped-sec ped-nf" aria-labelledby="nf-h">
+      <div className="ped-sec-head">
+        <h2 id="nf-h">Nota fiscal</h2>
+        {d.fiscal.configured && (
+          <span className={`ped-env ${d.fiscal.environment}`}>{d.fiscal.environment === 'producao' ? 'Emissor: produção' : 'Emissor: homologação (teste)'}</span>
+        )}
+      </div>
+
+      {processing && (
+        <div className="ped-nf-status wait" role="status">
+          <b><span className="ped-spin" aria-hidden /> Enviada à SEFAZ — aguardando a autorização…</b>
+          {em?.message && <p>{em.message}</p>}
+          {d.canEdit && (
+            <div><button type="button" className="secondary" disabled={refresh.busy} onClick={() => refresh.run()}>{refresh.busy ? 'Consultando…' : 'Atualizar'}</button></div>
+          )}
+          {refresh.error && <div className="error" role="alert">{refresh.error}</div>}
+        </div>
+      )}
+      {em?.status === 'error' && (
+        <div className="ped-nf-status err" role="alert">
+          <b>A nota não foi autorizada</b>
+          <p>{em.message}</p>
+          <small>Corrija o que a SEFAZ apontou, salve e emita de novo.</small>
+        </div>
+      )}
+      {testAuthorized && (
+        <div className="ped-nf-status test" role="status">
+          <b>✓ Nota de teste autorizada</b>
+          <p>{em!.message}</p>
+          <NotaArquivos d={d} />
+        </div>
+      )}
+
+      {processing ? null : d.pending.length > 0 ? (
+        <p className="muted" style={{ margin: 0 }}>Complete o que falta (lista no topo) para emitir a nota.</p>
+      ) : !d.canEdit ? (
+        <p className="muted" style={{ margin: 0 }}>Gerente ou administrador emite a nota.</p>
+      ) : d.fiscal.configured ? (
+        <>
+          <p style={{ margin: 0 }}>
+            Tudo pronto para a {label}. A nota vai para a SEFAZ pelo emissor; autorizada, as parcelas entram em Receitas.
+            {d.fiscal.environment === 'homologacao' && ' Em homologação a nota é de teste, sem valor fiscal, e nada é lançado.'}
+            {dirty && <b> Salve as alterações antes.</b>}
+          </p>
+          {emit.error && <div className="error" role="alert">{emit.error}</div>}
+          <div>
+            <button type="button" disabled={emit.busy || dirty} onClick={() => emit.run()}>
+              {emit.busy ? 'Enviando…' : em?.status === 'error' ? `Emitir ${label} de novo` : d.fiscal.environment === 'producao' ? `Emitir ${label}` : `Emitir ${label} de teste`}
+            </button>
+          </div>
+        </>
+      ) : (
+        <p style={{ margin: 0 }}>
+          Tudo pronto para a {label}. Para emitir daqui, conecte o emissor em{' '}
+          <Link to="/app/gestao/fiscal/emissor">Fiscal › Emissor de NF-e</Link> (proprietário ou administrador).
+        </p>
+      )}
+
+      {!processing && d.pending.length === 0 && d.canEdit && <RegistroManual d={d} dirty={dirty} onDone={onDone} open={!d.fiscal.configured} />}
+      <small className="muted">Pedido de {dateBR(d.order.decided_at ?? d.order.created_at)}.</small>
+    </section>
+  );
+}
+
+/** Nota emitida em outro sistema: registra número, série, chave e data. */
+function RegistroManual({ d, dirty, onDone, open }: { d: Detail; dirty: boolean; onDone: () => void; open: boolean }) {
   const [number, setNumber] = useState('');
   const [series, setSeries] = useState('1');
   const [key, setKey] = useState('');
@@ -355,51 +487,24 @@ function NotaFiscal({ d, dirty, onDone }: { d: Detail; dirty: boolean; onDone: (
     onDone();
   });
   const label = nfLabel(d.order.nf_model);
-  if (d.order.nf_status === 'issued') {
-    return (
-      <section className="card ped-sec ped-nf ok" aria-labelledby="nf-h">
-        <div className="ped-sec-head"><h2 id="nf-h">✓ {label} registrada</h2></div>
-        <dl className="prop-pay-dl">
-          <div><dt>Número</dt><dd>{d.order.nf_number}</dd></div>
-          <div><dt>Série</dt><dd>{d.order.nf_series}</dd></div>
-          <div><dt>Emissão</dt><dd>{dayBR(d.order.nf_issued_on)}</dd></div>
-          <div className="wide"><dt>Chave de acesso</dt><dd className="ped-key">{keyFmt(d.order.nf_key ?? '')}</dd></div>
-        </dl>
-        <small className="muted">{d.receivables.filter((r) => r.status !== 'canceled').length} parcela(s) em Financeiro › Receitas.</small>
-      </section>
-    );
-  }
   return (
-    <section className="card ped-sec ped-nf" aria-labelledby="nf-h">
-      <div className="ped-sec-head"><h2 id="nf-h">Nota fiscal</h2></div>
-      {d.pending.length > 0 ? (
-        <p className="muted" style={{ margin: 0 }}>Complete o que falta (lista no topo) para registrar a nota.</p>
-      ) : !d.canEdit ? (
-        <p className="muted" style={{ margin: 0 }}>Gerente ou administrador registra a nota.</p>
-      ) : (
-        <>
-          <p style={{ margin: 0 }}>
-            Tudo pronto para a {label}. Depois de emitir no seu emissor, registre aqui a nota: as parcelas entram em Receitas.
-            {dirty && <b> Salve as alterações antes.</b>}
-          </p>
-          <div className="ped-fields ped-nf-fields">
-            <Field id="nf-key" label="Chave de acesso (44 dígitos)" req wide>
-              <input id="nf-key" inputMode="numeric" maxLength={60} value={key} onChange={(e) => setKey(e.target.value)} placeholder="Cole a chave da nota" spellCheck={false} />
-              <small className={digits.length && digits.length !== 44 ? 'error' : 'muted'}>{digits.length}/44 dígitos</small>
-            </Field>
-            <Field id="nf-num" label="Número" req><input id="nf-num" inputMode="numeric" maxLength={9} value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ''))} /></Field>
-            <Field id="nf-ser" label="Série" req><input id="nf-ser" inputMode="numeric" maxLength={3} value={series} onChange={(e) => setSeries(e.target.value.replace(/\D/g, ''))} /></Field>
-            <Field id="nf-on" label="Data de emissão" req><input id="nf-on" type="date" max={todayISO()} value={issuedOn} onChange={(e) => setIssuedOn(e.target.value)} /></Field>
-          </div>
-          {reg.error && <div className="error" role="alert">{reg.error}</div>}
-          <div>
-            <button type="button" disabled={reg.busy || dirty || digits.length !== 44 || !number || series === '' || !issuedOn} onClick={() => reg.run()}>
-              {reg.busy ? 'Registrando…' : `Registrar ${label} emitida`}
-            </button>
-          </div>
-        </>
-      )}
-      <small className="muted">Pedido de {dateBR(d.order.decided_at ?? d.order.created_at)}.</small>
-    </section>
+    <details className="ped-nf-manual" open={open}>
+      <summary>{open ? `Registrar ${label} emitida em outro sistema` : `Já emitiu em outro sistema? Registre a ${label}`}</summary>
+      <div className="ped-fields ped-nf-fields">
+        <Field id="nf-key" label="Chave de acesso (44 dígitos)" req wide>
+          <input id="nf-key" inputMode="numeric" maxLength={60} value={key} onChange={(e) => setKey(e.target.value)} placeholder="Cole a chave da nota" spellCheck={false} />
+          <small className={digits.length && digits.length !== 44 ? 'error' : 'muted'}>{digits.length}/44 dígitos</small>
+        </Field>
+        <Field id="nf-num" label="Número" req><input id="nf-num" inputMode="numeric" maxLength={9} value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ''))} /></Field>
+        <Field id="nf-ser" label="Série" req><input id="nf-ser" inputMode="numeric" maxLength={3} value={series} onChange={(e) => setSeries(e.target.value.replace(/\D/g, ''))} /></Field>
+        <Field id="nf-on" label="Data de emissão" req><input id="nf-on" type="date" max={todayISO()} value={issuedOn} onChange={(e) => setIssuedOn(e.target.value)} /></Field>
+      </div>
+      {reg.error && <div className="error" role="alert">{reg.error}</div>}
+      <div>
+        <button type="button" className="secondary" disabled={reg.busy || dirty || digits.length !== 44 || !number || series === '' || !issuedOn} onClick={() => reg.run()}>
+          {reg.busy ? 'Registrando…' : `Registrar ${label} emitida`}
+        </button>
+      </div>
+    </details>
   );
 }

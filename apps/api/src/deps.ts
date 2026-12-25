@@ -1,3 +1,4 @@
+import type { FocusTransport } from './lib/focusnfe.js';
 import type { Config } from './config.js';
 import type { Db } from './db/db.js';
 import type { BillingGateway } from './billing/gateway.js';
@@ -21,4 +22,6 @@ export interface Deps {
   places?: PlacesProvider;
   /** Bloco API das automações: resolver nomes e enviar (a checagem de endereço interno é sempre a real) */
   automationHttp?: HttpTransport;
+  /** Emissor de NF-e (Focus NFe); sem ele, o envio real */
+  focus?: FocusTransport;
 }

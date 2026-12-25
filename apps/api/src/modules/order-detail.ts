@@ -3,8 +3,8 @@
  *
  * Junta o que já se sabe (proposta, cliente, cobrança) e aponta o que falta para a nota fiscal.
  * Com tudo preenchido, a nota emitida é registrada (número, série e chave de acesso) e as
- * parcelas da cobrança entram em Financeiro › Receitas. A emissão direta na SEFAZ fica para a
- * integração com o emissor; os dados pedidos aqui são os que ela vai usar.
+ * parcelas da cobrança entram em Financeiro › Receitas. A emissão pelo emissor (Focus NFe) fica
+ * em order-nfe.ts e usa os mesmos dados; o registro manual serve para nota emitida em outro sistema.
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -58,7 +58,7 @@ export function nfKeyDigitOk(key: string): boolean {
 
 const empty = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && !v.trim());
 
-async function loadOrder(c: Client, id: string, forUpdate = false) {
+export async function loadOrder(c: Client, id: string, forUpdate = false) {
   const o = (await c.query(
     `SELECT o.*, o.nf_issued_on::text AS nf_issued_on, p.number, p.status AS proposal_status, p.subtotal_cents, p.discount_cents, p.tax_cents,
             p.freight_cents, p.total_cents, p.owner_id, u.name AS owner_name, p.lead_id, p.decided_at,
@@ -119,7 +119,13 @@ export function pendingFor(o: Record<string, any>, cu: Customer, items: Record<s
   return out;
 }
 
-async function detail(c: Client, a: TenantAuth, id: string) {
+/** O emissor está conectado? (sem o token) */
+async function fiscalInfo(c: Client) {
+  const r = (await c.query('SELECT environment FROM tenant_fiscal')).rows[0];
+  return { configured: !!r, environment: (r?.environment ?? null) as 'homologacao' | 'producao' | null };
+}
+
+export async function detail(c: Client, a: TenantAuth, id: string) {
   const o = await loadOrder(c, id);
   const items = (await c.query(
     `SELECT i.id, i.product_id, pr.sku, i.description, pr.ncm, i.quantity, i.unit_price_cents, i.discount_bp, i.tax_rate_bp, i.total_cents,
@@ -142,6 +148,11 @@ async function detail(c: Client, a: TenantAuth, id: string) {
       extra_info: o.extra_info, internal_notes: o.internal_notes, nf_status: o.nf_status, nf_number: o.nf_number,
       nf_series: o.nf_series, nf_key: o.nf_key, nf_issued_on: o.nf_issued_on,
     },
+    emission: o.nf_emission ? {
+      status: o.nf_emission as 'processing' | 'error' | 'authorized', env: o.nf_env, message: o.nf_message, attempts: o.nf_attempts,
+      sent_at: o.nf_sent_at, has_danfe: !!o.nf_danfe_path, has_xml: !!o.nf_xml_path,
+    } : null,
+    fiscal: await fiscalInfo(c),
     proposal: {
       id: o.proposal_id, number: o.number, subtotal_cents: Number(o.subtotal_cents), discount_cents: Number(o.discount_cents),
       tax_cents: Number(o.tax_cents), freight_cents: Number(o.freight_cents), total_cents: Number(o.total_cents),
@@ -176,6 +187,10 @@ export async function orderDetailRoutes(app: FastifyInstance, deps: Deps) {
     const b = patchBody.parse(req.body);
     return db.withAuth(a, async (c) => {
       const o = await loadOrder(c, id, true);
+      const touchesNote = ['cfop', 'nfModel', 'nfPurpose', 'nfPresence', 'extraInfo', 'payment'].some((k) => (b as Record<string, unknown>)[k] !== undefined);
+      if (o.nf_emission === 'processing' && touchesNote) {
+        throw conflict('A nota deste pedido está em processamento no emissor: os dados da nota não mudam agora. Clique em Atualizar.', 'emission_processing');
+      }
       const set = (col: string, v: unknown, sets: string[], vals: unknown[]) => { vals.push(v); sets.push(`${col} = $${vals.length + 1}`); };
       const sets: string[] = [];
       const vals: unknown[] = [];
@@ -225,45 +240,59 @@ export async function orderDetailRoutes(app: FastifyInstance, deps: Deps) {
       if (Number(b.key.slice(22, 25)) !== b.series || Number(b.key.slice(25, 34)) !== b.number) {
         throw unprocessable('Série ou número não conferem com a chave de acesso', 'invalid_key');
       }
-      try {
-        await c.query('SAVEPOINT order_invoice');
-        await c.query(
-          `UPDATE orders SET nf_status = 'issued', nf_number = $2, nf_series = $3, nf_key = $4, nf_issued_on = $5,
-                  nf_issued_at = now(), nf_issued_by = $6, updated_at = now() WHERE id = $1`,
-          [id, b.number, b.series, b.key, b.issuedOn, a.userId],
-        );
-      } catch (e) {
-        if ((e as { code?: string }).code === '23505') {
-          await c.query('ROLLBACK TO SAVEPOINT order_invoice');
-          throw conflict('Esta chave de acesso já foi registrada em outro pedido', 'duplicate_key');
-        }
-        throw e;
-      }
-      // Parcelas: se o pedido já tinha parcelas (geradas antes desta tela), ficam as que existem
-      const active = (await c.query("SELECT count(*)::int AS n FROM receivables WHERE order_id = $1 AND status <> 'canceled'", [id])).rows[0].n;
-      let created = 0;
-      if (!active) {
-        const paidBefore = Number((await c.query('SELECT coalesce(sum(paid_cents), 0) AS v FROM receivables WHERE order_id = $1', [id])).rows[0].v);
-        const pay = d.payment!;
-        const total = Number(o.total_cents) - paidBefore;
-        const plan = total > 0 ? schedule(pay.mode!, pay.occurrence, pay.base_date, total) : [];
-        if (plan === null) throw unprocessable('Valor do pedido menor que o número de parcelas', 'too_many_installments');
-        const doc = `${o.nf_model === 'nfce' ? 'NFC-e' : 'NF-e'} ${b.number}`;
-        for (const p of plan) {
-          await c.query(
-            `INSERT INTO receivables (tenant_id, order_id, customer_id, number, installments, due_date, amount_cents, created_by,
-                                      issue_date, account_id, method_id, center_id, category_id, seller_id, document)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-            [a.tenantId, id, d.customer!.id, p.number, p.installments, p.due_date, p.amount_cents, a.userId,
-              b.issuedOn, pay.account?.id ?? null, pay.method?.id ?? null, pay.center?.id ?? null, pay.category?.id ?? null, o.owner_id, doc],
-          );
-          created++;
-        }
-      }
+      if (o.nf_emission === 'processing') throw conflict('A nota deste pedido está em processamento no emissor', 'emission_processing');
+      const created = await registerIssued(c, a, o, d, b);
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.invoice_registered', targetId: id,
         metadata: { number: b.number, series: b.series, receivables: created } });
       return { ...(await detail(c, a, id)), receivablesCreated: created };
     });
   });
+}
+
+type Detail = Awaited<ReturnType<typeof detail>>;
+export interface IssuedNote { number: number; series: number; key: string; issuedOn: string }
+
+/**
+ * Marca a nota como emitida e lança as parcelas da cobrança em Receitas (se o pedido ainda não
+ * tem parcelas ativas). Usado no registro manual e na nota autorizada pelo emissor.
+ */
+export async function registerIssued(c: Client, a: TenantAuth, o: Record<string, any>, d: Detail, b: IssuedNote): Promise<number> {
+  const id = o.id as string;
+  try {
+    await c.query('SAVEPOINT order_invoice');
+    await c.query(
+      `UPDATE orders SET nf_status = 'issued', nf_number = $2, nf_series = $3, nf_key = $4, nf_issued_on = $5,
+              nf_issued_at = now(), nf_issued_by = $6, updated_at = now() WHERE id = $1`,
+      [id, b.number, b.series, b.key, b.issuedOn, a.userId],
+    );
+  } catch (e) {
+    if ((e as { code?: string }).code === '23505') {
+      await c.query('ROLLBACK TO SAVEPOINT order_invoice');
+      throw conflict('Esta chave de acesso já foi registrada em outro pedido', 'duplicate_key');
+    }
+    throw e;
+  }
+  // Parcelas: se o pedido já tinha parcelas (geradas antes desta tela), ficam as que existem
+  const active = (await c.query("SELECT count(*)::int AS n FROM receivables WHERE order_id = $1 AND status <> 'canceled'", [id])).rows[0].n;
+  let created = 0;
+  if (!active) {
+    const paidBefore = Number((await c.query('SELECT coalesce(sum(paid_cents), 0) AS v FROM receivables WHERE order_id = $1', [id])).rows[0].v);
+    const pay = d.payment!;
+    const total = Number(o.total_cents) - paidBefore;
+    const plan = total > 0 ? schedule(pay.mode!, pay.occurrence, pay.base_date, total) : [];
+    if (plan === null) throw unprocessable('Valor do pedido menor que o número de parcelas', 'too_many_installments');
+    const doc = `${o.nf_model === 'nfce' ? 'NFC-e' : 'NF-e'} ${b.number}`;
+    for (const p of plan) {
+      await c.query(
+        `INSERT INTO receivables (tenant_id, order_id, customer_id, number, installments, due_date, amount_cents, created_by,
+                                  issue_date, account_id, method_id, center_id, category_id, seller_id, document)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [a.tenantId, id, d.customer!.id, p.number, p.installments, p.due_date, p.amount_cents, a.userId,
+          b.issuedOn, pay.account?.id ?? null, pay.method?.id ?? null, pay.center?.id ?? null, pay.category?.id ?? null, o.owner_id, doc],
+      );
+      created++;
+    }
+  }
+  return created;
 }
 

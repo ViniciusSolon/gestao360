@@ -90,6 +90,17 @@ describe('Crédito do cliente (Cadastros › Clientes e Pedidos)', () => {
     expect(det.events.some((e: any) => e.type === 'credit_set')).toBe(true);
   });
 
+  it('administrador define crédito mesmo sem o perfil liberado em Gestão de acesso', async () => {
+    const s = await signup(t.app, { planCode: 'pro' });
+    const adm = await userWithProfile(s, 'Administrativo', 'admin');
+    const lead = await createLead(t.app, s, { name: 'Cliente Y' });
+    await sale(s, lead.id);
+    const cid = (await orders(s))[0].customer_id;
+    expect((await customers(adm.session)).canSetCredit).toBe(true);
+    expect((await setCredit(adm.session, cid, 1000)).statusCode).toBe(200);
+    expect((await customers(s)).customers[0]).toMatchObject({ credit_limit_cents: 1000, credit_set_by_name: 'Administrativo' });
+  });
+
   it('só quem tem o cargo liberado em Gestão de acesso define crédito (o banco também confere)', async () => {
     const s = await signup(t.app);
     const fin = await userWithProfile(s, 'Financeiro', 'manager');

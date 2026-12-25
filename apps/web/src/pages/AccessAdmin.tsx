@@ -247,7 +247,7 @@ function CreditApprovers() {
       <h2 style={{ margin: 0 }}>💳 Financeiro: quem libera crédito e dá baixa</h2>
       <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
         Marque os cargos (perfis) que podem definir o limite de crédito dos clientes em Lever Gestão › Cadastros › Clientes
-        e dar baixa ou cancelar parcelas em Financeiro › Receitas. O pedido só passa da primeira fase depois que o crédito for definido. O proprietário sempre pode.
+        e lançar, dar baixa ou cancelar títulos em Financeiro › Receitas e Despesas. O pedido só passa da primeira fase depois que o crédito for definido. Proprietário e administrador sempre podem.
         Crie cargos como “Financeiro” e “Gerente do Financeiro” em Usuários › Perfis de acesso; para abrir o Lever Gestão,
         o cargo precisa ter nível Gerente ou acima.
       </p>

@@ -231,6 +231,16 @@ describe('Despesas', () => {
     expect((await call(t.app, s, 'PUT', '/api/access/credit-approvers', { profileIds: [fin.profileId] })).statusCode).toBe(200);
     expect((await list(fin.session, 'despesas')).canEdit).toBe(true);
     await create(fin.session, 'despesas', base(sup.id, { description: 'Material de escritório' }));
+
+    // administrador pode tudo no financeiro, mesmo sem o perfil liberado em Gestão de acesso
+    const adm = await userWithProfile(s, 'Administrativo', 'admin');
+    expect((await list(adm.session, 'despesas')).canEdit).toBe(true);
+    expect((await list(adm.session, 'receitas')).canEdit).toBe(true);
+    const [dAdm] = await create(adm.session, 'despesas', base(sup.id, { description: 'Lançada pelo administrador' }));
+    expect((await call(t.app, adm.session, 'PATCH', `/api/finance/despesas/${dAdm.id}`, { notes: 'ok' })).statusCode).toBe(200);
+    expect((await call(t.app, adm.session, 'POST', `/api/finance/despesas/${dAdm.id}/payments`, { amountCents: 100 })).statusCode).toBe(201);
+    const cliAdm = await customer(adm.session, 'Cliente do administrador');
+    await create(adm.session, 'receitas', base(cliAdm.id, { description: 'Receita do administrador' }));
   });
 
   it('uma empresa não vê nem usa títulos, fornecedores e opções de outra', async () => {

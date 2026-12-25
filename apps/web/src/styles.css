@@ -2003,3 +2003,26 @@ button.lead-open { cursor: pointer; }
   .ped-bar h1 { font-size: 1.1rem; }
   .ped-tabs button { flex: 1; justify-content: center; padding: .6rem .4rem; }
 }
+
+/* Emissão de NF-e (Focus NFe) */
+.ped-env { font-size: .78rem; font-weight: 600; padding: .15rem .55rem; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+.ped-env.producao { color: var(--ok-fg); border-color: var(--ok-fg); }
+.ped-env.homologacao { color: var(--warn-fg, #9a6700); border-color: var(--warn-fg, #9a6700); }
+.ped-nf-status { display: grid; gap: .35rem; padding: .7rem .85rem; border-radius: 8px; border: 1px solid var(--border); }
+.ped-nf-status p { margin: 0; overflow-wrap: anywhere; }
+.ped-nf-status.wait { background: var(--surface-2, transparent); }
+.ped-nf-status.err { border-color: var(--bad-fg); color: var(--bad-fg); }
+.ped-nf-status.err p, .ped-nf-status.err small { color: var(--text); }
+.ped-nf-status.test { border-color: var(--warn-fg, #9a6700); }
+.ped-spin { display: inline-block; width: .85em; height: .85em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -.1em; animation: ped-spin .8s linear infinite; }
+@keyframes ped-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ped-spin { animation: none; } }
+.ped-nf-files { display: flex; gap: .5rem; flex-wrap: wrap; }
+.ped-file { display: inline-flex; align-items: center; min-height: 40px; padding: 0 .8rem; border: 1px solid var(--border); border-radius: 8px; color: var(--text); text-decoration: none; font-weight: 500; }
+.ped-file:hover { border-color: var(--primary); }
+.ped-nf-manual { border-top: 1px solid var(--border); padding-top: .6rem; display: grid; gap: .7rem; }
+.ped-nf-manual > summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+.ped-nf-manual:not([open]) { gap: 0; }
+.em-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); gap: .75rem; align-items: start; }
+.em-help ol { margin: 0; padding-left: 1.2rem; display: grid; gap: .45rem; }
+@media (max-width: 860px) { .em-grid { grid-template-columns: 1fr; } }

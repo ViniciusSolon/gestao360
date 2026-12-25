@@ -73,6 +73,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'relatorios.administrativos', label: 'Administrativos', path: 'relatorios/administrativos', plano: 'Essencial', desc: 'Vendas, compras e financeiro por período.' },
   ] },
   { key: 'fiscal', label: 'Fiscal', icon: '🏛', items: [
+    { key: 'fiscal.emissor', label: 'Emissor de NF-e', path: 'fiscal/emissor', plano: 'Starter', desc: 'Conecta a conta da Focus NFe para emitir a nota direto do pedido.', integra: 'A nota sai de Vendas › Pedidos; autorizada, as parcelas entram em Financeiro › Receitas.' },
     { key: 'fiscal.sintegra', label: 'Sintegra', path: 'fiscal/sintegra', plano: 'Pro', desc: 'Arquivo do Sintegra para a contabilidade.' },
     { key: 'fiscal.sped', label: 'SPED Fiscal', path: 'fiscal/sped', plano: 'Pro', desc: 'Arquivo do SPED Fiscal (EFD ICMS/IPI).' },
     { key: 'fiscal.xml', label: 'Exportar Notas (XML)', path: 'fiscal/xml', plano: 'Pro', desc: 'Envia os XMLs do mês para o contador.' },

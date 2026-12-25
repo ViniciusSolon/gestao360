@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { Clientes } from './telas/Clientes';
 import { Pedidos } from './telas/Pedidos';
+import { Despesas } from './telas/Despesas';
 import { Receitas } from './telas/Receitas';
 
 /**
@@ -11,4 +12,5 @@ export const GESTAO_SCREENS: Record<string, ComponentType> = {
   'vendas.pedidos': Pedidos,
   'cadastros.clientes': Clientes,
   'financeiro.receitas': Receitas,
+  'financeiro.despesas': Despesas,
 };

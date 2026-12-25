@@ -261,7 +261,7 @@ button.sm { padding: .3rem .6rem; font-size: .82rem; }
 .icon-btn { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 0 .4rem; line-height: 1.4; font-size: 1rem; border-radius: 6px; }
 .icon-btn:hover:not(:disabled) { color: var(--danger); border-color: var(--border); background: var(--surface); }
 .icon-btn:focus-visible { outline: 2px solid var(--primary); }
-.lead { display: grid; gap: .15rem; }
+.lead { display: grid; grid-template-columns: minmax(0, 1fr); gap: .15rem; }
 .lead-open { justify-self: start; margin-top: .4rem; font-size: .8rem; font-weight: 600; padding: .25rem .6rem; border: 1px solid var(--primary); border-radius: 6px; color: var(--primary); background: var(--surface); }
 .lead-open:hover { background: var(--primary); color: var(--on-primary); }
 .add-pipeline { display: block; width: 100%; padding: .9rem; background: transparent; color: var(--primary); border: 2px dashed var(--border); border-radius: 12px; font-weight: 600; }
@@ -569,6 +569,21 @@ fieldset.range input { width: 150px; padding: .3rem .4rem; }
 .wa-btn.disabled { background: transparent; color: var(--muted); border-color: var(--border); cursor: not-allowed; opacity: .7; }
 .wa-btn.compact { padding: .25rem .4rem; }
 .wa-btn-error { display: block; font-size: .75rem; margin-top: .2rem; }
+/* Rodapé de ações dos cards do kanban (funil e pedidos): Abrir · dias na fase · WhatsApp à direita */
+.lead .lead-actions { flex-wrap: nowrap; margin-top: .5rem; padding-top: .5rem; border-top: 1px solid var(--border); }
+.lead .lead-actions .lead-open { white-space: nowrap; flex: none; }
+.lead .lead-actions .card-wa { margin-left: auto; flex: none; width: 30px; height: 30px; padding: 0; justify-content: center; border-radius: 8px; }
+.lead .lead-actions .card-wa svg { width: 16px; height: 16px; }
+.stage-age { display: inline-flex; align-items: center; gap: .25rem; min-width: 0; font-size: .72rem; font-weight: 600; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-age svg { flex: none; }
+.credit-cta { display: block; width: 100%; margin-top: .35rem; padding: .3rem .6rem; font-size: .78rem; font-weight: 600; border-radius: 8px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border); text-align: center; }
+.credit-cta.todo { background: var(--warn-bg); color: var(--warn-fg); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.credit-cta:hover:not(:disabled) { filter: brightness(.97); }
+.order-credit-actions { display: flex; gap: .35rem; width: 100%; margin-top: .35rem; }
+.order-credit-actions .credit-cta { margin-top: 0; flex: 1; min-width: 0; }
+.order-credit-actions .ficha-link { flex: none; width: auto; color: var(--primary); }
 .lead-edit .form-grid { margin: 0; }
 
 /* Metas */
@@ -1391,7 +1406,7 @@ tr.clickable:hover td { background: var(--primary-soft); }
 .credit-granted { display: inline-flex; flex-direction: column; gap: .1rem; align-items: flex-start; }
 .credit-granted small { font-size: .74rem; }
 .credit-neg { color: var(--bad-fg); }
-.order-credit { margin-top: .25rem; }
+.order-credit { margin-top: .25rem; display: grid; justify-items: start; }
 tr.row-focus td { background: var(--primary-soft); }
 
 
@@ -1653,6 +1668,8 @@ tr.row-focus td { background: var(--primary-soft); }
 .page-head h1 { margin: 0; }
 @media (pointer: coarse) {
   .lead-open, .wa-btn { min-height: 40px; display: inline-flex; align-items: center; padding-inline: .75rem; }
+  .lead .lead-actions .card-wa { width: 40px; height: 40px; padding: 0; }
+  .credit-cta { min-height: 40px; }
 }
 .wa-side-toggle { align-items: center; }
 

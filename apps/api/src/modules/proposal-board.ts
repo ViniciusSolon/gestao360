@@ -142,7 +142,7 @@ export async function proposalBoardRoutes(app: FastifyInstance, deps: Deps) {
     const mine = !atLeast(a.role, 'manager');
     return db.withAuth(a, async (c) =>
       (await c.query(
-        `SELECT p.id, p.number, p.status, p.total_cents, p.stage_id, p.sent_at, p.decided_at, p.valid_until, p.temperature, p.created_at,
+        `SELECT p.id, p.number, p.status, p.total_cents, p.stage_id, p.sent_at, p.decided_at, p.valid_until, p.temperature, p.created_at, p.stage_entered_at,
                 p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name
            FROM proposals p
            JOIN pipeline_stages s ON s.id = p.stage_id AND s.pipeline_id = $1

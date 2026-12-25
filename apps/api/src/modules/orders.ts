@@ -121,7 +121,7 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
     const qCnpj = f.q ? f.q.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
     return db.withAuth(a, async (c) => {
       const r = await c.query(
-        `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at,
+        `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at, o.stage_entered_at,
                 p.id AS proposal_id, p.number, p.total_cents, p.decided_at,
                 p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name,
                 cu.id AS customer_id, cu.name AS customer_name, cu.credit_limit_cents,

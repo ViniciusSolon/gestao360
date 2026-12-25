@@ -42,6 +42,9 @@ export interface NfeItemIn {
   ipi_bp: number;
   icms_bp: number;
   reform_charged: boolean;
+  unit?: string | null;
+  origin?: number | null;
+  cest?: string | null;
   cbs_bp?: number;
   ibs_bp?: number;
   is_bp?: number;
@@ -186,17 +189,18 @@ export function buildNfe(
       descricao: it.description.slice(0, 120),
       cfop,
       codigo_ncm: it.ncm,
-      unidade_comercial: 'UN',
+      unidade_comercial: it.unit || 'UN',
       quantidade_comercial: Number(it.quantity).toFixed(4),
       valor_unitario_comercial: money(Number(it.unit_price_cents)),
-      unidade_tributavel: 'UN',
+      unidade_tributavel: it.unit || 'UN',
       quantidade_tributavel: Number(it.quantity).toFixed(4),
       valor_unitario_tributavel: money(Number(it.unit_price_cents)),
       valor_bruto: money(l.gross),
       ...(l.discount ? { valor_desconto: money(l.discount) } : {}),
       ...(l.freight ? { valor_frete: money(l.freight) } : {}),
       ...(l.other ? { valor_outras_despesas: money(l.other) } : {}),
-      icms_origem: '0',
+      ...(it.cest ? { cest: it.cest } : {}),
+      icms_origem: String(it.origin ?? 0),
       icms_situacao_tributaria: s.icms_code,
     };
     if (s.regime === 'normal' && s.icms_code === '00') {

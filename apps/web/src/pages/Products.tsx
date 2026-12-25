@@ -110,7 +110,7 @@ async function prepareImage(file: File): Promise<Blob> {
   throw new Error('A imagem continua grande demais mesmo reduzida (máx. 2 MB).');
 }
 
-async function uploadImage(productId: string, file: File) {
+export async function uploadImage(productId: string, file: File) {
   const blob = await prepareImage(file);
   const res = await fetch(`/api/products/${productId}/image`, {
     method: 'PUT', credentials: 'include', headers: { 'Content-Type': blob.type || 'image/jpeg' }, body: blob,

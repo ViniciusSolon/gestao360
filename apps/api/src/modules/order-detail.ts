@@ -20,6 +20,7 @@ import { guard, idParam, params } from './common.js';
 import { creditStatus, creditUsedSql } from './credit.js';
 import { loadPayment, paymentInput, resolvePayment, savePayment } from './order-payment.js';
 import { SITUATION_SQL } from './receivables.js';
+import { stockOutForOrder } from './stock.js';
 
 export type PendingTab = 'cliente' | 'itens' | 'conclusao';
 export interface Pending { key: string; label: string; tab: PendingTab }
@@ -128,7 +129,7 @@ async function fiscalInfo(c: Client) {
 export async function detail(c: Client, a: TenantAuth, id: string) {
   const o = await loadOrder(c, id);
   const items = (await c.query(
-    `SELECT i.id, i.product_id, pr.sku, i.description, pr.ncm, i.quantity, i.unit_price_cents, i.discount_bp, i.tax_rate_bp, i.total_cents,
+    `SELECT i.id, i.product_id, pr.sku, i.description, pr.ncm, pr.unit, pr.origin, pr.cest, i.quantity, i.unit_price_cents, i.discount_bp, i.tax_rate_bp, i.total_cents,
             i.ipi_bp, i.icms_bp, i.pis_cofins_bp, i.cbs_bp, i.ibs_bp, i.is_bp, i.reform_charged
        FROM proposal_items i LEFT JOIN products pr ON pr.id = i.product_id WHERE i.proposal_id = $1 ORDER BY i.position`, [o.proposal_id],
   )).rows;
@@ -293,6 +294,8 @@ export async function registerIssued(c: Client, a: TenantAuth, o: Record<string,
       created++;
     }
   }
+  // Estoque: a venda sai do local padrão
+  await stockOutForOrder(c, a, id, o.proposal_id);
   return created;
 }
 

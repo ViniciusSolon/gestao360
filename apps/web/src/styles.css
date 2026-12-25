@@ -1848,7 +1848,7 @@ button.rec-btn-overdue { background: var(--bad-fg); color: var(--surface); borde
 .fin-field { display: grid; gap: .3rem; min-width: 0; align-content: start; }
 .fin-field > label, .fin-label { display: block; font-size: .85rem; font-weight: 600; }
 .fin-field abbr { color: var(--bad-fg); text-decoration: none; }
-.fin-field select, .fin-field input:not([type=checkbox]), .fin-field textarea { width: 100%; }
+.fin-field select, .fin-field input:not([type=checkbox]):not([type=radio]), .fin-field textarea { width: 100%; }
 .fin-wide { grid-column: 1 / -1; }
 .fin-switch .switch { min-height: 38px; }
 .fin-add { display: flex; gap: .4rem; align-items: center; }
@@ -1918,4 +1918,88 @@ button.rec-btn-overdue { background: var(--bad-fg); color: var(--surface); borde
   .fin-head-actions { width: 100%; }
   .fin-head-actions > * { flex: 1; }
   .fin-avatar { width: 48px; height: 48px; font-size: 1.05rem; }
+}
+
+/* Cobrança (proposta e pedido): conta, forma, centro, categoria, à vista/a prazo e parcelas */
+.cob { display: grid; gap: .8rem; }
+.cob-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }
+.cob-static { min-height: 40px; display: flex; align-items: center; padding: 0 .7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
+.cob-total { justify-content: flex-end; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cob-mode { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; align-items: center; }
+.cob-mode legend { padding: 0; margin-bottom: .3rem; width: 100%; }
+.cob-radio { display: inline-flex; align-items: center; gap: .4rem; min-height: 40px; font-weight: 500; }
+.cob-radio input { width: 1.1rem; height: 1.1rem; margin: 0; flex: none; accent-color: var(--primary); }
+.cob-table { width: 100%; }
+.cob-table th { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.cob-table td, .cob-table th { padding: .5rem .6rem; }
+
+/* Proposta: pagamento, totais e pedido lado a lado */
+.prop-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 360px); gap: .75rem; align-items: start; }
+.prop-totals { display: grid; gap: .25rem; }
+.prop-total { font-weight: 700; border-top: 1px solid var(--border); padding-top: .35rem; margin-top: .2rem; }
+.prop-pay-dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .5rem 1rem; margin: 0; }
+.prop-pay-dl div { min-width: 0; }
+.prop-pay-dl .wide { grid-column: 1 / -1; }
+.prop-pay-dl dt { font-size: .75rem; color: var(--muted); }
+.prop-pay-dl dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+/* Pedidos: card e linha abrem a tela do pedido */
+.order-card { cursor: pointer; }
+.order-title { font-weight: 700; text-decoration: none; color: var(--primary); text-align: left; }
+.order-nota { width: 100%; margin-top: .35rem; }
+.ped-row { cursor: pointer; }
+.ped-row:hover td { background: var(--surface-2); }
+button.lead-open { cursor: pointer; }
+
+/* Tela do pedido: Cliente, Itens, Conclusão */
+.ped { display: grid; gap: .75rem; }
+.ped-bar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.ped-bar h1 { margin: 0; font-size: 1.35rem; }
+.ped-bar-spacer { flex: 1; }
+.ped-link { font-weight: 600; }
+.ped-tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.ped-tabs button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); padding: .6rem 1rem; font-weight: 600;
+  display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; min-height: 44px; }
+.ped-tabs button.on { color: var(--text); border-bottom-color: var(--primary); }
+.ped-tab-count { background: var(--bad-bg); color: var(--bad-fg); border-radius: 999px; font-size: .72rem; padding: .05rem .45rem; }
+.ped-pending { background: var(--bad-bg); color: var(--bad-fg); border-radius: 10px; padding: .6rem .8rem; font-size: .9rem; }
+.ped-pending ul { margin: .3rem 0 0; padding-left: 1.2rem; display: grid; gap: .15rem; }
+.ped-pending .linklike { color: inherit; text-align: left; }
+.ped-sec { display: grid; gap: .8rem; }
+.ped-sec-head { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
+.ped-sec-head h2 { margin: 0; font-size: 1.05rem; }
+.ped-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }
+.ped-addr { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ped-addr .fin-wide { grid-column: span 2; }
+.ped-credit { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; border: 1px solid var(--border); border-radius: 8px; padding: .5rem .7rem; font-size: .88rem; align-self: end; min-height: 40px; }
+.ped-mini { font-size: .78rem; font-weight: 600; margin-left: .35rem; }
+.ped-ie { display: flex; gap: .6rem; align-items: center; }
+.ped-ie input:not([type=checkbox]) { flex: 1; min-width: 0; }
+.ped-check { display: inline-flex; align-items: center; gap: .35rem; font-weight: 500; white-space: nowrap; }
+.ped-miss input, .ped-miss select { border-color: var(--bad-fg); }
+.ped-miss-tag { color: var(--bad-fg); font-weight: 600; font-size: .78rem; }
+.ped-missing { color: var(--bad-fg); font-weight: 600; }
+.ped-model { border: 0; margin: 0; padding: 0; }
+.ped-model legend { padding: 0; margin-bottom: .3rem; }
+.ped-items td, .ped-items th { white-space: nowrap; }
+.ped-items .cell-main { white-space: normal; }
+.ped-totals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .5rem; }
+.ped-totals > div { display: grid; gap: .15rem; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: .6rem .8rem; }
+.ped-totals small { color: var(--muted); }
+.ped-totals b { font-variant-numeric: tabular-nums; }
+.ped-total-final { border-color: var(--primary) !important; }
+.ped-total-final b { font-size: 1.2rem; }
+.ped-nf.ok { border-color: var(--ok-fg); }
+.ped-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; font-size: .88rem; }
+.ped-nf-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 860px) {
+  .cob-grid, .ped-fields, .ped-nf-fields { grid-template-columns: minmax(0, 1fr); }
+  .ped-addr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ped-addr .fin-wide { grid-column: 1 / -1; }
+  .ped-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ped-total-final { grid-column: 1 / -1; }
+  .prop-bottom { grid-template-columns: minmax(0, 1fr); }
+  .ped-bar { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: .5rem 0; }
+  .ped-bar h1 { font-size: 1.1rem; }
+  .ped-tabs button { flex: 1; justify-content: center; padding: .6rem .4rem; }
 }

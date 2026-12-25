@@ -45,6 +45,11 @@ const patchBody = z.object({
   abcManual: z.enum(['A', 'B', 'C']).nullable(),
   delayReason: z.enum(reasonKeys).nullable(),
   delayNote: optionalText(300),
+  /** Inscrição estadual: só dígitos, ou ISENTO (059). */
+  stateRegistration: z.string().trim().max(30).nullable()
+    .transform((v) => (!v ? null : /^isento$/i.test(v) ? 'ISENTO' : v.replace(/[^0-9]/g, '')))
+    .refine((v) => v === null || v === 'ISENTO' || /^[0-9]{2,14}$/.test(v), 'Inscrição estadual inválida (só números, ou ISENTO)'),
+  mobile: optionalText(40),
 }).partial().strict();
 const purchaseBody = z.object({
   purchasedOn: z.string().date(),
@@ -268,12 +273,15 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
             delay_reason = CASE WHEN $14::boolean THEN $15 ELSE delay_reason END,
             delay_note = CASE WHEN $14::boolean OR $16::boolean THEN $17 ELSE delay_note END,
             delay_reason_at = CASE WHEN $18::boolean THEN now() ELSE delay_reason_at END,
+            state_registration = CASE WHEN $19::boolean THEN $20 ELSE state_registration END,
+            mobile = CASE WHEN $21::boolean THEN $22 ELSE mobile END,
             updated_at = now()
           WHERE id = $1
           RETURNING id`,
         [id, b.name ?? null, b.cnpj !== undefined, b.cnpj ?? null, b.email !== undefined, b.email ?? null, b.phone !== undefined, b.phone ?? null,
           b.cycleDays ?? null, b.notes !== undefined, b.notes ?? null, b.abcManual !== undefined, b.abcManual ?? null,
-          b.delayReason !== undefined, b.delayReason ?? null, b.delayNote !== undefined, b.delayNote ?? null, reasonChanged],
+          b.delayReason !== undefined, b.delayReason ?? null, b.delayNote !== undefined, b.delayNote ?? null, reasonChanged,
+          b.stateRegistration !== undefined, b.stateRegistration ?? null, b.mobile !== undefined, b.mobile ?? null],
       ).catch((e) => {
         if (e?.code === '23505') throw conflict('Já existe um cliente com este CNPJ na base', 'duplicate_cnpj');
         throw e;

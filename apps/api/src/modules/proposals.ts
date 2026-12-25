@@ -22,6 +22,9 @@ import { ensureOutboundConversation } from './wa-numbers.js';
 import { loadBranding, loadProposalPdfData } from './proposal-branding.js';
 import { acceptEffects, loadVisibleProposal, placeProposal } from './proposal-board.js';
 import { brandingFromRow, renderProposalPdf } from '../proposals/pdf.js';
+import { loadPayment, paymentInput, resolvePayment, savePayment } from './order-payment.js';
+import { schedule } from '../lib/payment-plan.js';
+import { seedOptions } from './finance.js';
 
 const proposalBody = z.object({
   leadId: z.string().uuid(),
@@ -42,12 +45,15 @@ const proposalBody = z.object({
   ownerId: z.string().uuid().optional(),
   temperature: z.enum(['hot', 'warm', 'cold']).nullable().optional(),
   expectedCloseDate: z.string().date().nullable().optional(),
+  /** Cobrança: conta, forma, centro, categoria, lançamento, à vista/a prazo e ocorrência (059). */
+  payment: paymentInput.optional(),
 });
 /** Edição do que não mexe em valor: responsável, temperatura e previsão de fechamento. */
 const proposalPatch = z.object({
   ownerId: z.string().uuid().optional(),
   temperature: z.enum(['hot', 'warm', 'cold']).nullable().optional(),
   expectedCloseDate: z.string().date().nullable().optional(),
+  payment: paymentInput.optional(),
 });
 const listQuery = z.object({
   leadId: z.string().uuid().optional(),
@@ -76,6 +82,20 @@ const brl = (cents: number | string) =>
 
 export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
+
+  /** Opções ativas para a cobrança da proposta (o vendedor também escolhe; só gerente+ cadastra). */
+  app.get('/proposals/payment-options', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    return db.withAuth(a, async (c) => {
+      if (atLeast(a.role, 'manager')) await seedOptions(c, a.tenantId);
+      return {
+      canManage: atLeast(a.role, 'manager'),
+      items: (await c.query(
+        `SELECT id, kind, name, active FROM fin_options WHERE kind IN ('account', 'method', 'center', 'category_in') ORDER BY kind, active DESC, lower(name)`,
+      )).rows,
+      };
+    });
+  });
 
   app.get('/proposals', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
@@ -140,16 +160,21 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       });
       const t = sumTotals(priced, b.freightCents);
       const ownerId = await resolveProposalOwner(c, a, b.ownerId);
+      const pay = b.payment ? await resolvePayment(c, b.payment) : null;
+      if (pay && !schedule(pay.pay_mode, pay.pay_occurrence, '2000-01-01', t.totalCents)) {
+        throw unprocessable('Valor da proposta menor que o número de parcelas', 'too_many_installments');
+      }
       const number = await nextCounter(c, a.tenantId, 'proposal');
       const p = (
         await c.query(
           `INSERT INTO proposals (tenant_id, number, lead_id, subtotal_cents, discount_cents, tax_cents, freight_cents, total_cents,
                                   payment_terms, valid_until, notes, created_by, owner_id, temperature, expected_close_date)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
-          [a.tenantId, number, b.leadId, t.subtotalCents, t.discountCents, t.taxCents, t.freightCents, t.totalCents, b.paymentTerms, b.validUntil ?? null, b.notes, a.userId,
+          [a.tenantId, number, b.leadId, t.subtotalCents, t.discountCents, t.taxCents, t.freightCents, t.totalCents, b.paymentTerms ?? pay?.payment_terms ?? null, b.validUntil ?? null, b.notes, a.userId,
             ownerId, b.temperature ?? null, b.expectedCloseDate ?? null],
         )
       ).rows[0];
+      if (pay) await savePayment(c, p.id, { ...pay, payment_terms: b.paymentTerms ?? pay.payment_terms });
       for (const [i, it] of priced.entries()) {
         await c.query(
           `INSERT INTO proposal_items (tenant_id, proposal_id, product_id, description, quantity, unit_price_cents, discount_bp, tax_rate_bp, total_cents, position,
@@ -175,7 +200,11 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       const items = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
       const owner = p.owner_id ? (await c.query('SELECT name FROM users WHERE id = $1', [p.owner_id])).rows[0]?.name ?? null : null;
       const { share_token: _t, ...rest } = p;
-      return { ...rest, owner_name: owner, items, taxes: taxSummary(items) };
+      const order = (await c.query(
+        `SELECT o.id, o.nf_status, o.nf_number, o.nf_series, o.tracking, st.name AS stage_name
+           FROM orders o LEFT JOIN order_stages st ON st.id = o.stage_id WHERE o.proposal_id = $1`, [id],
+      )).rows[0] ?? null;
+      return { ...rest, owner_name: owner, items, taxes: taxSummary(items), payment: await loadPayment(c, id), order };
     });
   });
 
@@ -214,8 +243,12 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
           WHERE id = $1 RETURNING id, owner_id, temperature, expected_close_date`,
         [id, ownerId ?? null, b.temperature !== undefined, b.temperature ?? null, b.expectedCloseDate !== undefined, b.expectedCloseDate ?? null],
       );
+      if (b.payment) {
+        const pay = await resolvePayment(c, b.payment, p);
+        await savePayment(c, id, pay);
+      }
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'proposal.updated', targetType: 'proposal', targetId: id, metadata: b, ip: req.ip });
-      return r.rows[0];
+      return { ...r.rows[0], payment: await loadPayment(c, id) };
     });
   });
 

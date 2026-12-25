@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'reac
 import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATURE, TEMPERATURE_ICON, toCents, useApi, useIdempotencyKey, usePagedApi, useSubmit } from '../lib/api';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
+import { PaymentFields, draftBody, draftFrom, draftProblem, emptyDraft, type PaymentDraft, type PaymentView } from '../gestao/cobranca';
+import { dayBR } from '../gestao/financeiro';
 
 function Temp({ t }: { t: string | null }) {
   if (!t) return <span className="muted">—</span>;
@@ -109,6 +111,7 @@ export function ProposalNew() {
   const [ownerId, setOwnerId] = useState(me.user.id);
   const users = useApi<any[]>('/users');
   const idem = useIdempotencyKey();
+  const [pay, setPay] = useState<PaymentDraft>(emptyDraft);
 
   // Prévia apenas visual. O total oficial é recalculado no servidor com os preços do cadastro.
   const preview = useMemo(() => {
@@ -127,6 +130,8 @@ export function ProposalNew() {
 
   const submit = useSubmit(async (e: FormEvent) => {
     e.preventDefault();
+    const payProblem = draftProblem(pay, Math.round(preview));
+    if (payProblem) throw new Error(payProblem);
     const p = await api('/proposals', {
       method: 'POST',
       idempotencyKey: idem.key(), // mesma chave em reenvios desta operação
@@ -135,6 +140,7 @@ export function ProposalNew() {
         items: items.map((i) => ({ productId: i.productId, quantity: Number(i.quantity.replace(',', '.')), discountPercent: Number(i.discountPercent.replace(',', '.')) })),
         freightCents: freight ? toCents(freight) : 0,
         paymentTerms: paymentTerms || null,
+        payment: draftBody(pay),
         validUntil: validUntil || null,
         expectedCloseDate: expectedClose || null,
         temperature: temperature || null,
@@ -178,7 +184,6 @@ export function ProposalNew() {
       </div>
       <div className="form-grid">
         <label>Frete (R$)<input inputMode="decimal" value={freight} onChange={(e) => setFreight(e.target.value)} /></label>
-        <label>Condições de pagamento<input value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="Ex.: 30/60/90 dias" /></label>
         <label>Validade<input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} /></label>
         <label>Previsão de fechamento<input type="date" value={expectedClose} onChange={(e) => setExpectedClose(e.target.value)} /></label>
         <label>Temperatura
@@ -193,6 +198,17 @@ export function ProposalNew() {
           </select>
         </label>
       </div>
+      <section className="card stack" aria-labelledby="pn-cob">
+        <div>
+          <h2 id="pn-cob" style={{ margin: 0 }}>Pagamento</h2>
+          <small className="muted">Vira as parcelas do pedido e entra em Receitas quando a nota for emitida.</small>
+        </div>
+        <PaymentFields value={pay} onChange={setPay} totalCents={Math.round(preview)}
+          sellerName={(users.data ?? []).find((u) => u.id === ownerId)?.name ?? me.user.name} />
+        <label style={{ maxWidth: 420 }}>Observação da condição (opcional, vai no PDF)
+          <input value={paymentTerms} onChange={(e) => setPaymentTerms(e.target.value)} placeholder="Ex.: boleto bancário, 1ª parcela na entrega" maxLength={500} />
+        </label>
+      </section>
       <div className="muted">Prévia: {brl(Math.round(preview))} (o valor final é calculado pelo servidor)</div>
       {submit.error && <div className="error">{submit.error}</div>}
       <div><button disabled={submit.busy}>{submit.busy ? 'Gerando…' : 'Gerar proposta'}</button></div>
@@ -231,14 +247,89 @@ export function ProposalView() {
         <thead><tr><th>Item</th><th className="num">Qtd.</th><th className="num">Unitário</th><th className="num">Desc.</th><th className="num">Total</th></tr></thead>
         <tbody>{p.items.map((i: any) => <tr key={i.id}><td>{i.description}</td><td className="num">{Number(i.quantity)}</td><td className="num">{brl(i.unit_price_cents)}</td><td className="num">{i.discount_bp / 100}%</td><td className="num">{brl(i.total_cents)}</td></tr>)}</tbody>
       </table>
-      <div className="card" style={{ maxWidth: 360, marginLeft: 'auto' }}>
-        <div className="row between"><span>Subtotal</span><span>{brl(p.subtotal_cents)}</span></div>
-        <div className="row between"><span>Descontos</span><span>-{brl(p.discount_cents)}</span></div>
-        <TaxLines p={p} />
-        <div className="row between"><span>Frete</span><span>{brl(p.freight_cents)}</span></div>
-        <div className="row between" style={{ fontWeight: 700 }}><span>Total</span><span>{brl(p.total_cents)}</span></div>
+      <div className="prop-bottom">
+        <ProposalPayment p={p} onSaved={reload} />
+        <div className="stack" style={{ gap: '.75rem' }}>
+          <div className="card prop-totals">
+            <div className="row between"><span>Subtotal</span><span>{brl(p.subtotal_cents)}</span></div>
+            <div className="row between"><span>Descontos</span><span>-{brl(p.discount_cents)}</span></div>
+            <TaxLines p={p} />
+            <div className="row between"><span>Frete</span><span>{brl(p.freight_cents)}</span></div>
+            <div className="row between prop-total"><span>Total</span><span>{brl(p.total_cents)}</span></div>
+          </div>
+          {p.order && <ProposalOrder p={p} />}
+        </div>
       </div>
     </div>
+  );
+}
+
+/** Cobrança da proposta: vira as parcelas do pedido. Editável até a nota ser registrada. */
+function ProposalPayment({ p, onSaved }: { p: any; onSaved: () => void }) {
+  const pay: PaymentView | null = p.payment;
+  const [edit, setEdit] = useState<PaymentDraft | null>(null);
+  const locked = p.order?.nf_status === 'issued' || p.status === 'rejected';
+  const save = useSubmit(async () => {
+    if (!edit) return;
+    const problem = draftProblem(edit, Number(p.total_cents));
+    if (problem) throw new Error(problem);
+    await api(`/proposals/${p.id}`, { method: 'PATCH', body: { payment: draftBody(edit) ?? undefined } });
+    setEdit(null);
+    onSaved();
+  });
+  return (
+    <section className="card stack prop-pay" aria-labelledby="pp-title">
+      <div className="row between wrap">
+        <h2 id="pp-title" style={{ margin: 0 }}>Pagamento</h2>
+        {!edit && !locked && <button type="button" className="secondary sm" onClick={() => setEdit(draftFrom(pay))}>{pay?.mode ? 'Editar' : 'Definir pagamento'}</button>}
+      </div>
+      {edit ? (
+        <>
+          <PaymentFields value={edit} onChange={setEdit} totalCents={Number(p.total_cents)} sellerName={p.owner_name} />
+          {save.error && <div className="error" role="alert">{save.error}</div>}
+          <div className="row" style={{ gap: '.5rem' }}>
+            <button type="button" disabled={save.busy || !edit.mode} onClick={() => save.run()}>{save.busy ? 'Salvando…' : 'Salvar pagamento'}</button>
+            <button type="button" className="secondary" onClick={() => setEdit(null)}>Cancelar</button>
+          </div>
+        </>
+      ) : pay?.mode ? (
+        <>
+          <dl className="prop-pay-dl">
+            <div><dt>Pagamento</dt><dd>{pay.mode === 'cash' ? 'À vista' : `A prazo · ${pay.occurrence}`}</dd></div>
+            <div><dt>Forma</dt><dd>{pay.method?.name ?? '—'}</dd></div>
+            <div><dt>Conta</dt><dd>{pay.account?.name ?? '—'}</dd></div>
+            <div><dt>Centro</dt><dd>{pay.center?.name ?? '—'}</dd></div>
+            <div><dt>Categoria</dt><dd>{pay.category?.name ?? '—'}</dd></div>
+            <div><dt>Lançamento</dt><dd>{dayBR(pay.base_date)}</dd></div>
+          </dl>
+          <div className="table-wrap">
+            <table className="cob-table">
+              <thead><tr><th>Vencimento</th><th>Parcela</th><th className="num">Valor</th></tr></thead>
+              <tbody>{pay.installments.map((i) => <tr key={i.number}><td>{dayBR(i.due_date)}</td><td>{i.number}/{i.installments}</td><td className="num">{brl(i.amount_cents)}</td></tr>)}</tbody>
+            </table>
+          </div>
+          {locked && p.order?.nf_status === 'issued' && <small className="muted">Nota registrada: as parcelas já estão em Receitas.</small>}
+        </>
+      ) : (
+        <p className="muted" style={{ margin: 0 }}>{p.payment_terms ? `Condição: ${p.payment_terms}. ` : ''}Pagamento ainda não definido.</p>
+      )}
+    </section>
+  );
+}
+
+/** Proposta aceita: o pedido, a fase e a nota. */
+function ProposalOrder({ p }: { p: any }) {
+  const o = p.order;
+  return (
+    <section className="card stack prop-order" aria-labelledby="po-title">
+      <h2 id="po-title" style={{ margin: 0 }}>🧾 Pedido nº {p.number}</h2>
+      <dl className="prop-pay-dl">
+        <div><dt>Fase</dt><dd>{o.stage_name ?? '—'}</dd></div>
+        <div><dt>Nota</dt><dd>{o.nf_status === 'issued' ? <span className="badge accepted">NF-e nº {o.nf_number} · série {o.nf_series}</span> : <span className="badge draft">Pendente</span>}</dd></div>
+        {o.tracking && <div><dt>Rastreio</dt><dd>{o.tracking}</dd></div>}
+      </dl>
+      <Link to={`/app/gestao/vendas/pedidos?pedido=${o.id}`}><button type="button" className="secondary">Abrir pedido →</button></Link>
+    </section>
   );
 }
 

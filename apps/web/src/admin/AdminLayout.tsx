@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { ThemeToggle } from '../lib/theme';
 import { api, useApi, useSubmit } from '../lib/api';
 
@@ -60,6 +60,7 @@ export function AdminLogin() {
         <form className="stack" onSubmit={step1.run}>
           <label>E-mail<input required type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
           <label>Senha<input required type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+          <Link to={`/admin/esqueci-senha${email ? `?email=${encodeURIComponent(email)}` : ''}`} className="forgot-link">Esqueci minha senha</Link>
           {step1.error && <div className="error">{step1.error}</div>}
           <button disabled={step1.busy}>Continuar</button>
         </form>

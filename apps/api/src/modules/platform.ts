@@ -8,8 +8,8 @@ import {
   requireSuperadmin,
   setSessionCookie,
 } from '../auth/guards.js';
-import { newToken, sha256, verifyPassword } from '../lib/crypto.js';
-import { conflict, forbidden, notFound, unauthorized, unprocessable } from '../lib/errors.js';
+import { hashPassword, newToken, sha256, verifyPassword } from '../lib/crypto.js';
+import { conflict, forbidden, gone, notFound, unauthorized, unprocessable } from '../lib/errors.js';
 import { throttle } from '../lib/throttle.js';
 import { decryptSecret, normalizeRecoveryCode, verifyTotp } from '../lib/totp.js';
 import { audit } from '../lib/limits.js';
@@ -17,6 +17,7 @@ import { assertTenantExists, issueOwnerAccessLink, provisionTenant } from '../li
 import { idParam, params } from './common.js';
 import { secretHint, sealSecret } from '../lib/secretbox.js';
 import { requireChannelKey } from './channels.js';
+import { enqueue } from '../jobs/queue.js';
 
 /**
  * Painel da PLATAFORMA (nossa equipe controlando os clientes).
@@ -146,6 +147,94 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
     });
     setSessionCookie(reply, names.platform, token, config.cookieSecure, PLATFORM_SESSION_TTL_MS, names.platformPath);
     return { ok: true, method };
+  });
+
+  // ------------------------------------------------------------ Esqueci minha senha
+  const RESET_TTL_MS = 60 * 60 * 1000;
+  const MAX_RESET_ATTEMPTS = 5;
+  const FORGOT_OK = { ok: true, message: 'Se este e-mail for de um administrador ativo, enviamos um link para criar uma nova senha. Confira a caixa de entrada e o spam.' };
+  const resetToken = z.string().min(20).max(200);
+  const maskEmail = (e: string) => { const [u, d] = e.split('@'); return `${u.slice(0, 2)}${'•'.repeat(Math.max(3, u.length - 2))}@${d}`; };
+  const resetLookup = async (token: string) => (await db.platform.query(
+    `SELECT r.id, r.admin_id, a.name, a.email FROM platform_password_resets r JOIN platform_admins a ON a.id = r.admin_id
+      WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now() AND r.attempts < $2 AND a.active AND a.totp_secret_enc IS NOT NULL`,
+    [sha256(token), MAX_RESET_ATTEMPTS],
+  )).rows[0] as { id: string; admin_id: string; name: string; email: string } | undefined;
+  const resetGone = () => gone('Link inválido, vencido ou já usado. Peça um novo em "Esqueci minha senha".');
+
+  /** Pede o link por e-mail. A resposta é sempre a mesma (não revela quem é administrador). */
+  app.post('/auth/password/forgot', async (req) => {
+    const b = z.object({ email: loginBody.shape.email }).parse(req.body);
+    await throttle(db.platform, [
+      { key: `platform-pw-forgot:ip:${req.ip}`, max: 5, windowSeconds: 900 },
+      { key: `platform-pw-forgot:email:${b.email}`, max: 3, windowSeconds: 3600 },
+    ]);
+    await db.withPlatform(async (c) => {
+      const admin = (await c.query('SELECT id, name, email FROM platform_admins WHERE lower(email) = $1 AND active AND totp_secret_enc IS NOT NULL', [b.email])).rows[0];
+      if (!admin) return;
+      // só o link mais recente vale
+      await c.query('UPDATE platform_password_resets SET used_at = now() WHERE admin_id = $1 AND used_at IS NULL', [admin.id]);
+      const token = newToken();
+      await c.query('INSERT INTO platform_password_resets (admin_id, token_hash, expires_at) VALUES ($1, $2, $3)', [admin.id, sha256(token), new Date(Date.now() + RESET_TTL_MS)]);
+      const url = `${config.APP_PUBLIC_URL}/admin/redefinir-senha?token=${encodeURIComponent(token)}`;
+      await enqueue(c, { type: 'email.platform_password_reset', payload: { to: admin.email, name: admin.name, url }, dedupeKey: `email:platform-pwreset:${sha256(token)}` });
+      await audit(c, { tenantId: null, actorType: 'platform_admin', actorId: admin.id, action: 'platform.password_reset_requested', ip: req.ip });
+    });
+    return FORGOT_OK;
+  });
+
+  /** Dados para a tela "Criar nova senha" (antes de digitar). */
+  app.get('/auth/password/reset', async (req) => {
+    const { token } = z.object({ token: resetToken }).parse(req.query);
+    await loginLimits('pw-reset-info', req.ip);
+    const r = await resetLookup(token);
+    if (!r) throw resetGone();
+    return { name: r.name, email: maskEmail(r.email) };
+  });
+
+  /** Troca a senha: link + código do autenticador (ou de recuperação). Derruba as sessões abertas. */
+  app.post('/auth/password/reset', async (req) => {
+    const b = z.object({
+      token: resetToken,
+      password: z.string().min(14, 'A senha do painel precisa ter ao menos 14 caracteres').max(200),
+      code: z.string().regex(/^\d{6}$/).optional(),
+      recoveryCode: z.string().min(8).max(20).optional(),
+    }).refine((x) => !!x.code !== !!x.recoveryCode, 'Informe o código do autenticador OU um código de recuperação').parse(req.body);
+    await loginLimits('pw-reset', req.ip);
+    // conta a tentativa fora da transação, para valer mesmo com o código errado
+    const r = (await db.platform.query(
+      `UPDATE platform_password_resets SET attempts = attempts + 1
+        WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() AND attempts < $2 RETURNING id, admin_id`,
+      [sha256(b.token), MAX_RESET_ATTEMPTS],
+    )).rows[0];
+    if (!r) throw resetGone();
+    const pwHash = await hashPassword(b.password);
+    const fail = () => unauthorized('Código inválido. Confira o app autenticador ou use um código de recuperação.');
+    await db.withPlatform(async (c) => {
+      const admin = (await c.query('SELECT id, active, totp_secret_enc FROM platform_admins WHERE id = $1', [r.admin_id])).rows[0];
+      if (!admin?.active || !admin.totp_secret_enc) throw resetGone();
+      let used: 'totp' | 'recovery';
+      if (b.code) {
+        const step = verifyTotp(decryptSecret(admin.totp_secret_enc, config.PLATFORM_MFA_KEY!), b.code);
+        if (step === null) throw fail();
+        const upd = await c.query('UPDATE platform_admins SET totp_last_step = $2 WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)', [admin.id, step]);
+        if (!upd.rowCount) throw fail();
+        used = 'totp';
+      } else {
+        const upd = await c.query('UPDATE platform_recovery_codes SET used_at = now() WHERE admin_id = $1 AND code_hash = $2 AND used_at IS NULL',
+          [admin.id, sha256(normalizeRecoveryCode(b.recoveryCode!))]);
+        if (!upd.rowCount) throw fail();
+        used = 'recovery';
+      }
+      // uso único: dois envios ao mesmo tempo, só um troca a senha
+      const done = await c.query('UPDATE platform_password_resets SET used_at = now() WHERE id = $1 AND used_at IS NULL RETURNING id', [r.id]);
+      if (!done.rowCount) throw resetGone();
+      await c.query('UPDATE platform_admins SET password_hash = $2 WHERE id = $1', [admin.id, pwHash]);
+      await c.query('DELETE FROM platform_sessions WHERE admin_id = $1', [admin.id]);
+      await c.query('DELETE FROM platform_login_challenges WHERE admin_id = $1', [admin.id]);
+      await audit(c, { tenantId: null, actorType: 'platform_admin', actorId: admin.id, action: 'platform.password_reset_done', metadata: { mfa: used }, ip: req.ip });
+    });
+    return { ok: true };
   });
 
   app.post('/auth/logout', pre, async (req, reply) => {

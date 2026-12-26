@@ -23,6 +23,7 @@ export const handlers: Record<string, Handler> = {
   'campaign.dispatch': (deps, p) => dispatchCampaign(deps, p.campaignId, p.run ?? 0),
   'email.owner_access': (deps, p) => deps.email.send({ to: p.to, ...templates.ownerAccess(p) }),
   'email.password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.passwordReset(p) }),
+  'email.platform_password_reset': (deps, p) => deps.email.send({ to: p.to, ...templates.platformPasswordReset(p) }),
   'whatsapp.webhook': (deps, p) => processWhatsAppWebhook(deps, p),
   'whatsapp.evolution': (deps, p) => processEvolutionWebhook(deps, p),
   'email.received': (deps, p) => processEmailReceived(deps, p),

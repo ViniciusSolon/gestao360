@@ -451,6 +451,9 @@ async function mustFinance(c: Client, kind: ImportKind) {
   if (kind === 'financas' && !(await canSetCredit(c))) {
     throw forbidden('Seu cargo pode ver, mas não lançar títulos. O administrador libera em Organização › Gestão de acesso.');
   }
+  if (kind === 'inventario' && !(await c.query(`SELECT stock_can('move') AS ok`)).rows[0].ok) {
+    throw forbidden('Seu perfil não movimenta o estoque. O administrador libera em Organização › Gestão de acesso › Estoque.');
+  }
 }
 
 const importRow = (r: Record<string, unknown>) => ({

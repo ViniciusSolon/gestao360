@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, brl, dateBR, formatCnpj, useApi, useSubmit } from '../../lib/api';
+import { Disponivel, qtyByProduct, useAvailability } from '../../lib/disponivel';
 import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
 import { PaymentFields, draftBody, draftFrom, draftProblem, todayISO, type PaymentDraft, type PaymentView } from '../cobranca';
 import { dayBR } from '../financeiro';
@@ -86,6 +87,9 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
     setCust(custFrom(d)); setAddr(addrFrom(d)); setOrd(orderFrom(d)); setPay(draftFrom(d.payment));
   }, [d]);
   const issued = d?.order.nf_status === 'issued';
+  // disponível (ED) de cada produto para este pedido (o próprio pedido não conta), até a nota sair
+  const av = useAvailability(d && !issued ? d.proposal.items.map((i) => i.product_id) : [], d?.order.proposal_id);
+  const wanted = qtyByProduct((d?.proposal.items ?? []).map((i) => ({ productId: i.product_id, quantity: Number(i.quantity) })));
   // nota no emissor aguardando a SEFAZ: os dados da nota e a cobrança travam até a resposta
   const sending = d?.emission?.status === 'processing';
   const locked = issued || sending;
@@ -268,7 +272,7 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
                   return (
                     <tr key={i.id}>
                       <td data-label="Cód.">{i.sku ?? '—'}</td>
-                      <td className="cell-main">{i.description}</td>
+                      <td className="cell-main">{i.description}{av && <Disponivel av={av} productId={i.product_id} wanted={wanted.get(i.product_id) ?? 0} />}</td>
                       <td data-label="NCM">{i.ncm ?? <Link to="/app/produtos" className="ped-missing">falta NCM</Link>}</td>
                       <td data-label="Qtd." className="num">{Number(i.quantity)}</td>
                       <td data-label="Unitário" className="num">{brl(i.unit_price_cents)}</td>

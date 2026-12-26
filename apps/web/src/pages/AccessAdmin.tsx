@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, useApi, useSubmit } from '../lib/api';
 import { GROUPS, ITEMS } from '../lib/access';
 import { useSession } from '../lib/session';
+import { IndicadoresDialog, useStockCfg } from '../gestao/telas/indicadores';
 
 /**
  * Organização › Gestão de acesso: para cada cargo, quais telas aparecem no menu da esquerda
@@ -146,6 +147,7 @@ export function AccessAdmin() {
         </section>
       )}
       <CreditApprovers />
+      <StockAccess />
       <WaNumbersAccess />
     </div>
   );
@@ -265,6 +267,34 @@ function CreditApprovers() {
         {saved && !dirty && <small className="muted" role="status">Salvo.</small>}
         <button type="button" disabled={!dirty || save.busy} onClick={() => save.run()}>{save.busy ? 'Salvando…' : 'Salvar quem libera crédito'}</button>
       </div>
+    </section>
+  );
+}
+
+/** Estoque: quem vê os saldos, movimenta, define o mínimo e recebe o aviso (abre a configuração dos indicadores). */
+function StockAccess() {
+  const { data, reload } = useStockCfg();
+  const [open, setOpen] = useState(false);
+  const names = new Map((data?.profiles ?? []).map((p) => [p.id, p.name]));
+  const who = (v: string[] | null | undefined, def: string) => (v == null ? `Padrão (${def})` : v.length ? v.map((id) => names.get(id) ?? '?').join(', ') : 'Ninguém além do administrador');
+  return (
+    <section className="card stack" aria-label="Estoque: quem vê e quem movimenta" style={{ marginTop: '1.5rem' }}>
+      <div className="row between">
+        <h2 style={{ margin: 0 }}>📦 Estoque: quem vê e quem movimenta</h2>
+        <button type="button" className="secondary" onClick={() => setOpen(true)}>Configurar</button>
+      </div>
+      <p className="muted" style={{ margin: 0 }}>Indicadores {data ? `${data.labels.ea}, ${data.labels.sc}, ${data.labels.ed}, ${data.labels.em}, ${data.labels.np}/${data.labels.nc}` : ''} da tela de Produtos.
+        Quem não vê os saldos enxerga só o disponível ({data?.labels.ed ?? 'ED'}), também na proposta e no pedido.</p>
+      {data?.perm && (
+        <ul className="acc-stock">
+          <li><b>Ver saldos:</b> {who(data.perm.view, 'todos')}</li>
+          <li><b>Movimentar:</b> {who(data.perm.move, 'gerente para cima')}</li>
+          <li><b>Definir o mínimo:</b> {who(data.perm.min, 'gerente para cima')}</li>
+          <li><b>Aviso de mínimo:</b> {data.minAlert === false ? 'desligado' : who(data.perm.alert, 'gerente para cima')}</li>
+          <li><b>Venda além do disponível:</b> {{ none: 'não avisa', warn: 'avisa', block: 'bloqueia' }[data.oversell]}</li>
+        </ul>
+      )}
+      {open && <IndicadoresDialog onClose={() => { setOpen(false); reload(); }} />}
     </section>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, brl, toCents, useApi, useSubmit } from '../../lib/api';
 import { uploadImage } from '../../pages/Products';
 import { EstoquePainel } from './estoque';
+import type { Levels } from './indicadores';
 import { TYPE_LABEL, productImage, type ProductType } from './Produtos';
 
 /**
@@ -23,7 +24,9 @@ interface Product {
 interface Detail {
   canEdit: boolean; product: Product;
   locations: { id: string; code: string; name: string; is_default: boolean; active: boolean; position: number }[];
-  balances: { by: Record<string, number>; total: number };
+  balances?: { by: Record<string, number>; total: number };
+  levels: Levels;
+  stock: { view: boolean; move: boolean; min: boolean };
 }
 type Tab = 'principal' | 'detalhes' | 'estoque';
 
@@ -257,7 +260,7 @@ export function ProdutoTela({ id, onClose, onCreated }: { id: string | null; onC
       </form>
 
       {tab === 'estoque' && d && (
-        <EstoquePainel productId={d.product.id} unit={d.product.unit} locations={d.locations} balances={d.balances} canEdit={d.canEdit}
+        <EstoquePainel productId={d.product.id} unit={d.product.unit} locations={d.locations} balances={d.balances} levels={d.levels} canMove={d.stock.move}
           inventoriable={d.product.inventoriable && d.product.product_type !== 'service'} onChanged={det.reload} />
       )}
     </div>

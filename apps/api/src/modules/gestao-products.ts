@@ -17,6 +17,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { guard, idParam, params } from './common.js';
 import { balancesOf, listLocations, round3 } from './stock.js';
+import { committedSql, levelFields, levelOf, stockLevels, stockPerms } from './stock-levels.js';
 
 const bp = z.number().int().min(0).max(10000);
 const money = z.number().int().min(0).max(1e12);
@@ -86,7 +87,9 @@ const listQuery = z.object({
   createdFrom: z.string().date().optional(),
   createdTo: z.string().date().optional(),
   balance: z.enum(['positive', 'zero', 'negative']).optional(),
-  sort: z.string().regex(/^(code|sku|name|ncm|type|price|total|loc:[0-9a-f-]{36})$/).default('name'),
+  /** indicadores: abaixo do mínimo, com necessidade, com comprometido, disponível negativo */
+  level: z.enum(['below_min', 'need', 'committed', 'short']).optional(),
+  sort: z.string().regex(/^(code|sku|name|ncm|type|price|total|sc|ed|em|need|loc:[0-9a-f-]{36})$/).default('name'),
   dir: z.enum(['asc', 'desc']).default('asc'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),
@@ -137,6 +140,7 @@ async function detail(c: Client, a: TenantAuth, id: string) {
   )).rows[0];
   if (!p) throw notFound('Produto não encontrado');
   const manager = atLeast(a.role, 'manager');
+  const perms = await stockPerms(c);
   const cost = manager ? (await c.query('SELECT cost_cents FROM product_costs WHERE product_id = $1', [id])).rows[0] : undefined;
   return {
     canEdit: manager,
@@ -144,10 +148,13 @@ async function detail(c: Client, a: TenantAuth, id: string) {
       ...p,
       code: Number(p.code), price_cents: Number(p.price_cents), min_price_cents: num(p.min_price_cents), previous_price_cents: num(p.previous_price_cents),
       gross_weight_kg: num(p.gross_weight_kg), net_weight_kg: num(p.net_weight_kg), height_cm: num(p.height_cm), width_cm: num(p.width_cm), length_cm: num(p.length_cm),
+      min_stock: perms.view || perms.min ? num(p.min_stock) : undefined,
       ...(manager ? { cost_cents: cost ? Number(cost.cost_cents) : null } : {}),
     },
     locations: await listLocations(c),
-    balances: await balancesOf(c, id),
+    ...(perms.view ? { balances: await balancesOf(c, id) } : {}),
+    levels: levelFields((await stockLevels(c, [id])).get(id), perms.view),
+    stock: perms,
   };
 }
 
@@ -158,6 +165,13 @@ export async function gestaoProductRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
     return db.withAuth(a, async (c) => {
+      const perms = await stockPerms(c);
+      // sem "ver saldos": só o disponível (ED); filtros e ordens que revelam o resto ficam de fora
+      if (!perms.view) {
+        f.balance = undefined;
+        if (f.level !== 'short') f.level = undefined;
+        if (!['code', 'sku', 'name', 'ncm', 'type', 'price', 'ed'].includes(f.sort)) f.sort = 'name';
+      }
       const where: string[] = [];
       const vals: unknown[] = [];
       const v = (x: unknown) => { vals.push(x); return `$${vals.length}`; };
@@ -182,6 +196,12 @@ export async function gestaoProductRoutes(app: FastifyInstance, deps: Deps) {
       if (f.createdFrom) where.push(`p.created_at >= (${v(f.createdFrom)}::date AT TIME ZONE 'America/Sao_Paulo')`);
       if (f.createdTo) where.push(`p.created_at < ((${v(f.createdTo)}::date + 1) AT TIME ZONE 'America/Sao_Paulo')`);
       if (f.balance) where.push(`coalesce(s.total, 0) ${f.balance === 'positive' ? '> 0' : f.balance === 'zero' ? '= 0' : '< 0'}`);
+      const stockable = `(p.inventoriable AND p.product_type <> 'service')`;
+      const ed = '(coalesce(s.total, 0) - coalesce(cm.qty, 0))';
+      const need = `greatest(0, p.min_stock - ${ed})`;
+      if (f.level === 'below_min' || f.level === 'need') where.push(`${stockable} AND p.min_stock > 0 AND ${ed} < p.min_stock`);
+      if (f.level === 'committed') where.push(`coalesce(cm.qty, 0) > 0`);
+      if (f.level === 'short') where.push(`${stockable} AND ${ed} < 0`);
 
       const from = `FROM products p LEFT JOIN product_images i ON i.product_id = p.id
         LEFT JOIN product_categories cat ON cat.id = p.category_id
@@ -189,26 +209,38 @@ export async function gestaoProductRoutes(app: FastifyInstance, deps: Deps) {
           SELECT jsonb_object_agg(x.location_id, x.q) AS b, sum(x.q) AS total
             FROM (SELECT location_id, sum(quantity) AS q FROM stock_movements m WHERE m.product_id = p.id GROUP BY location_id) x
         ) s ON true
+        LEFT JOIN (${committedSql}) cm ON cm.product_id = p.id
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`;
       const total = (await c.query(`SELECT count(*)::int AS n ${from}`, vals)).rows[0].n;
       // ordenação depois da contagem (o parâmetro do local só entra na consulta das linhas)
       const dir = f.dir === 'desc' ? 'DESC' : 'ASC';
       const order = f.sort.startsWith('loc:') ? `coalesce((s.b->>${v(f.sort.slice(4))})::numeric, 0) ${dir}, p.name`
-        : `${({ code: 'p.code', sku: 'lower(p.sku)', name: 'lower(p.name)', ncm: 'p.ncm', type: 'p.product_type', price: 'p.price_cents', total: 'coalesce(s.total, 0)' } as const)[f.sort as 'code']} ${dir} NULLS LAST, p.code`;
+        : `${({ code: 'p.code', sku: 'lower(p.sku)', name: 'lower(p.name)', ncm: 'p.ncm', type: 'p.product_type', price: 'p.price_cents', total: 'coalesce(s.total, 0)',
+          sc: 'coalesce(cm.qty, 0)', ed: `CASE WHEN ${stockable} THEN ${ed} END`, em: 'p.min_stock', need: `CASE WHEN ${stockable} THEN ${need} END` } as const)[f.sort as 'code']} ${dir} NULLS LAST, p.code`;
       const rows = (await c.query(
         `SELECT p.id, p.code, p.sku, p.name, p.ncm, p.product_type, p.production_type, p.unit, p.price_cents, p.active, p.inventoriable,
                 p.photo_url, i.updated_at AS image_updated_at, cat.name AS category_name, coalesce(s.b, '{}'::jsonb) AS balances,
-                coalesce(s.total, 0)::float8 AS total_stock
+                coalesce(s.total, 0)::float8 AS total_stock, coalesce(cm.qty, 0)::float8 AS committed, p.min_stock::float8 AS min_stock
            ${from} ORDER BY ${order} LIMIT ${f.limit + 1} OFFSET ${f.offset}`, vals,
       )).rows;
       return {
         canEdit: atLeast(a.role, 'manager'),
+        stock: perms,
         total,
-        locations: (await listLocations(c)).filter((l) => l.active),
-        rows: rows.slice(0, f.limit).map((r) => ({
-          ...r, code: Number(r.code), price_cents: Number(r.price_cents), total_stock: round3(r.total_stock),
-          balances: Object.fromEntries(Object.entries(r.balances as Record<string, number>).map(([k, q]) => [k, round3(Number(q))])),
-        })),
+        locations: perms.view ? (await listLocations(c)).filter((l) => l.active) : [],
+        rows: rows.slice(0, f.limit).map(({ balances, total_stock, committed, min_stock, ...r }) => {
+          const stocked = r.inventoriable && r.product_type !== 'service';
+          const lv = stocked ? levelOf(total_stock, committed, min_stock, r.production_type) : undefined;
+          return {
+            ...r, code: Number(r.code), price_cents: Number(r.price_cents),
+            ...(perms.view ? {
+              total_stock: round3(total_stock),
+              balances: Object.fromEntries(Object.entries(balances as Record<string, number>).map(([k, q]) => [k, round3(Number(q))])),
+            } : {}),
+            ...levelFields(lv, perms.view),
+            ...(!perms.view && perms.min ? { em: min_stock } : {}),
+          };
+        }),
         nextOffset: rows.length > f.limit ? f.offset + f.limit : null,
       };
     });

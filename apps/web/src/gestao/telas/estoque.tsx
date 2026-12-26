@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, dateTimeBR, useApi, useSubmit } from '../../lib/api';
+import { IndicadoresCards, useStockCfg, type Levels } from './indicadores';
 
 /**
- * Estoque do Lever Gestão: locais (personalizáveis pelo gerente) e o painel do produto
- * (saldo por local, entrada, saída, ajuste pelo saldo contado, transferência e histórico).
+ * Estoque do Lever Gestão: locais (personalizáveis por quem movimenta o estoque) e o painel do
+ * produto (indicadores, saldo por local, entrada, saída, ajuste pelo saldo contado, transferência
+ * e histórico). Quem não pode ver os saldos enxerga só os indicadores liberados.
  */
 interface Loc { id: string; code: string; name: string; is_default: boolean; active: boolean; position: number }
 const qtyBR = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
@@ -39,7 +41,7 @@ export function LocaisDialog({ onClose }: { onClose: () => void }) {
           <button type="button" className="tap-icon" aria-label="Fechar" onClick={onClose}>×</button>
         </div>
         <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
-          Cada local vira uma coluna na visão Estoque (ex.: EM – Matriz, SC – Filial). A venda sai do local <b>padrão</b> quando a nota do pedido é emitida.
+          Cada local pode virar uma coluna na visão Estoque (ex.: MAT – Matriz, FIL – Filial; marque “Saldo por local”). A venda sai do local <b>padrão</b> quando a nota do pedido é emitida.
         </p>
         <ul className="fin-opt-list est-locs">
           {(data?.items ?? []).map((l) => <LocRow key={l.id} l={l} can={can} onSave={(b) => patch.run(l.id, b)} />)}
@@ -89,11 +91,12 @@ interface Movement {
 }
 
 /** Painel de estoque do produto: saldos, movimentar e histórico. */
-export function EstoquePainel({ productId, unit, locations, balances, canEdit, inventoriable, onChanged }: {
-  productId: string; unit: string; locations: Loc[]; balances: { by: Record<string, number>; total: number };
-  canEdit: boolean; inventoriable: boolean; onChanged: () => void;
+export function EstoquePainel({ productId, unit, locations, balances, levels, canMove: canEdit, inventoriable, onChanged }: {
+  productId: string; unit: string; locations: Loc[]; balances?: { by: Record<string, number>; total: number }; levels: Levels;
+  canMove: boolean; inventoriable: boolean; onChanged: () => void;
 }) {
-  const hist = useApi<{ rows: Movement[]; nextOffset: number | null }>(`/gestao/products/${productId}/movements?limit=100`);
+  const cfg = useStockCfg();
+  const hist = useApi<{ rows: Movement[]; nextOffset: number | null }>(balances ? `/gestao/products/${productId}/movements?limit=100` : null);
   const active = locations.filter((l) => l.active);
   const def = active.find((l) => l.is_default) ?? active[0];
   const [kind, setKind] = useState<'in' | 'out' | 'adjust' | 'transfer'>('in');
@@ -110,14 +113,15 @@ export function EstoquePainel({ productId, unit, locations, balances, canEdit, i
     setQty(''); setNote('');
     hist.reload(); onChanged();
   });
-  const shown = locations.filter((l) => l.active || balances.by[l.id]);
+  const shown = balances ? locations.filter((l) => l.active || balances.by[l.id]) : [];
 
   if (!inventoriable) {
     return <section className="card ped-sec"><p className="muted" style={{ margin: 0 }}>Este produto não controla estoque (serviço ou marcado como não inventariável na aba Principal).</p></section>;
   }
   return (
     <>
-      <section className="card ped-sec" aria-labelledby="est-h">
+      {cfg.data && <IndicadoresCards productId={productId} unit={unit} levels={levels} cfg={cfg.data} onChanged={onChanged} />}
+      {balances && <section className="card ped-sec" aria-labelledby="est-h">
         <div className="ped-sec-head"><h2 id="est-h">Saldo em estoque</h2>{canEdit && <button type="button" className="sm secondary" onClick={() => setLocs(true)}>⚙ Locais</button>}</div>
         <div className="est-cards">
           {shown.map((l) => {
@@ -132,7 +136,7 @@ export function EstoquePainel({ productId, unit, locations, balances, canEdit, i
           })}
           <div className={`est-card total ${balances.total < 0 ? 'neg' : ''}`}><small>Total</small><b>{qtyBR(balances.total)} <span className="muted">{unit}</span></b><span className="muted">todos os locais</span></div>
         </div>
-      </section>
+      </section>}
 
       {canEdit && (
         <section className="card ped-sec" aria-labelledby="mov-h">
@@ -162,8 +166,8 @@ export function EstoquePainel({ productId, unit, locations, balances, canEdit, i
               )}
               <div className="fin-field">
                 <label htmlFor="mov-qty">{kind === 'adjust' ? `Saldo contado (${unit})` : `Quantidade (${unit})`}</label>
-                <input id="mov-qty" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} placeholder={kind === 'adjust' ? `Hoje: ${qtyBR(balances.by[loc] ?? 0)}` : '0'} />
-                {kind === 'adjust' && qty.trim() !== '' && Number.isFinite(n) && (
+                <input id="mov-qty" inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} placeholder={kind === 'adjust' && balances ? `Hoje: ${qtyBR(balances.by[loc] ?? 0)}` : '0'} />
+                {kind === 'adjust' && balances && qty.trim() !== '' && Number.isFinite(n) && (
                   <small className="muted">Diferença: {qtyBR(n - (balances.by[loc] ?? 0))} {unit}</small>
                 )}
               </div>
@@ -178,7 +182,7 @@ export function EstoquePainel({ productId, unit, locations, balances, canEdit, i
         </section>
       )}
 
-      <section className="card ped-sec" aria-labelledby="hist-h">
+      {balances && <section className="card ped-sec" aria-labelledby="hist-h">
         <div className="ped-sec-head"><h2 id="hist-h">Movimentações</h2></div>
         <div className="table-wrap">
           <table className="rtable est-hist">
@@ -201,7 +205,7 @@ export function EstoquePainel({ productId, unit, locations, balances, canEdit, i
             </tbody>
           </table>
         </div>
-      </section>
+      </section>}
       {locs && <LocaisDialog onClose={() => { setLocs(false); onChanged(); }} />}
     </>
   );

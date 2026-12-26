@@ -36,6 +36,7 @@ import { AdminLayout, AdminLogin } from './admin/AdminLayout';
 import { AdminTenants } from './admin/AdminTenants';
 import { AdminTenant } from './admin/AdminTenant';
 import { AdminAudit } from './admin/AdminAudit';
+import { AdminForgotPassword, AdminResetPassword } from './admin/AdminSenha';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -108,6 +109,8 @@ createRoot(document.getElementById('root')!).render(
           <Route path="assinatura/*" element={<Navigate to="/app/conta" replace />} />
         </Route>
         <Route path="/admin/login" element={<AdminLogin />} />
+        <Route path="/admin/esqueci-senha" element={<AdminForgotPassword />} />
+        <Route path="/admin/redefinir-senha" element={<AdminResetPassword />} />
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminTenants />} />
           <Route path="clientes/:id" element={<AdminTenant />} />

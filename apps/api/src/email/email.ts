@@ -73,6 +73,15 @@ export const templates = {
 <p>O link vale por ${p.byAdmin ? '24 horas' : '1 hora'} e pode ser usado uma única vez. Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>`,
     };
   },
+  platformPasswordReset(p: { name: string; url: string }): Omit<EmailMessage, 'to'> {
+    return {
+      subject: 'Redefinir sua senha do painel — Lever 360',
+      html: html`<p>Olá, ${p.name}!</p>
+<p>Recebemos um pedido para criar uma nova senha do painel da plataforma Lever 360.</p>
+<p><a href="${p.url}">Criar nova senha</a></p>
+<p>O link vale por 1 hora e pode ser usado uma única vez. Para concluir, tenha em mãos o app autenticador ou um código de recuperação. Se não foi você, ignore este e-mail e avise a equipe: sua senha atual continua valendo.</p>`,
+    };
+  },
   subscriptionActive(p: { tenantName: string; planName: string }): Omit<EmailMessage, 'to'> {
     return {
       subject: 'Assinatura ativada',

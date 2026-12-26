@@ -2280,3 +2280,55 @@ a.pe-st:hover { border-color: var(--primary); }
 .em-warn { padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--warn-fg, #9a6700); color: var(--warn-fg, #9a6700); }
 .em-note { display: grid; gap: .75rem; }
 .em-adv summary { cursor: pointer; }
+
+/* Lever Gestão › Financeiro › DRE */
+.dre-filters { flex-wrap: wrap; gap: .5rem; align-items: center; }
+.dre-sel select { min-width: 0; }
+.dre-note { margin: 0; font-size: .86rem; }
+.dre-warn { margin: 0; font-size: .86rem; padding: .55rem .8rem; border-radius: 10px; background: var(--warn-bg); color: var(--warn-fg); }
+.dre .neg { color: var(--danger); }
+.dre-card { padding: 0; overflow: hidden; }
+.dre-card > .dre-h2, .dre-card > p, .dre-card > ul { margin-left: 1rem; margin-right: 1rem; }
+.dre-card > .dre-h2 { margin-top: 1rem; }
+.dre-card > :last-child { margin-bottom: 1rem; }
+.dre-h2 { font-size: 1rem; margin: 0 0 .5rem; }
+.dre-table { border-radius: 0; min-width: 1180px; }
+.dre-table th, .dre-table td { padding: .45rem .55rem; font-size: .84rem; white-space: nowrap; }
+.dre-table thead th { position: sticky; top: 0; background: var(--surface); }
+.dre-table .dre-first { position: sticky; left: 0; z-index: 1; background: var(--surface); text-align: left; min-width: 230px; text-transform: none; letter-spacing: 0; font-size: .86rem; color: var(--text); }
+.dre-table thead .dre-first { color: var(--muted); font-size: .75rem; text-transform: uppercase; }
+.dre-group .dre-first { font-weight: 600; }
+.dre-total th, .dre-total td { font-weight: 700; background: var(--primary-soft); border-top: 1px solid var(--border); }
+.dre-total .dre-first { background: var(--primary-soft); }
+.dre-child .dre-first { font-weight: 400; padding-left: 2.1rem; color: var(--muted); }
+.dre-child td { color: var(--muted); }
+.dre-child td.neg { color: var(--danger); opacity: .85; }
+.dre-sum { font-weight: 600; border-left: 1px solid var(--border); }
+.dre-exp { background: none; border: 0; padding: 0; min-height: 0; text-align: left; color: inherit; font: inherit; font-weight: 600; cursor: pointer; display: inline-flex; gap: .35rem; }
+.dre-exp:hover { color: var(--primary); }
+.dre-nokids { padding-left: 1.05rem; display: inline-block; }
+.dre-out { list-style: none; padding: 0; display: grid; gap: .35rem; max-width: 520px; }
+.dre-out li { display: flex; justify-content: space-between; gap: 1rem; border-bottom: 1px dashed var(--border); padding-bottom: .3rem; font-variant-numeric: tabular-nums; }
+.dre .pe-kpi b.neg { color: var(--danger); }
+.dre-cfg { width: min(640px, 100%); display: grid; gap: .9rem; }
+.dre-cfg-list { border: 1px solid var(--border); border-radius: 10px; padding: .6rem .8rem; display: grid; gap: .45rem; margin: 0; }
+.dre-cfg-list legend { font-weight: 700; font-size: .85rem; padding: 0 .3rem; }
+.dre-cfg-row { display: flex; justify-content: space-between; align-items: center; gap: .75rem; font-size: .88rem; }
+.dre-cfg-row select { max-width: 55%; }
+.dre-radio { display: flex; gap: .5rem; align-items: flex-start; font-size: .86rem; }
+.dre-radio input { margin-top: .2rem; width: auto; flex: none; }
+.dre-month { display: none; }
+.dre-cfg-actions { justify-content: flex-end; gap: .5rem; }
+@media (max-width: 640px) {
+  .dre-month { display: block; }
+  .dre-table { min-width: 0; }
+  .dre-table .dre-m-hide, .dre-table .dre-pct { display: none; }
+  .dre-table th, .dre-table td { font-size: .8rem; }
+  .main .dre-table .dre-first { position: static; min-width: 0; width: 38%; white-space: normal; }
+  .dre-table td { font-size: .76rem; }
+  .dre-table th, .dre-table td { padding: .45rem .4rem; }
+  .dre-exp { display: inline; text-align: left; }
+  .dre-child .dre-first { padding-left: 1.4rem; }
+  .dre-cfg-row { flex-direction: column; align-items: stretch; }
+  .dre-cfg-row select { max-width: none; }
+}

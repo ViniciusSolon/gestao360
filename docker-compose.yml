@@ -69,6 +69,11 @@ services:
       WHATSAPP_ES_CONFIG_ID: ${WHATSAPP_ES_CONFIG_ID:-2126850984701425}
       # WhatsApp não oficial (QR Code). Vazia = opção desligada. Só no .env da VPS.
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
+      # Emissor de NF-e: token da conta de REVENDA do Lever na Focus NFe (só cadastra/atualiza as empresas,
+      # nunca emite). Vazio = o cliente só consegue conectar colando o token da própria conta. Só no .env da VPS.
+      FOCUS_RESELLER_TOKEN: ${FOCUS_RESELLER_TOKEN:-}
+      # Endereço público que a Focus chama quando a nota é autorizada/rejeitada (vazio = APP_PUBLIC_URL + /api/webhooks/focus)
+      FOCUS_WEBHOOK_URL: ${FOCUS_WEBHOOK_URL:-}
       # LeverAI (assistente). Vazia = aba mostra "ainda não ativado". Chave só no .env da VPS.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LEVERAI_MODEL: ${LEVERAI_MODEL:-gpt-5.4-nano,gpt-5-nano,gpt-4.1-nano}

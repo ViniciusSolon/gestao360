@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../deps.js';
 import { verifySignature, FakeGateway, signPayload } from '../billing/gateway.js';
 import { AppError, badRequest, notFound, unauthorized } from '../lib/errors.js';
+import { enqueue } from '../jobs/queue.js';
 
 /** Confere X-Hub-Signature-256 (HMAC-SHA256 do corpo bruto com o segredo do app Meta). */
 export function verifyMetaSignature(secret: string, raw: Buffer, header: string | undefined): boolean {
@@ -219,4 +220,31 @@ export async function webhookRoutes(app: FastifyInstance, deps: Deps) {
       return reply.status(res.statusCode).send({ forwarded: true });
     });
   }
+
+  // Focus NFe: aviso de nota autorizada/rejeitada (conta do Lever). O segredo vai no cabeçalho
+  // Authorization, um por empresa (o banco guarda só o hash). O conteúdo do aviso não é usado
+  // como verdade: só enfileira uma consulta da nota na Focus com o token da empresa.
+  app.post('/focus', async (req, reply) => {
+    const raw = req.body as Buffer;
+    if (!Buffer.isBuffer(raw) || raw.length > 64 * 1024) throw badRequest('Corpo inválido');
+    const h = req.headers.authorization;
+    const secret = String(Array.isArray(h) ? h[0] : h ?? '').replace(/^(Bearer|Basic)\s+/i, '').trim();
+    if (!/^[0-9a-f]{64}$/.test(secret)) throw unauthorized('Aviso sem autorização');
+    let payload: any;
+    try {
+      payload = JSON.parse(raw.toString('utf8'));
+    } catch {
+      throw badRequest('JSON inválido');
+    }
+    const ref = typeof payload?.ref === 'string' ? payload.ref : '';
+    if (!/^lv-[0-9a-f]{32}-[0-9]{1,6}$/.test(ref)) return reply.status(200).send({ received: true, ignored: true });
+    const hit = await db.withAnon(async (c) => (await c.query('SELECT tenant_id, order_id, user_id FROM fiscal_hook_order($1, $2)', [ref, createHash('sha256').update(secret).digest('hex')])).rows[0]);
+    if (!hit) throw unauthorized('Aviso sem autorização');
+    if (!hit.user_id) return reply.status(200).send({ received: true, ignored: true });
+    await db.withTenant(hit.tenant_id, (c) => enqueue(c, {
+      type: 'fiscal.nfe_hook', tenantId: hit.tenant_id, payload: { tenantId: hit.tenant_id, orderId: hit.order_id, userId: hit.user_id },
+      dedupeKey: `focus:${ref}:${String(payload?.status ?? '').slice(0, 40)}`,
+    }));
+    return reply.status(200).send({ received: true });
+  });
 }

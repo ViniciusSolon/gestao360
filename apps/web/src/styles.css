@@ -2265,3 +2265,18 @@ a.pe-st:hover { border-color: var(--primary); }
 @media (max-width: 640px) { .pe-abc { font-size: .82rem; } .pe-abc th:nth-child(2) { width: 4.5rem; } .pe-abc th:first-child { width: 44%; } }
 .pe-card > * { min-width: 0; }
 .pe-chart { overflow: hidden; }
+
+/* Emissor de NF-e: passos da conta do Lever na Focus */
+.em-steps { display: grid; gap: .75rem; }
+.em-step-head { display: flex; align-items: center; gap: .6rem; }
+.em-step-head h2 { margin: 0; }
+.em-step-n { flex: none; width: 1.7rem; height: 1.7rem; border-radius: 50%; display: inline-grid; place-items: center; font-weight: 700; font-size: .85rem;
+  border: 2px solid var(--border); color: var(--muted); }
+.em-step.done .em-step-n { background: var(--ok-fg); border-color: var(--ok-fg); color: var(--surface); }
+.em-step.locked { opacity: .75; }
+.em-cert { margin: 0; padding: .6rem .75rem; border-radius: 8px; border: 1px solid var(--ok-fg); }
+.em-cert.bad { border-color: var(--danger, #c62828); }
+.em-terms { padding: .75rem; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: .5rem; font-size: .9rem; }
+.em-warn { padding: .6rem .8rem; border-radius: 8px; border: 1px solid var(--warn-fg, #9a6700); color: var(--warn-fg, #9a6700); }
+.em-note { display: grid; gap: .75rem; }
+.em-adv summary { cursor: pointer; }

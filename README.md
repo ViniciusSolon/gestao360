@@ -65,7 +65,9 @@ App dos clientes: http://localhost:5173 · Painel da plataforma: http://localhos
 | `API_SURFACE` | `tenant` (padrão), `platform` ou `all` | Produção: processos separados; `all` só em dev |
 | `DATABASE_PLATFORM_URL` | Credencial BYPASSRLS | Só no painel e no worker, **nunca** na API pública |
 | `PLATFORM_MFA_KEY` | Cifra os segredos TOTP | 64 hex, guardada em cofre |
-| `CHANNEL_SECRETS_KEY` | Cifra os tokens de Resend/Meta/Zenvia de cada cliente (Campanhas) | 64 hex (`openssl rand -hex 32`); não trocar depois de usar |
+| `CHANNEL_SECRETS_KEY` | Cifra os tokens de Resend/Meta/Zenvia de cada cliente (Campanhas) e os tokens do emissor de NF-e | 64 hex (`openssl rand -hex 32`); não trocar depois de usar |
+| `FOCUS_RESELLER_TOKEN` | **Token Master** da conta do Lever na Focus NFe (Painel API › Tokens): só cadastra/atualiza as empresas emitentes (nunca emite) | Vazio = o cliente só conecta colando o token da própria conta |
+| `FOCUS_WEBHOOK_URL` | Endereço que a Focus chama quando a nota é autorizada/rejeitada | Vazio = `APP_PUBLIC_URL` + `/api/webhooks/focus`; só https é cadastrado |
 | `PLATFORM_EMAIL_API_KEY` / `PLATFORM_EMAIL_FROM` | E-mails da plataforma (convite, acesso, nova senha) via Resend | Chave só no `.env` do servidor; sem elas os e-mails só vão para o log |
 | `WHATSAPP_APP_SECRET` / `WHATSAPP_VERIFY_TOKEN` | Webhook do atendimento WhatsApp (`/api/webhooks/whatsapp`): confere a assinatura da Meta e o cadastro da URL | Só no `.env` do servidor; vazias = webhook desligado (503) |
 | `EMAIL_INBOUND_DOMAIN` / `EMAIL_INBOUND_API_KEY` / `EMAIL_WEBHOOK_SECRET` | Caixa de e-mail do Atendimento: domínio de recebimento na Resend, chave para buscar os e-mails recebidos e segredo do webhook (`/api/webhooks/email`) | Só no `.env` do servidor; vazias = recebimento desligado (503) |

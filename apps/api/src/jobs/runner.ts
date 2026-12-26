@@ -6,6 +6,9 @@ import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEvolutionWebhook } from '../messaging/evolution-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
+import { consultNfe } from '../modules/order-nfe.js';
+import { fiscalCertAlerts } from '../modules/fiscal.js';
+import type { TenantAuth } from '../auth/guards.js';
 import { syncMailboxes, syncNowJob } from '../messaging/mailbox-sync.js';
 import { sendLeverAiEmail, sendLeverAiWhatsApp } from '../messaging/leverai-send.js';
 import { huntStep } from '../prospect/hunt.js';
@@ -36,6 +39,8 @@ export const handlers: Record<string, Handler> = {
   'automation.step': (deps, p) => automationStep(deps, p),
   'automation.connection': (deps, p) => dispatchConnectionLost(deps, p),
   'automation.webhook': (deps, p) => dispatchWebhook(deps, p),
+  // aviso automático da Focus: consulta a nota em nome de quem a enviou
+  'fiscal.nfe_hook': (deps, p) => consultNfe(deps, { tenantId: p.tenantId, userId: p.userId, role: 'admin' } as TenantAuth, p.orderId, 'webhook'),
   'email.subscription_active': (deps, p) => deps.email.send({ to: p.to, ...templates.subscriptionActive(p) }),
 };
 
@@ -123,6 +128,7 @@ export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
         lastPurge = Date.now();
         await purgeExpired(deps);
         await runCarteiraAutomations(deps).catch((e) => console.error('[worker] carteira', (e as Error).message));
+        await fiscalCertAlerts(deps).catch((e) => console.error('[worker] certificados', (e as Error).message));
       }
     } catch (e) {
       console.error('[worker]', (e as Error).message);

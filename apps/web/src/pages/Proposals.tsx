@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATURE, TEMPERATURE_ICON, toCents, useApi, useIdempotencyKey, usePagedApi, useSubmit } from '../lib/api';
+import { Disponivel, qtyByProduct, useAvailability } from '../lib/disponivel';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 import { PaymentFields, draftBody, draftFrom, draftProblem, emptyDraft, type PaymentDraft, type PaymentView } from '../gestao/cobranca';
@@ -93,6 +94,25 @@ export function Proposals() {
 
 interface Item { productId: string; quantity: string; discountPercent: string }
 
+/** Itens da proposta; antes do aceite, com o disponível (ED) de cada produto. */
+function ProposalItems({ p }: { p: any }) {
+  const open = p.status === 'draft' || p.status === 'sent' || (p.status === 'accepted' && p.order && p.order.nf_status !== 'issued');
+  const items = p.items as any[];
+  const av = useAvailability(open ? items.map((i) => i.product_id) : [], p.status === 'accepted' ? p.id : undefined);
+  const wanted = qtyByProduct(items.map((i) => ({ productId: i.product_id, quantity: Number(i.quantity) })));
+  return (
+    <table>
+      <thead><tr><th>Item</th><th className="num">Qtd.</th><th className="num">Unitário</th><th className="num">Desc.</th><th className="num">Total</th></tr></thead>
+      <tbody>{items.map((i) => (
+        <tr key={i.id}>
+          <td>{i.description}{av && <><br /><Disponivel av={av} productId={i.product_id} wanted={wanted.get(i.product_id) ?? 0} /></>}</td>
+          <td className="num">{Number(i.quantity)}</td><td className="num">{brl(i.unit_price_cents)}</td><td className="num">{i.discount_bp / 100}%</td><td className="num">{brl(i.total_cents)}</td>
+        </tr>
+      ))}</tbody>
+    </table>
+  );
+}
+
 export function ProposalNew() {
   const [params] = useSearchParams();
   const nav = useNavigate();
@@ -161,6 +181,8 @@ export function ProposalNew() {
   });
 
   const setItem = (i: number, k: keyof Item, v: string) => setItems(items.map((it, j) => (j === i ? { ...it, [k]: v } : it)));
+  const av = useAvailability(items.map((i) => i.productId));
+  const wanted = qtyByProduct(items.map((i) => ({ productId: i.productId, quantity: Number(i.quantity.replace(',', '.')) })));
   return (
     <form className="stack" onSubmit={submit.run}>
       <h1>Nova proposta</h1>
@@ -175,7 +197,9 @@ export function ProposalNew() {
                 {(products.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name} ({brl(p.price_cents)})</option>)}
               </select>
             </label>
-            <label>Quantidade<input required inputMode="decimal" value={it.quantity} onChange={(e) => setItem(i, 'quantity', e.target.value)} /></label>
+            <label>Quantidade<input required inputMode="decimal" value={it.quantity} onChange={(e) => setItem(i, 'quantity', e.target.value)} />
+              <Disponivel av={av} productId={it.productId} wanted={wanted.get(it.productId) ?? 0} />
+            </label>
             <label>Desconto (%)<input inputMode="decimal" value={it.discountPercent} onChange={(e) => setItem(i, 'discountPercent', e.target.value)} /></label>
             <div className="row" style={{ alignSelf: 'end' }}>{items.length > 1 && <button type="button" className="secondary" onClick={() => setItems(items.filter((_, j) => j !== i))}>Remover</button>}</div>
           </div>
@@ -243,10 +267,7 @@ export function ProposalView() {
       {stageError && <div className="error" role="alert">A proposta foi criada, mas não entrou no funil: {stageError}</div>}
       <div><Link to={`/app/leads/${p.lead_id}`}>Ver lead</Link></div>
       <ProposalMeta proposal={p} onSaved={reload} />
-      <table>
-        <thead><tr><th>Item</th><th className="num">Qtd.</th><th className="num">Unitário</th><th className="num">Desc.</th><th className="num">Total</th></tr></thead>
-        <tbody>{p.items.map((i: any) => <tr key={i.id}><td>{i.description}</td><td className="num">{Number(i.quantity)}</td><td className="num">{brl(i.unit_price_cents)}</td><td className="num">{i.discount_bp / 100}%</td><td className="num">{brl(i.total_cents)}</td></tr>)}</tbody>
-      </table>
+      <ProposalItems p={p} />
       <div className="prop-bottom">
         <ProposalPayment p={p} onSaved={reload} />
         <div className="stack" style={{ gap: '.75rem' }}>

@@ -3,7 +3,9 @@
  *
  * O saldo de cada produto em cada local é a soma do livro de movimentos (stock_movements), que
  * só recebe linhas novas. Entrada, saída, ajuste (informa o saldo contado) e transferência entre
- * locais são do gerente para cima; todos da empresa consultam. A venda baixa sozinha quando a
+ * locais são de quem tem a permissão "movimentar" (padrão: gerente para cima; o administrador
+ * escolhe os perfis em stock_settings, migration 063). Os indicadores (EA, SC, ED...) e quem os
+ * vê ficam em stock-levels.ts. A venda baixa sozinha quando a
  * nota do pedido é registrada ou autorizada (saída do local padrão; o saldo pode ficar negativo,
  * para a nota nunca travar por estoque — fica à vista na lista).
  */
@@ -17,6 +19,7 @@ import { atLeast } from '../auth/roles.js';
 import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { guard, idParam, params } from './common.js';
+import { alertBelowMin, requireStock, stockLevels, stockPerms } from './stock-levels.js';
 
 export const MAX_QTY = 1_000_000_000;
 const qty = z.number().finite().min(0).max(MAX_QTY).refine((v) => Math.abs(Math.round(v * 1000) - v * 1000) < 1e-6, 'Até 3 casas decimais');
@@ -104,15 +107,17 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/stock/locations', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     return db.withAuth(a, async (c) => {
-      if (atLeast(a.role, 'manager')) await defaultLocation(c, a.tenantId);
-      return { canManage: atLeast(a.role, 'manager'), items: await listLocations(c) };
+      const { move } = await stockPerms(c);
+      if (move || atLeast(a.role, 'manager')) await defaultLocation(c, a.tenantId);
+      return { canManage: move, items: await listLocations(c) };
     });
   });
 
-  app.post('/stock/locations', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
+  app.post('/stock/locations', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const b = locationBody.parse(req.body);
     const row = await db.withAuth(a, async (c) => {
+      await requireStock(c, 'move', 'Sem permissão para cuidar dos locais de estoque');
       await defaultLocation(c, a.tenantId);
       if (b.isDefault) await c.query('UPDATE stock_locations SET is_default = false WHERE is_default');
       await c.query('SAVEPOINT loc');
@@ -127,11 +132,12 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
     return reply.status(201).send(row);
   });
 
-  app.patch('/stock/locations/:id', { preHandler: guard(deps, 'manager') }, async (req) => {
+  app.patch('/stock/locations/:id', { preHandler: guard(deps) }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = locationBody.partial().parse(req.body);
     return db.withAuth(a, async (c) => {
+      await requireStock(c, 'move', 'Sem permissão para cuidar dos locais de estoque');
       const cur = (await c.query('SELECT * FROM stock_locations WHERE id = $1 FOR UPDATE', [id])).rows[0];
       if (!cur) throw notFound('Local não encontrado');
       if (b.active === false && (cur.is_default && b.isDefault !== false)) throw unprocessable('Escolha outro local padrão antes de desativar este', 'default_location');
@@ -149,10 +155,11 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /** Entrada, saída, ajuste (saldo contado) ou transferência. Devolve o saldo novo. */
-  app.post('/stock/movements', { preHandler: guard(deps, 'manager') }, async (req, reply) => {
+  app.post('/stock/movements', { preHandler: guard(deps) }, async (req, reply) => {
     const a = authOf(req);
     const b = movementBody.parse(req.body);
     const out = await db.withAuth(a, async (c) => {
+      await requireStock(c, 'move', 'Sem permissão para movimentar o estoque');
       // trava o produto: dois ajustes ao mesmo tempo não se atropelam
       const p = (await c.query('SELECT id, name, inventoriable, product_type FROM products WHERE id = $1 FOR UPDATE', [b.productId])).rows[0];
       if (!p) throw notFound('Produto não encontrado');
@@ -166,6 +173,7 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
       };
       const from = loc(b.locationId);
       const before = await balancesOf(c, b.productId);
+      const levelsBefore = await stockLevels(c, [b.productId]);
       const ins = (locationId: string, q: number, kind: string, transferId: string | null = null) => c.query(
         `INSERT INTO stock_movements (tenant_id, product_id, location_id, quantity, kind, note, transfer_id, created_by)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -189,6 +197,7 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
       }
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'stock.moved', targetId: b.productId,
         metadata: { kind: b.kind, quantity: b.quantity, location: from.code, ...(b.kind === 'transfer' ? { to: locs.find((x) => x.id === b.toLocationId)?.code } : {}) } });
+      await alertBelowMin(c, a, levelsBefore, await stockLevels(c, [b.productId]));
       return balancesOf(c, b.productId);
     });
     return reply.status(201).send(out);
@@ -199,6 +208,7 @@ export async function stockRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = params(idParam, req);
     const { limit, offset } = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
     return db.withAuth(a, async (c) => {
+      await requireStock(c, 'view', 'Sem permissão para ver os saldos de estoque');
       if (!(await c.query('SELECT 1 FROM products WHERE id = $1', [id])).rowCount) throw notFound('Produto não encontrado');
       const rows = (await c.query(
         `SELECT m.id, m.quantity::float8 AS quantity, m.kind, m.note, m.created_at, m.order_id, l.code AS location_code, l.name AS location_name,

@@ -20,6 +20,7 @@ import { audit } from '../lib/limits.js';
 import { guard, idParam, optionalText, params } from './common.js';
 import { loadVisibleLead, moveLead } from './leads.js';
 import { createOrderForProposal } from './orders.js';
+import { orderStockCheck } from './stock-levels.js';
 
 interface StageRow { id: string; pipeline_id: string; name: string; kind: 'open' | 'won' | 'lost'; position: number; requires_proposal: boolean }
 
@@ -86,6 +87,9 @@ export async function acceptEffects(c: Client, a: TenantAuth, p: any) {
   await c.query('SELECT carteira_register_sale($1)', [p.id]);
   // Pedido: toda proposta aceita vira um pedido (Lever Gestão → Pedidos)
   await createOrderForProposal(c, a, p.id);
+  // Estoque: o pedido pode já comprometer (SC); com "bloquear", sem disponível não aceita
+  const order = (await c.query('SELECT id FROM orders WHERE proposal_id = $1', [p.id])).rows[0];
+  if (order) await orderStockCheck(c, a, order.id);
 }
 
 /**

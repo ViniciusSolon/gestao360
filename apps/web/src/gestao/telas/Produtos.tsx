@@ -3,17 +3,19 @@ import { useSearchParams } from 'react-router-dom';
 import { api, brl, useApi, useSubmit } from '../../lib/api';
 import { ProdutoTela } from './Produto';
 import { LocaisDialog } from './estoque';
+import { IndicadoresDialog, edState, indColumns, needLabel, useStockCfg, type Levels } from './indicadores';
 
 /**
- * Lever Gestão › Produtos › Produtos: o cadastro (o mesmo do CRM) com o estoque por local.
- * Visão "Normal" (NCM, tipo, preço) ou "Estoque" (saldo em cada local e total). Filtros,
+ * Lever Gestão › Produtos › Produtos: o cadastro (o mesmo do CRM) com o estoque.
+ * Visão "Normal" (NCM, tipo, preço) ou "Estoque" (indicadores EA, SC, ED, EM e NP/NC, e o saldo
+ * em cada local, que se abre num clique). Siglas e quem vê o quê: Configurar indicadores. Filtros,
  * ordenação pelas colunas, e no menu ⋯: imprimir, atualizar, aplicar markup e reajuste de preços.
  */
 export interface Location { id: string; code: string; name: string; is_default: boolean; active: boolean }
-interface Row {
+interface Row extends Levels {
   id: string; code: number; sku: string; name: string; ncm: string | null; product_type: ProductType; unit: string; price_cents: number;
   active: boolean; inventoriable: boolean; photo_url: string | null; image_updated_at: string | null; category_name: string | null;
-  balances: Record<string, number>; total_stock: number;
+  balances?: Record<string, number>; total_stock?: number;
 }
 interface ListResp { canEdit: boolean; total: number; locations: Location[]; rows: Row[]; nextOffset: number | null }
 export type ProductType = 'normal' | 'raw_material' | 'consumption' | 'service';
@@ -22,9 +24,9 @@ export const TYPE_LABEL: Record<ProductType, string> = { normal: 'Normal', raw_m
 interface Filters {
   status: 'active' | 'inactive' | 'all'; ncm: '' | 'with' | 'without'; photo: '' | 'with' | 'without'; inventory: '' | 'yes' | 'no';
   type: '' | ProductType; production: '' | 'own' | 'third'; categoryId: string; codeFrom: string; codeTo: string; codes: string;
-  createdFrom: string; createdTo: string; balance: '' | 'positive' | 'zero' | 'negative';
+  createdFrom: string; createdTo: string; balance: '' | 'positive' | 'zero' | 'negative'; level: '' | 'below_min' | 'committed' | 'short';
 }
-const NO_FILTERS: Filters = { status: 'active', ncm: '', photo: '', inventory: '', type: '', production: '', categoryId: '', codeFrom: '', codeTo: '', codes: '', createdFrom: '', createdTo: '', balance: '' };
+const NO_FILTERS: Filters = { status: 'active', ncm: '', photo: '', inventory: '', type: '', production: '', categoryId: '', codeFrom: '', codeTo: '', codes: '', createdFrom: '', createdTo: '', balance: '', level: '' };
 const PAGE = 100;
 
 export const qtyBR = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
@@ -49,13 +51,20 @@ export function Produtos() {
   const [menu, setMenu] = useState(false);
   const [pricing, setPricing] = useState<null | 'markup' | 'adjust'>(null);
   const [locs, setLocs] = useState(false);
+  const [cfgOpen, setCfgOpen] = useState(false);
+  const [showLocs, setShowLocs] = useState(() => localStorage.getItem('lever.produtos.locais') === '1');
+  useEffect(() => localStorage.setItem('lever.produtos.locais', showLocs ? '1' : '0'), [showLocs]);
+  const stock = useStockCfg();
+  const cfg = stock.data;
+  const cols = indColumns(cfg);
+  const L = cfg?.labels;
 
   const qs = new URLSearchParams(Object.entries({ ...f, q: query, sort: sort.key, dir: sort.dir, limit: String(limit) })
     .filter(([k, v]) => v && !(k === 'status' && v === 'active')) as [string, string][]).toString();
   const { data, error, reload } = useApi<ListResp>(`/gestao/products?${qs}`);
   useEffect(() => { setLimit(PAGE); setSel(new Set()); }, [query, f, sort]);
   const rows = data?.rows ?? [];
-  const locations = data?.locations ?? [];
+  const locations = showLocs ? data?.locations ?? [] : [];
   const activeFilters = (Object.keys(NO_FILTERS) as (keyof Filters)[]).filter((k) => f[k] !== NO_FILTERS[k]).length;
   const cats = useApi<{ items: { id: string; name: string; active: boolean }[] }>('/gestao/product-categories');
 
@@ -68,8 +77,8 @@ export function Produtos() {
 
   if (openId) return <ProdutoTela id={openId === 'novo' ? null : openId} onClose={close} onCreated={(id) => setParams((p) => { p.set('produto', id); return p; })} />;
 
-  const Th = ({ k, label, num }: { k: string; label: string; num?: boolean }) => (
-    <th className={num ? 'num' : ''} aria-sort={sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+  const Th = ({ k, label, num, title }: { k: string; label: string; num?: boolean; title?: string }) => (
+    <th className={num ? 'num' : ''} aria-sort={sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'} title={title}>
       <button type="button" className="th-sort" onClick={() => sortBy(k)}>{label}<span aria-hidden="true">{sort.key === k ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : ' ▾'}</span></button>
     </th>
   );
@@ -91,8 +100,9 @@ export function Produtos() {
                 {data?.canEdit && <>
                   <button type="button" role="menuitem" disabled={!sel.size} onClick={() => { setMenu(false); setPricing('markup'); }}>% Aplicar markup{sel.size ? ` (${sel.size})` : ''}</button>
                   <button type="button" role="menuitem" disabled={!sel.size} onClick={() => { setMenu(false); setPricing('adjust'); }}>$ Reajuste de preços{sel.size ? ` (${sel.size})` : ''}</button>
-                  <button type="button" role="menuitem" onClick={() => { setMenu(false); setLocs(true); }}>📦 Locais de estoque</button>
                 </>}
+                {cfg?.can.move && <button type="button" role="menuitem" onClick={() => { setMenu(false); setLocs(true); }}>📦 Locais de estoque</button>}
+                {cfg?.can.configure && <button type="button" role="menuitem" onClick={() => { setMenu(false); setCfgOpen(true); }}>⚙ Configurar indicadores</button>}
                 {!sel.size && data?.canEdit && <small className="muted">Marque produtos na lista para markup e reajuste.</small>}
               </div>
             )}
@@ -133,9 +143,17 @@ export function Produtos() {
               <option value="">Todos</option><option value="own">Própria</option><option value="third">Terceiros</option>
             </select>
           </label>
-          <label><span>Saldo</span>
+          {cfg?.can.view && <label><span>Saldo ({L?.ea})</span>
             <select value={f.balance} onChange={(e) => setF({ ...f, balance: e.target.value as Filters['balance'] })}>
               <option value="">Todos</option><option value="positive">Com saldo</option><option value="zero">Zerado</option><option value="negative">Negativo</option>
+            </select>
+          </label>}
+          <label><span>Indicadores</span>
+            <select value={f.level} onChange={(e) => setF({ ...f, level: e.target.value as Filters['level'] })}>
+              <option value="">Todos</option>
+              {cfg?.can.view && <option value="below_min">Abaixo do mínimo ({L?.ed} &lt; {L?.em})</option>}
+              {cfg?.can.view && <option value="committed">Com comprometido ({L?.sc})</option>}
+              <option value="short">Disponível negativo ({L?.ed} &lt; 0)</option>
             </select>
           </label>
           <label><span>Categoria</span>
@@ -149,6 +167,17 @@ export function Produtos() {
 
       {error && <div className="error" role="alert">{error.message}</div>}
 
+      {view === 'estoque' && cfg && L && (
+        <div className="row between ind-legend">
+          <small className="muted">
+            {cols.map((k) => (k === 'need' ? `${needLabel(cfg)} ${cfg.names.np.toLowerCase()} / compra` : `${L[k]} ${cfg.names[k].toLowerCase()}`)).join(' · ')}
+          </small>
+          {cfg.can.view && (data?.locations.length ?? 0) > 0 && (
+            <label className="switch"><input type="checkbox" checked={showLocs} onChange={(e) => setShowLocs(e.target.checked)} /> Saldo por local</label>
+          )}
+        </div>
+      )}
+
       <div className="table-wrap">
         <table className={`rtable gp-table prod-${view}`}>
           <thead>
@@ -159,8 +188,10 @@ export function Produtos() {
               <Th k="name" label="Descrição" />
               {view === 'normal' ? <><Th k="ncm" label="NCM" /><Th k="type" label="Tipo" /><Th k="price" label="Preço" num /></> : <>
                 <Th k="price" label="Preço" num />
-                {locations.map((l) => <Th key={l.id} k={`loc:${l.id}`} label={l.code} num />)}
-                <Th k="total" label="Total" num />
+                {locations.map((l) => <Th key={l.id} k={`loc:${l.id}`} label={l.code} num title={l.name} />)}
+                {cfg && L && cols.map((k) => k === 'need'
+                  ? <Th key={k} k="need" label={needLabel(cfg)} num title={`${cfg.names.np} (produção própria) ou ${cfg.names.nc.toLowerCase()} (terceiros)`} />
+                  : <Th key={k} k={k === 'ea' ? 'total' : k} label={L[k]} num title={cfg.names[k]} />)}
               </>}
             </tr>
           </thead>
@@ -182,14 +213,24 @@ export function Produtos() {
                     <td data-label="Preço" className="num">{brl(r.price_cents)}</td>
                   </> : <>
                     <td data-label="Preço" className="num">{brl(r.price_cents)}</td>
-                    {locations.map((l) => <Qty key={l.id} label={l.code} v={r.inventoriable ? r.balances[l.id] ?? 0 : null} />)}
-                    <Qty label="Total" v={r.inventoriable ? r.total_stock : null} strong />
+                    {locations.map((l) => <Qty key={l.id} label={l.code} v={r.ed !== null && r.balances ? r.balances[l.id] ?? 0 : null} />)}
+                    {cfg && L && cols.map((k) => {
+                      if (r.ed === null) return <Qty key={k} label={k === 'need' ? needLabel(cfg) : L[k]} v={null} />;
+                      if (k === 'ed') return <Qty key={k} label={L.ed} v={r.ed} strong cls={edState(r)} />;
+                      if (k === 'em') return <Qty key={k} label={L.em} v={r.em ?? null} empty="—" />;
+                      if (k === 'need') {
+                        const nk = r.need_kind ?? 'np';
+                        return cfg.hidden.includes(nk) ? <Qty key={k} label={needLabel(cfg)} v={null} empty="" />
+                          : <Qty key={k} label={L[nk]} v={r.em == null ? null : r.need ?? 0} empty="—" cls={r.need ? 'low' : 'zero'} suffix={r.need ? ` ${L[nk]}` : ''} />;
+                      }
+                      return <Qty key={k} label={L[k]} v={(k === 'ea' ? r.ea : r.sc) ?? 0} />;
+                    })}
                   </>}
                 </tr>
               );
             })}
             {data && !rows.length && (
-              <tr><td colSpan={view === 'normal' ? 7 : 5 + locations.length} className="muted fin-empty">
+              <tr><td colSpan={view === 'normal' ? 7 : 4 + locations.length + cols.length} className="muted fin-empty">
                 {query || activeFilters ? 'Nenhum produto com esses filtros.' : 'Nenhum produto cadastrado ainda.'}
               </td></tr>
             )}
@@ -203,14 +244,15 @@ export function Produtos() {
 
       {pricing && <PrecoDialog mode={pricing} ids={[...sel]} onClose={() => setPricing(null)} onDone={() => { setPricing(null); setSel(new Set()); reload(); }} />}
       {locs && <LocaisDialog onClose={() => { setLocs(false); reload(); }} />}
+      {cfgOpen && <IndicadoresDialog onClose={() => { setCfgOpen(false); stock.reload(); reload(); }} />}
     </section>
   );
 }
 
-function Qty({ v, label, strong }: { v: number | null; label: string; strong?: boolean }) {
+function Qty({ v, label, strong, cls, empty, suffix = '' }: { v: number | null; label: string; strong?: boolean; cls?: string; empty?: string; suffix?: string }) {
   return (
-    <td data-label={label} className={`num prod-qty ${v !== null && v < 0 ? 'neg' : ''} ${v === 0 ? 'zero' : ''}`}>
-      {v === null ? <span className="muted" title="Não controla estoque">—</span> : strong ? <b>{qtyBR(v)}</b> : qtyBR(v)}
+    <td data-label={label} className={`num prod-qty ${cls ?? `${v !== null && v < 0 ? 'neg' : ''} ${v === 0 ? 'zero' : ''}`}`}>
+      {v === null ? <span className="muted" title={empty === undefined ? 'Não controla estoque' : undefined}>{empty ?? '—'}</span> : strong ? <b>{qtyBR(v)}</b> : <>{qtyBR(v)}<span className="sr-only">{suffix}</span></>}
     </td>
   );
 }

@@ -2442,3 +2442,64 @@ a.pe-st:hover { border-color: var(--primary); }
 .conv-secret { display: block; margin-top: .4rem; font-size: .95rem; letter-spacing: .04em; word-break: break-all; }
 .conv-codes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
 .conv-codes code { display: block; text-align: center; padding: .35rem; border: 1px dashed var(--border); border-radius: 6px; font-size: .95rem; }
+
+/* ── Financeiro › Extrato ─────────────────────────────────────────────────── */
+.ext .neg { color: var(--danger); }
+.ext .pos { color: var(--ok); }
+.ext-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.ext-search { flex: 1 1 240px; max-width: 360px; }
+.ext-search input { width: 100%; }
+.ext-count { display: inline-grid; place-items: center; min-width: 1.3rem; height: 1.3rem; padding: 0 .3rem; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: .75rem; font-weight: 600; }
+.ext-chips { display: flex; flex-wrap: wrap; gap: .5rem; }
+.ext-chip { display: inline-flex; align-items: center; gap: .45rem; background: var(--surface); color: var(--muted); border: 1px solid var(--border); padding: .4rem .75rem; border-radius: 10px; font-weight: 500; }
+.ext-chip.on { color: var(--text); border-color: var(--text); }
+.ext-chip small { color: var(--muted); font-weight: 400; }
+.ext-dot { display: inline-grid; place-items: center; width: 1.1rem; height: 1.1rem; border-radius: 50%; font-size: .7rem; font-weight: 700; color: #fff; opacity: .45; }
+.ext-chip.on .ext-dot { opacity: 1; }
+.ext-chip.open .ext-dot { background: #e5737a; }
+.ext-chip.overdue .ext-dot { background: var(--danger); }
+.ext-chip.paid .ext-dot { background: var(--ok); }
+.ext-card { padding: 0; overflow: hidden; }
+.ext-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.ext-table th { position: sticky; top: 0; background: var(--surface); font-size: .72rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); text-align: left; padding: .65rem .75rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.ext-table th.num { text-align: right; }
+.ext-table td { padding: .55rem .75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ext-table td.num { white-space: nowrap; }
+.ext-date b, .ext-date small, .ext-desc span, .ext-desc small { display: block; }
+.ext-date { white-space: nowrap; }
+.ext-desc { min-width: 200px; }
+.ext-desc small { margin-top: .1rem; }
+.ext-planned { background: color-mix(in srgb, var(--border) 25%, transparent); }
+.ext-st { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; white-space: nowrap; }
+.ext-st .link-btn { font-size: .85rem; }
+.ext-empty { text-align: center; padding: 2.5rem 1rem !important; color: var(--muted); }
+.ext-totals { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem 1.75rem; margin: 0; padding: .85rem 1rem; border-top: 1px solid var(--border); }
+.ext-totals div { display: flex; gap: .4rem; align-items: baseline; }
+.ext-totals dt { color: var(--muted); font-size: .88rem; }
+.ext-totals dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+.ext-final dd { font-size: 1.05rem; }
+.ext-note { padding: 0 1rem .85rem; text-align: right; }
+@media (max-width: 760px) {
+  .ext-opt { display: none !important; }
+  /* cada lançamento vira um cartão: data | valor, descrição | saldo, situação */
+  .ext-card .table-wrap { overflow: visible; }
+  .ext-table thead { display: none; }
+  .ext-table, .ext-table tbody { display: block; }
+  .ext-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .75rem; padding: .7rem .9rem; border-bottom: 1px solid var(--border); }
+  .ext-table td { display: block; padding: 0; border: 0; }
+  .ext-table td.ext-date { order: 1; }
+  .ext-table td.ext-val { order: 2; font-weight: 600; }
+  .ext-table td.ext-desc { order: 3; min-width: 0; }
+  .ext-table td.ext-bal { order: 4; font-size: .82rem; color: var(--muted); }
+  .ext-table td.ext-bal::before { content: 'saldo '; }
+  .ext-table td.ext-bal.neg { color: var(--danger); }
+  .ext-table td.ext-stc { order: 5; grid-column: 1 / -1; }
+  .ext-st { flex-direction: row; align-items: center; gap: .75rem; }
+  .ext-date b, .ext-date small { display: inline; }
+  .ext-date small::before { content: ' · '; }
+  .ext-table td.ext-empty { grid-column: 1 / -1; }
+  .ext-search { max-width: none; }
+  .ext-totals { justify-content: flex-start; }
+  .ext-totals div { flex: 1 1 45%; justify-content: space-between; }
+  .ext-note { text-align: left; }
+}

@@ -20,6 +20,7 @@ import { receivableRoutes } from './modules/receivables.js';
 import { financeRoutes } from './modules/finance.js';
 import { dreRoutes } from './modules/dre.js';
 import { fluxoCaixaRoutes } from './modules/fluxo-caixa.js';
+import { extratoRoutes } from './modules/extrato.js';
 import { orderDetailRoutes } from './modules/order-detail.js';
 import { orderNfeRoutes } from './modules/order-nfe.js';
 import { fiscalRoutes } from './modules/fiscal.js';
@@ -124,6 +125,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await financeRoutes(api, deps);
         await dreRoutes(api, deps);
         await fluxoCaixaRoutes(api, deps);
+        await extratoRoutes(api, deps);
         await orderDetailRoutes(api, deps);
         await orderNfeRoutes(api, deps);
         await fiscalRoutes(api, deps);

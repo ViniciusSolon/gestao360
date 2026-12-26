@@ -46,7 +46,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'financeiro.receitas', label: 'Receitas', path: 'financeiro/receitas', plano: 'Starter', desc: 'Contas a receber: parcelas dos pedidos, vencidas e baixas.', integra: 'As parcelas nascem dos pedidos (Vendas › Pedidos); o que é recebido volta para o crédito do cliente.' },
     { key: 'financeiro.despesas', label: 'Despesas', path: 'financeiro/despesas', plano: 'Starter', desc: 'Contas a pagar por categoria e centro de custo.' },
     { key: 'financeiro.fluxo', label: 'Fluxo de caixa', path: 'financeiro/fluxo', plano: 'Starter', desc: 'Saldo de cada conta hoje, projeção de 30/60/90 dias e o realizado dia a dia.', integra: 'Usa as baixas de Receitas e Despesas, as transferências (Resgates) e os lançamentos avulsos.' },
-    { key: 'financeiro.extrato', label: 'Extrato', path: 'financeiro/extrato', plano: 'Starter', desc: 'Movimento de cada conta bancária e caixa.' },
+    { key: 'financeiro.extrato', label: 'Extrato', path: 'financeiro/extrato', plano: 'Starter', desc: 'Movimento de cada conta linha a linha, com o saldo correndo: pago, em aberto e vencido.', integra: 'Usa as baixas de Receitas e Despesas, os lançamentos avulsos e as transferências do Fluxo de caixa.' },
     { key: 'financeiro.conciliacao', label: 'Conciliação', path: 'financeiro/conciliacao', plano: 'Pro', desc: 'Importa o extrato do banco (OFX) e casa com os lançamentos.' },
     { key: 'financeiro.resgates', label: 'Resgates', path: 'financeiro/resgates', plano: 'Pro', desc: 'Transferências e resgates entre contas.' },
     { key: 'financeiro.dre', label: 'DRE', path: 'financeiro/dre', plano: 'Pro', desc: 'Demonstrativo de resultado do mês e do ano.' },

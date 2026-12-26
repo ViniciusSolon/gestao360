@@ -29,7 +29,7 @@ import { throttle } from '../lib/throttle.js';
 import { openSecret, sealSecret, secretHint } from '../lib/secretbox.js';
 import { CertificateError, CERT_MAX_BYTES, inspectCertificate } from '../lib/certificado.js';
 import {
-  focusCompanyBody, focusCompanyOf, focusErrorText, focusJson, realFocusTransport,
+  focusCompanyBody, focusCompanyInList, focusCompanyOf, focusErrorText, focusJson, realFocusTransport,
   type FocusCompanyData, type FocusEnv, type FocusTransport,
 } from '../lib/focusnfe.js';
 import { ICMS_CODES, PIS_COFINS_CODES, type FiscalSettings } from '../lib/nfe-payload.js';
@@ -369,8 +369,18 @@ export async function fiscalRoutes(app: FastifyInstance, deps: Deps) {
     }
 
     const body = focusCompanyBody(companyData(cur), { base64: b.file.replace(/^data:[^,]*,/, '').replace(/\s+/g, ''), password: b.password });
-    const res = cur.focus_company_id
-      ? await resellerCall(deps, 'PUT', `/v2/empresas/${cur.focus_company_id}`, body)
+    // já cadastrada na revenda (ex.: envio anterior que não chegou a ser gravado aqui)? altera em vez de criar outra
+    let companyId: string | null = cur.focus_company_id;
+    if (!companyId) {
+      const found = await resellerCall(deps, 'GET', `/v2/empresas?cnpj=${cur.cnpj}`);
+      if (found.status < 300) {
+        let list: unknown = null;
+        try { list = JSON.parse(found.body.toString('utf8')); } catch { /* lista ilegível: cria */ }
+        companyId = focusCompanyInList(list, cur.cnpj)?.id ?? null;
+      }
+    }
+    const res = companyId
+      ? await resellerCall(deps, 'PUT', `/v2/empresas/${companyId}`, body)
       : await resellerCall(deps, 'POST', '/v2/empresas', body);
     if (res.status >= 300) focusFailure(res, 'o certificado');
     let company = focusCompanyOf(focusJson(res));
@@ -401,7 +411,7 @@ export async function fiscalRoutes(app: FastifyInstance, deps: Deps) {
       // só o que identifica o certificado: nada do arquivo, da senha ou dos tokens
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'fiscal.certificate_sent', targetType: 'fiscal', targetId: 'focusnfe',
         metadata: { certCnpj: info.cnpj, holder: info.holder, validUntil: info.validUntil.toISOString(), focusCompanyId: company!.id,
-          newCompany: !cur.focus_company_id, termsVersion: TERMS_VERSION, autoUpdate: Object.keys(hooks.ids) }, ip: req.ip });
+          newCompany: !companyId, termsVersion: TERMS_VERSION, autoUpdate: Object.keys(hooks.ids) }, ip: req.ip });
       const r = (await c.query('SELECT * FROM tenant_fiscal')).rows[0];
       return { ok: true, settings: fiscalView(r, deps) };
     });

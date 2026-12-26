@@ -86,10 +86,11 @@ export function safeFocusPath(p: unknown): string | null {
 // ---------------------------------------------------------------------------
 // Conta de revenda: cadastro das empresas emitentes (API de Empresas da Focus)
 //
-// Conforme a documentação da Focus (cópia arquivada; conferir com a Focus):
-//  - POST /v2/empresas cria, PUT /v2/empresas/ID altera, GET /v2/empresas/ID lê;
-//    só no endereço de produção, com o token da conta (revenda) no HTTP Basic;
-//  - corpo { ...campos } (a documentação também mostra o formato { empresa: {...} });
+// Conforme a documentação da Focus (doc.focusnfe.com.br, Empresas e Webhooks, 2026):
+//  - POST /v2/empresas cria, PUT /v2/empresas/ID altera, GET /v2/empresas/ID lê e
+//    GET /v2/empresas?cnpj=X procura; só no endereço de produção, com o token da revenda
+//    no HTTP Basic (empresa de outra revenda: 422 permissao_negada);
+//  - corpo JSON com os campos soltos (sem { empresa: ... });
 //  - certificado em arquivo_certificado_base64 + senha_certificado;
 //  - a resposta traz id, token_producao, token_homologacao, certificado_valido_ate e
 //    certificado_cnpj;
@@ -109,7 +110,7 @@ export function focusCompanyBody(d: FocusCompanyData, cert?: { base64: string; p
     cnpj: d.cnpj,
     inscricao_estadual: d.state_reg,
     ...(d.city_reg ? { inscricao_municipal: d.city_reg } : {}),
-    regime_tributario: String(d.tax_regime),
+    regime_tributario: d.tax_regime,
     email: d.email,
     telefone: d.phone,
     cep: d.zip,
@@ -135,6 +136,13 @@ export interface FocusCompany {
   tokenHomolog: string | null;
   certValidUntil: Date | null;
   certCnpj: string | null;
+}
+
+/** Acha na lista (GET /v2/empresas?cnpj=X) a empresa deste CNPJ. */
+export function focusCompanyInList(j: unknown, cnpj: string): FocusCompany | null {
+  if (!Array.isArray(j)) return null;
+  const hit = j.find((e) => e && typeof e === 'object' && String(e.cnpj ?? '').replace(/\D/g, '') === cnpj);
+  return hit ? focusCompanyOf(hit) : null;
 }
 
 const tokenOf = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(v) ? v : null);

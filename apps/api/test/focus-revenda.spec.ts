@@ -55,8 +55,9 @@ class FakeFocus implements FocusTransport {
         c.body = { ...c.body, ...(r.body as object) };
         return this.json(200, this.companyOut(id));
       }
-      if (r.method === 'GET' && id) return this.companies.has(id) ? this.json(200, this.companyOut(id)) : this.json(404, {});
-      return this.json(200, []);
+      if (r.method === 'GET' && id && !id.startsWith('?')) return this.companies.has(id) ? this.json(200, this.companyOut(id)) : this.json(404, {});
+      const cnpj = new URLSearchParams(r.path.split('?')[1] ?? '').get('cnpj');
+      return this.json(200, [...this.companies.keys()].filter((k) => !cnpj || this.companies.get(k)!.body.cnpj === cnpj).map((k) => this.companyOut(k)));
     }
     const company = this.companyByToken(r.env, r.token);
     if (!company) return this.json(401, { codigo: 'permissao_negada' });
@@ -211,9 +212,13 @@ describe('Emissor de NF-e pela conta do Lever na Focus', () => {
     const created = focus.requests.filter((r) => r.method === 'POST' && r.path === '/v2/empresas').at(-1)!;
     expect(created).toMatchObject({ env: 'producao', token: RESELLER });
     expect(created.body).toMatchObject({
-      nome: 'Empresa Teste Ltda', cnpj: '11222333000181', inscricao_estadual: '12345678', regime_tributario: '1', habilita_nfe: true,
+      nome: 'Empresa Teste Ltda', cnpj: '11222333000181', inscricao_estadual: '12345678', habilita_nfe: true,
       cep: '24430000', municipio: 'São Gonçalo', uf: 'RJ', serie_nfe_producao: '1', proximo_numero_nfe_producao: '1532',
       arquivo_certificado_base64: file, senha_certificado: CERT_PASS, certificado_especifico: true,
+    });
+    expect(created.body).toMatchObject({ regime_tributario: 1 }); // número, como na documentação
+    expect(focus.requests.filter((r) => r.path === '/v2/empresas?cnpj=11222333000181').length).toBeGreaterThan(0); // procurou antes de criar
+    expect(created.body).toMatchObject({
     });
     // aviso automático nos dois ambientes, com o token de cada um
     expect([...focus.hooks.values()].map((h) => [h.env, h.body.event, h.body.url, h.body.cnpj]).sort()).toEqual([
@@ -331,6 +336,22 @@ describe('Emissor de NF-e pela conta do Lever na Focus', () => {
     await drainJobs(t.deps);
     expect((await call(t.app, b, 'GET', `/api/orders/${orderB}`)).json().emission.status).toBe('processing');
     expect((await call(t.app, s, 'GET', `/api/orders/${orderB}`)).statusCode).toBe(404);
+  });
+
+  it('empresa já cadastrada na revenda (envio anterior que não foi gravado aqui) é reaproveitada, sem duplicar', async () => {
+    const s = await signup(t.app, { planCode: 'pro' });
+    await call(t.app, s, 'PUT', '/api/fiscal/company', companyBody());
+    expect((await call(t.app, s, 'POST', '/api/fiscal/certificate', certBody())).statusCode).toBe(200);
+    const id = [...focus.companies.keys()][0];
+    // o Lever perdeu o vínculo (ex.: queda entre a resposta da Focus e a gravação)
+    await sql('UPDATE tenant_fiscal SET focus_company_id = NULL, token_homolog_enc = NULL, token_prod_enc = NULL');
+    expect((await call(t.app, s, 'POST', '/api/fiscal/certificate', certBody())).statusCode).toBe(200);
+    expect(focus.companies.size).toBe(1);
+    expect(focus.requests.filter((r) => r.method === 'POST' && r.path === '/v2/empresas')).toHaveLength(1);
+    expect(focus.requests.at(-1)?.path).not.toBe('/v2/empresas');
+    expect(focus.requests.some((r) => r.method === 'PUT' && r.path === `/v2/empresas/${id}`)).toBe(true);
+    expect((await settings(s)).settings.focus).toMatchObject({ registered: true, tokens: { homologacao: true, producao: true } });
+    expect((await sql("SELECT metadata FROM audit_log WHERE action = 'fiscal.certificate_sent' ORDER BY id DESC LIMIT 1"))[0].metadata).toMatchObject({ newCompany: false });
   });
 
   it('alertas de vencimento 30, 15 e 7 dias antes e no vencimento, uma vez cada; vencido não emite', async () => {

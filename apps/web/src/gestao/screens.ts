@@ -10,6 +10,7 @@ import { PainelEstoque } from './telas/PainelEstoque';
 import { Dre } from './telas/Dre';
 import { FluxoCaixa } from './telas/FluxoCaixa';
 import { Extrato } from './telas/Extrato';
+import { Conciliacao } from './telas/Conciliacao';
 import { Resgates } from './telas/Resgates';
 
 /**
@@ -24,6 +25,7 @@ export const GESTAO_SCREENS: Record<string, ComponentType> = {
   'financeiro.dre': Dre,
   'financeiro.fluxo': FluxoCaixa,
   'financeiro.extrato': Extrato,
+  'financeiro.conciliacao': Conciliacao,
   'financeiro.resgates': Resgates,
   'fiscal.emissor': EmissorNfe,
   'produtos.produtos': Produtos,

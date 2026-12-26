@@ -22,11 +22,11 @@ import { accountBalances, idList, movementsSql, PAY, Params, REC, type FinFilter
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
   .refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), 'Data inválida');
-const STATUSES = ['open', 'overdue', 'paid'] as const;
+const STATUSES = ['open', 'overdue', 'paid', 'reconciled'] as const;
 type Status = (typeof STATUSES)[number];
 const statusList = z.preprocess(
   (v) => (v === undefined || v === '' ? undefined : (Array.isArray(v) ? v : [v]).flatMap((x) => String(x).split(',')).filter(Boolean)),
-  z.array(z.enum(STATUSES)).max(3).optional(),
+  z.array(z.enum(STATUSES)).max(4).optional(),
 );
 const query = z.object({
   from: isoDate.optional(), to: isoDate.optional(),
@@ -42,7 +42,9 @@ const lastDay = (ym: string) => { const [y, m] = ym.split('-').map(Number); retu
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export interface ExtratoRow {
-  key: string; date: string; status: Status; dir: 'in' | 'out';
+  key: string; date: string; status: Exclude<Status, 'reconciled'>; dir: 'in' | 'out';
+  /** pago e casado com uma linha do extrato do banco (Conciliação) */
+  reconciled: boolean;
   src: 'receivable' | 'payable' | 'cash' | 'transfer'; ref: string;
   /** título (receita/despesa) que dá para abrir/baixar */
   kind: 'receitas' | 'despesas' | null;
@@ -77,12 +79,14 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
       const rows: Omit<ExtratoRow, 'balance'>[] = [];
 
       // 1. pago: baixas, avulsos e transferências
-      if (status.has('paid')) {
+      if (status.has('paid') || status.has('reconciled')) {
         const p = new Params();
-        const mv = (await c.query<{ d: string; dir: 'in' | 'out'; v: string; acc: string | null; cat: string | null; cen: string | null; src: ExtratoRow['src']; ref: string; description: string | null; party: string | null }>(
-          `SELECT d::text, dir, v::text, acc, cat, cen, src, ref, description, party FROM (${movementsSql(p, f, { from, to }, { allTransfers: true })}) m`,
+        const mv = (await c.query<{ d: string; dir: 'in' | 'out'; v: string; acc: string | null; cat: string | null; cen: string | null; src: ExtratoRow['src']; ref: string; description: string | null; party: string | null; rec: boolean }>(
+          `SELECT d::text, dir, v::text, acc, cat, cen, src, ref, description, party,
+                  EXISTS (SELECT 1 FROM bank_lines bl WHERE bl.status = 'matched' AND bl.match_kind = m.mkind AND bl.match_id = m.mid AND bl.account_id = m.acc) AS rec
+             FROM (${movementsSql(p, f, { from, to }, { allTransfers: true })}) m`,
           p.values,
-        )).rows;
+        )).rows.filter((m) => status.has(m.rec ? 'reconciled' : 'paid'));
         // documento e parcela dos títulos baixados
         const ids = (src: string) => [...new Set(mv.filter((m) => m.src === src).map((m) => m.ref))];
         const info = new Map<string, { document: string | null; number: number; installments: number; due: string }>();
@@ -97,7 +101,7 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
           const t = info.get(m.ref);
           const v = Number(m.v);
           rows.push({
-            key: `p${i}`, date: m.d, status: 'paid', dir: m.dir, src: m.src, ref: m.ref,
+            key: `p${i}`, date: m.d, status: 'paid', reconciled: m.rec, dir: m.dir, src: m.src, ref: m.ref,
             kind: m.src === 'receivable' ? 'receitas' : m.src === 'payable' ? 'despesas' : null,
             document: t?.document ?? null, installment: t && t.installments > 1 ? `${t.number}/${t.installments}` : null, dueDate: t?.due ?? null,
             description: m.description ?? (m.src === 'cash' ? (m.dir === 'in' ? 'Entrada avulsa' : 'Saída avulsa') : '—'), party: m.party,
@@ -126,10 +130,10 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
           p.values,
         )).rows;
         for (const t of open) {
-          const st: Status = t.due < today ? 'overdue' : 'open';
+          const st = t.due < today ? 'overdue' as const : 'open' as const;
           if (!status.has(st)) continue;
           rows.push({
-            key: `o${t.id}`, date: t.due, status: st, dir: t.dir, src: t.dir === 'in' ? 'receivable' : 'payable', ref: t.id,
+            key: `o${t.id}`, date: t.due, status: st, reconciled: false, dir: t.dir, src: t.dir === 'in' ? 'receivable' : 'payable', ref: t.id,
             kind: t.dir === 'in' ? 'receitas' : 'despesas',
             document: t.document, installment: t.installments > 1 ? `${t.number}/${t.installments}` : null, dueDate: t.due,
             description: t.description ?? '—', party: t.party,
@@ -156,7 +160,7 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
       const income = sum((r) => r.dir === 'in');
       const expense = sum((r) => r.dir === 'out');
       const realized = sum((r) => r.status === 'paid' && r.dir === 'in') - sum((r) => r.status === 'paid' && r.dir === 'out');
-      const count = (s: Status) => items.filter((r) => r.status === s).length;
+      const count = (s: ExtratoRow['status']) => items.filter((r) => r.status === s && !r.reconciled).length;
 
       const optionList = (kind: string) => [...opts.entries()].filter(([, o]) => o.kind === kind)
         .map(([id, o]) => ({ id, name: o.name, active: o.active })).sort((x, y) => Number(y.active) - Number(x.active) || x.name.localeCompare(y.name, 'pt-BR'));
@@ -165,7 +169,9 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
         canWrite: await canSetCredit(c),
         truncated: items.length > MAX_ROWS,
         items: items.slice(0, MAX_ROWS),
+        // paid = pago e ainda não conciliado; reconciledCount = pago e conciliado
         counts: { open: count('open'), overdue: count('overdue'), paid: count('paid') },
+        reconciledCount: items.filter((r) => r.reconciled).length,
         totals: { opening, income, expense, net: income - expense, closing: opening + income - expense, realizedClosing: opening + realized },
         options: {
           accounts: await accountBalances(c, today),

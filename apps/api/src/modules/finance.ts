@@ -95,7 +95,7 @@ const toRow = (x: Record<string, any>): Record<string, any> => ({
 });
 
 /** Erros das funções e do gatilho do banco (055/057) em respostas da API. */
-function fromDb(e: unknown): never {
+export function fromDb(e: unknown): never {
   const code = (e as { code?: string }).code;
   const msg = (e as Error).message;
   if (code === '42501') throw forbidden('Seu cargo não pode lançar, alterar ou dar baixa em títulos. O administrador libera em Organização › Gestão de acesso.');

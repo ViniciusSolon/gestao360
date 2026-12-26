@@ -361,8 +361,8 @@ function FcFilters({ initial, data, onClose, onApply }: { initial: Filters; data
   );
 }
 
-function Dialog({ title, onClose, onSubmit, busy, error, ok, children }: {
-  title: string; onClose: () => void; onSubmit: () => void; busy: boolean; error: string | null; ok: boolean; children: React.ReactNode;
+export function Dialog({ title, onClose, onSubmit, busy, error, ok, children, submitLabel = 'Salvar' }: {
+  title: string; onClose: () => void; onSubmit: () => void; busy: boolean; error: string | null; ok: boolean; children: React.ReactNode; submitLabel?: string;
 }) {
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -378,7 +378,7 @@ function Dialog({ title, onClose, onSubmit, busy, error, ok, children }: {
         {error && <div className="error" role="alert">{error}</div>}
         <div className="row" style={{ gap: '.5rem', justifyContent: 'flex-end' }}>
           <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
-          <button disabled={busy || !ok}>{busy ? 'Salvando…' : 'Salvar'}</button>
+          <button disabled={busy || !ok}>{busy ? 'Salvando…' : submitLabel}</button>
         </div>
       </form>
     </div>

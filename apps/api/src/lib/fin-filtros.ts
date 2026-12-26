@@ -69,7 +69,8 @@ export function titleWhere(p: Params, K: typeof REC | typeof PAY, f: FinFilters,
 /**
  * Dinheiro que entrou ou saiu de verdade, um por linha: baixas de receitas e despesas (na conta da
  * baixa; sem ela, a do título), lançamentos avulsos e as duas pernas das transferências.
- * Colunas: d (date), dir ('in'|'out'), v (centavos, positivo), acc, cat, cen, src, ref, description, party.
+ * Colunas: d (date), dir ('in'|'out'), v (centavos, positivo), acc, cat, cen, src, ref, description, party,
+ * mkind/mid (o movimento em si, como a conciliação bancária o aponta).
  * Transferência não tem categoria nem centro (não é receita nem despesa): com filtro de categoria
  * ou centro, fica fora.
  */
@@ -83,11 +84,12 @@ export function movementsSql(p: Params, f: FinFilters, range: { from?: string; t
   const noTitleFilter = !!(f.sellers?.length || f.methods?.length);
   const parts = [
     `SELECT pp.paid_on AS d, 'in'::text AS dir, pp.amount_cents::bigint AS v, ${recAcc} AS acc, ${REC.category} AS cat, ${REC.center} AS cen,
-            'receivable'::text AS src, t.id AS ref, ${REC.description} AS description, cu.name AS party
+            'receivable'::text AS src, t.id AS ref, ${REC.description} AS description, cu.name AS party,
+            'receivable_payment'::text AS mkind, pp.id AS mid
        FROM receivable_payments pp JOIN ${REC.from} ON t.id = pp.receivable_id LEFT JOIN customers cu ON cu.id = t.customer_id
       WHERE ${dr('pp.paid_on')} AND ${titleWhere(p, REC, f, recAcc)}`,
     `SELECT pp.paid_on, 'out', pp.amount_cents::bigint, ${payAcc}, ${PAY.category}, ${PAY.center},
-            'payable', t.id, ${PAY.description}, su.name
+            'payable', t.id, ${PAY.description}, su.name, 'payable_payment', pp.id
        FROM payable_payments pp JOIN ${PAY.from} ON t.id = pp.payable_id LEFT JOIN suppliers su ON su.id = t.supplier_id
       WHERE ${dr('pp.paid_on')} AND ${titleWhere(p, PAY, f, payAcc)}`,
   ];
@@ -95,7 +97,7 @@ export function movementsSql(p: Params, f: FinFilters, range: { from?: string; t
   if (!noTitleFilter) {
     parts.push(
       `SELECT e.entry_date, e.direction, e.amount_cents::bigint, e.account_id, e.category_id, e.center_id,
-              'cash'::text, e.id, e.description, NULL::text
+              'cash'::text, e.id, e.description, NULL::text, 'cash_entry', e.id
          FROM cash_entries e
         WHERE e.status = 'done' AND ${dr('e.entry_date')} AND ${p.inList('e.account_id', f.accounts)}
           AND ${p.inList('e.category_id', f.categories)} AND ${p.inList('e.center_id', f.centers)}`,
@@ -107,11 +109,11 @@ export function movementsSql(p: Params, f: FinFilters, range: { from?: string; t
       const both = f.accounts?.length ? `AND NOT (${p.inList('x.from_account_id', f.accounts)} AND ${p.inList('x.to_account_id', f.accounts)})` : '';
       parts.push(
         `SELECT x.transfer_date, 'out', x.amount_cents::bigint, x.from_account_id, NULL::uuid, NULL::uuid,
-                'transfer', x.id, 'Transferência para ' || ta.name, NULL
+                'transfer', x.id, 'Transferência para ' || ta.name, NULL, 'transfer', x.id
            FROM fin_transfers x JOIN fin_options ta ON ta.id = x.to_account_id
           WHERE x.status = 'done' AND ${dr('x.transfer_date')} AND ${p.inList('x.from_account_id', f.accounts)} ${both}`,
         `SELECT x.transfer_date, 'in', x.amount_cents::bigint, x.to_account_id, NULL::uuid, NULL::uuid,
-                'transfer', x.id, 'Transferência de ' || fa.name, NULL
+                'transfer', x.id, 'Transferência de ' || fa.name, NULL, 'transfer', x.id
            FROM fin_transfers x JOIN fin_options fa ON fa.id = x.from_account_id
           WHERE x.status = 'done' AND ${dr('x.transfer_date')} AND ${p.inList('x.to_account_id', f.accounts)} ${both}`,
       );

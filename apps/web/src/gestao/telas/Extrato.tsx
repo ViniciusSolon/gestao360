@@ -8,16 +8,16 @@ import { dayBR, FinPayDialog, type Titulo } from '../financeiro';
  * Pago = o que entrou ou saiu de verdade; Em aberto e Vencido = títulos que vencem no período
  * (entram no saldo como previsão).
  */
-type Status = 'open' | 'overdue' | 'paid';
+type Status = 'open' | 'overdue' | 'paid' | 'reconciled';
 interface Row {
-  key: string; date: string; status: Status; dir: 'in' | 'out'; src: 'receivable' | 'payable' | 'cash' | 'transfer'; ref: string;
+  key: string; date: string; status: Exclude<Status, 'reconciled'>; reconciled: boolean; dir: 'in' | 'out'; src: 'receivable' | 'payable' | 'cash' | 'transfer'; ref: string;
   kind: 'receitas' | 'despesas' | null; document: string | null; installment: string | null; dueDate: string | null;
   description: string; party: string | null; center: string | null; category: string | null; account: string | null;
   subtotal: number; adjust: number | null; value: number; paidBefore: number; balance: number;
 }
 interface Data {
   today: string; from: string; to: string; filtered: boolean; canWrite: boolean; truncated: boolean;
-  items: Row[]; counts: Record<Status, number>;
+  items: Row[]; counts: Record<Exclude<Status, 'reconciled'>, number>; reconciledCount: number;
   totals: { opening: number; income: number; expense: number; net: number; closing: number; realizedClosing: number };
   options: { accounts: AccountOption[]; centers: PickOption[]; categories: (PickOption & { kind: 'in' | 'out' })[] };
 }
@@ -27,7 +27,8 @@ const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/
 const monthEnd = (iso: string) => { const [y, m] = iso.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
 const DEFAULTS = (): Filters => ({ from: `${today().slice(0, 7)}-01`, to: monthEnd(today()), accounts: [], centers: [], categories: [] });
 const STORE = 'lever.extrato.filtros';
-const STATUS: { key: Status; label: string }[] = [{ key: 'open', label: 'Em aberto' }, { key: 'overdue', label: 'Vencido' }, { key: 'paid', label: 'Pago' }];
+const STATUS: { key: Status; label: string }[] = [{ key: 'open', label: 'Em aberto' }, { key: 'overdue', label: 'Vencido' }, { key: 'paid', label: 'Pago' }, { key: 'reconciled', label: 'Conciliado' }];
+const ALL: Status[] = ['open', 'overdue', 'paid', 'reconciled'];
 const SRC: Record<Row['src'], string> = { receivable: 'Receita', payable: 'Despesa', cash: 'Avulso', transfer: 'Transferência' };
 const signed = (r: Row) => (r.dir === 'in' ? r.value : -r.value);
 
@@ -42,7 +43,7 @@ function loadFilters(): Filters {
 
 export function Extrato() {
   const [filters, setFilters] = useState<Filters>(loadFilters);
-  const [status, setStatus] = useState<Status[]>(['open', 'overdue', 'paid']);
+  const [status, setStatus] = useState<Status[]>(ALL);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [panel, setPanel] = useState(false);
@@ -60,7 +61,7 @@ export function Extrato() {
   const active = (['accounts', 'centers', 'categories'] as const).filter((k) => filters[k].length).length;
   const toggle = (s: Status) => {
     const next = status.includes(s) ? status.filter((x) => x !== s) : [...status, s];
-    setStatus(next.length ? next : ['open', 'overdue', 'paid']);
+    setStatus(next.length ? next : ALL);
   };
   const openPay = async (r: Row) => {
     setPayErr(null);
@@ -97,8 +98,8 @@ export function Extrato() {
         <div className="ext-chips" role="group" aria-label="Situação">
           {STATUS.map((s) => (
             <button key={s.key} type="button" className={`ext-chip ${s.key}${status.includes(s.key) ? ' on' : ''}`} aria-pressed={status.includes(s.key)} onClick={() => toggle(s.key)}>
-              <span className="ext-dot" aria-hidden>{s.key === 'overdue' ? '!' : s.key === 'paid' ? '✓' : ''}</span>
-              {s.label}{data && status.includes(s.key) ? <small> {data.counts[s.key]}</small> : null}
+              <span className="ext-dot" aria-hidden>{s.key === 'overdue' ? '!' : s.key === 'paid' ? '✓' : s.key === 'reconciled' ? '✓✓' : ''}</span>
+              {s.label}{data && status.includes(s.key) ? <small> {s.key === 'reconciled' ? data.reconciledCount : data.counts[s.key]}</small> : null}
             </button>
           ))}
         </div>
@@ -141,7 +142,7 @@ export function Extrato() {
                     <td className={`num ext-val ${r.dir === 'in' ? 'pos' : 'neg'}`}>{brl(signed(r))}</td>
                     <td className={`num ext-bal ${r.balance < 0 ? 'neg' : ''}`}>{brl(r.balance)}</td>
                     <td className="ext-stc"><div className="ext-st">
-                      <span className={`badge rec-${r.status}`}>{r.status === 'paid' ? (r.dir === 'in' ? 'Recebido' : 'Pago') : r.status === 'overdue' ? 'Vencido' : 'Em aberto'}</span>
+                      <span className={`badge rec-${r.reconciled ? 'reconciled' : r.status}`}>{r.reconciled ? 'Conciliado' : r.status === 'paid' ? (r.dir === 'in' ? 'Recebido' : 'Pago') : r.status === 'overdue' ? 'Vencido' : 'Em aberto'}</span>
                       {r.status !== 'paid' && r.kind && data.canWrite && <button type="button" className="link-btn" onClick={() => openPay(r)}>Baixar</button>}
                     </div></td>
                   </tr>
@@ -207,7 +208,7 @@ function exportCsv(d: Data) {
   const lines = d.items.map((r) => [
     cell(dayBR(r.date)), cell(r.document), cell(r.installment), cell(SRC[r.src]), cell(r.description), cell(r.party), cell(r.category), cell(r.center), cell(r.account),
     money(r.subtotal), r.adjust ? money(r.adjust) : '', money(signed(r)), money(r.balance),
-    cell(r.status === 'paid' ? 'Pago' : r.status === 'overdue' ? 'Vencido' : 'Em aberto'),
+    cell(r.reconciled ? 'Conciliado' : r.status === 'paid' ? 'Pago' : r.status === 'overdue' ? 'Vencido' : 'Em aberto'),
   ].join(';'));
   const blob = new Blob(['\ufeff' + [head.map(cell).join(';'), ...lines].join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

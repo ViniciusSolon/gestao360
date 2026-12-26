@@ -36,6 +36,9 @@ const DEFAULT_OPTIONS: Record<OptionKind, string[]> = {
   category_out: ['Fornecedores', 'Salários e encargos', 'Aluguel', 'Impostos e taxas', 'Água, luz e telefone', 'Outras despesas'],
 };
 
+/** Linha da DRE das categorias iniciais (as demais usam o padrão do tipo). */
+const DEFAULT_DRE_GROUP: Record<string, string> = { Fornecedores: 'cogs', 'Impostos e taxas': 'deduction', 'Outras receitas': 'other_in' };
+
 const KIND = {
   receitas: {
     table: 'receivables', payments: 'receivable_payments', paymentFk: 'receivable_id', settle: 'receivable_settle',
@@ -191,7 +194,7 @@ export async function seedOptions(c: Client, tenantId: string) {
   if ((await c.query('SELECT 1 FROM fin_options LIMIT 1')).rowCount) return;
   for (const kind of OPTION_KINDS) {
     for (const name of DEFAULT_OPTIONS[kind]) {
-      await c.query('INSERT INTO fin_options (tenant_id, kind, name) VALUES ($1, $2, $3)', [tenantId, kind, name]);
+      await c.query('INSERT INTO fin_options (tenant_id, kind, name, dre_group) VALUES ($1, $2, $3, $4)', [tenantId, kind, name, DEFAULT_DRE_GROUP[name] ?? null]);
     }
   }
 }

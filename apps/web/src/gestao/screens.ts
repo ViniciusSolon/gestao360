@@ -7,6 +7,7 @@ import { EmissorNfe } from './telas/EmissorNfe';
 import { Produtos } from './telas/Produtos';
 import { Migracoes } from './telas/Migracoes';
 import { PainelEstoque } from './telas/PainelEstoque';
+import { Dre } from './telas/Dre';
 
 /**
  * Telas já construídas do Lever Gestão, pela chave do menu (src/gestao/menu.ts).
@@ -17,6 +18,7 @@ export const GESTAO_SCREENS: Record<string, ComponentType> = {
   'cadastros.clientes': Clientes,
   'financeiro.receitas': Receitas,
   'financeiro.despesas': Despesas,
+  'financeiro.dre': Dre,
   'fiscal.emissor': EmissorNfe,
   'produtos.produtos': Produtos,
   'produtos.painel': PainelEstoque,

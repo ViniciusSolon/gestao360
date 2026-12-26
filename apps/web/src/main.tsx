@@ -37,6 +37,8 @@ import { AdminTenants } from './admin/AdminTenants';
 import { AdminTenant } from './admin/AdminTenant';
 import { AdminAudit } from './admin/AdminAudit';
 import { AdminForgotPassword, AdminResetPassword } from './admin/AdminSenha';
+import { AdminEquipe } from './admin/AdminEquipe';
+import { AdminConvite } from './admin/AdminConvite';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -111,10 +113,12 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/admin/login" element={<AdminLogin />} />
         <Route path="/admin/esqueci-senha" element={<AdminForgotPassword />} />
         <Route path="/admin/redefinir-senha" element={<AdminResetPassword />} />
+        <Route path="/admin/convite" element={<AdminConvite />} />
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminTenants />} />
           <Route path="clientes/:id" element={<AdminTenant />} />
           <Route path="auditoria" element={<AdminAudit />} />
+          <Route path="equipe" element={<AdminEquipe />} />
         </Route>
         <Route path="*" element={<div className="center">Página não encontrada</div>} />
       </Routes>

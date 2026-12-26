@@ -18,9 +18,10 @@ export function AdminLayout() {
     <div className="shell admin">
       <nav className="side">
         <div className="brand">Lever 360 · Plataforma</div>
-        <div className="tenant">{me.data.name} ({me.data.role})</div>
+        <div className="tenant">{me.data.name} ({me.data.role === 'superadmin' ? 'Proprietário' : 'Suporte'})</div>
         <NavLink to="/admin" end>Clientes</NavLink>
         <NavLink to="/admin/auditoria">Auditoria</NavLink>
+        <NavLink to="/admin/equipe">Equipe do painel</NavLink>
         <div className="spacer" />
         <ThemeToggle />
         <button className="secondary" onClick={async () => { await api('/platform/auth/logout', { method: 'POST' }).catch(() => {}); nav('/admin/login'); }}>Sair</button>

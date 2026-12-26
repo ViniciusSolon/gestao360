@@ -82,6 +82,15 @@ export const templates = {
 <p>O link vale por 1 hora e pode ser usado uma única vez. Para concluir, tenha em mãos o app autenticador ou um código de recuperação. Se não foi você, ignore este e-mail e avise a equipe: sua senha atual continua valendo.</p>`,
     };
   },
+  platformInvite(p: { name: string; url: string; role: string; invitedBy: string | null; reset: boolean }): Omit<EmailMessage, 'to'> {
+    return {
+      subject: p.reset ? 'Refaça seu acesso ao painel — Lever 360' : 'Convite para o painel da plataforma — Lever 360',
+      html: html`<p>Olá, ${p.name}!</p>
+<p>${p.reset ? 'Seu acesso ao painel da plataforma Lever 360 foi refeito' : 'Você foi convidado para o painel da plataforma Lever 360'}${p.invitedBy ? ` por ${p.invitedBy}` : ''}, com o cargo <strong>${p.role}</strong>.</p>
+<p><a href="${p.url}">Ativar meu acesso</a></p>
+<p>No link você cria a senha e cadastra o app autenticador (Google Authenticator, Authy, 1Password…), que é obrigatório para entrar no painel. O link vale por 48 horas e pode ser usado uma única vez. Se você não esperava este e-mail, ignore.</p>`,
+    };
+  },
   subscriptionActive(p: { tenantName: string; planName: string }): Omit<EmailMessage, 'to'> {
     return {
       subject: 'Assinatura ativada',

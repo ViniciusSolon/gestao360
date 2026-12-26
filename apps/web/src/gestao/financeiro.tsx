@@ -292,11 +292,14 @@ export function FinPayDialog({ kind, t, today, onClose, onSaved }: { kind: Kind;
   const [value, setValue] = useState(centsToInput(t.open_cents));
   const [paidOn, setPaidOn] = useState(today);
   const [note, setNote] = useState('');
+  // conta onde o dinheiro entrou/saiu (fluxo de caixa); começa na conta do título
+  const [accountId, setAccountId] = useState(t.account_id ?? '');
+  const accounts = (useFinOptions().data?.items ?? []).filter((o) => o.kind === 'account' && (o.active || o.id === t.account_id));
   const cents = toCents(value);
   const valid = Number.isFinite(cents) && cents > 0 && cents <= t.open_cents;
   const verb = kind === 'receitas' ? 'recebido' : 'pago';
   const save = useSubmit(async () => {
-    await api(`/finance/${kind}/${t.id}/payments`, { method: 'POST', body: { amountCents: cents, paidOn, note: note || null } });
+    await api(`/finance/${kind}/${t.id}/payments`, { method: 'POST', body: { amountCents: cents, paidOn, note: note || null, accountId: accountId || null } });
     onSaved();
   });
   return (
@@ -318,6 +321,13 @@ export function FinPayDialog({ kind, t, today, onClose, onSaved }: { kind: Kind;
         <label className="stack" style={{ gap: '.25rem' }}>
           <span>Data do pagamento</span>
           <input type="date" required max={today} value={paidOn} onChange={(e) => setPaidOn(e.target.value)} />
+        </label>
+        <label className="stack" style={{ gap: '.25rem' }}>
+          <span>{kind === 'receitas' ? 'Conta onde entrou' : 'Conta de onde saiu'}</span>
+          <select value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+            <option value="">Sem conta</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
         </label>
         <label className="stack" style={{ gap: '.25rem' }}>
           <span>Observação (opcional)</span>

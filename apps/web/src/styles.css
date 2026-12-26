@@ -2429,3 +2429,16 @@ a.pe-st:hover { border-color: var(--primary); }
   .fc-table th, .fc-table td { padding: .4rem .35rem; font-size: .78rem; }
   .fc-table .fc-net { display: none; }
 }
+
+/* ── Painel › Equipe e ativação do convite ─────────────────────────────────── */
+.eq-help { gap: .4rem; font-size: .9rem; }
+.eq-roles { border: 1px solid var(--border); border-radius: 10px; padding: .5rem .8rem; margin: 0; }
+.eq-roles legend { font-size: .85rem; padding: 0 .3rem; }
+.eq-roles input { width: auto; }
+.eq-ok { padding: .55rem .85rem; border-radius: 10px; background: var(--ok-bg); color: var(--ok-fg); }
+.conv { max-width: 460px; }
+.conv-step { font-size: .95rem; margin: .4rem 0 0; }
+.conv-qr { display: block; margin: 0 auto; border-radius: 8px; background: #fff; padding: 6px; }
+.conv-secret { display: block; margin-top: .4rem; font-size: .95rem; letter-spacing: .04em; word-break: break-all; }
+.conv-codes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
+.conv-codes code { display: block; text-align: center; padding: .35rem; border: 1px dashed var(--border); border-radius: 6px; font-size: .95rem; }

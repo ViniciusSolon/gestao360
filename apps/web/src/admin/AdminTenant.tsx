@@ -89,7 +89,7 @@ export function AdminTenant() {
 
       <h2>Usuários</h2>
       <table><thead><tr><th>Nome</th><th>E-mail</th><th>Papel</th><th>Ativo</th></tr></thead>
-        <tbody>{data.users.map((u: any) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{u.role}</td><td>{u.active ? 'sim' : 'não'}</td></tr>)}</tbody></table>
+        <tbody>{data.users.map((u: any) => <tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td>{({ owner: 'Proprietário da empresa', admin: 'Administrador', manager: 'Gerente', seller: 'Vendedor' } as Record<string, string>)[u.role] ?? u.role}</td><td>{u.active ? 'sim' : 'não'}</td></tr>)}</tbody></table>
       <h2>Auditoria recente</h2>
       <table><tbody>{data.audit.map((a: any, i: number) => <tr key={i}><td>{dateTimeBR(a.created_at)}</td><td>{a.actor_type}</td><td>{a.action}</td></tr>)}</tbody></table>
     </div>

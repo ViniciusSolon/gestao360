@@ -15,7 +15,7 @@ export function AdminForgotPassword() {
   return (
     <div className="auth card admin">
       <h1>Esqueci minha senha</h1>
-      <p className="muted">Painel da plataforma: acesso restrito à equipe interna.</p>
+      <p className="muted">Painel da plataforma: só para Proprietários. Conta de Suporte? Peça a um Proprietário para refazer seu acesso em Equipe do painel.</p>
       {sent ? (
         <div className="stack">
           <p>{sent}</p>
@@ -26,7 +26,7 @@ export function AdminForgotPassword() {
         </div>
       ) : (
         <form className="stack" onSubmit={submit.run}>
-          <p className="muted" style={{ margin: 0 }}>Informe o e-mail de administrador. Vamos mandar um link para você criar uma nova senha.</p>
+          <p className="muted" style={{ margin: 0 }}>Informe o e-mail da sua conta do painel (não o da empresa cliente). Vamos mandar um link para você criar uma nova senha.</p>
           <label>E-mail<input required type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} /></label>
           {submit.error && <div className="error">{submit.error}</div>}
           <button disabled={submit.busy}>{submit.busy ? 'Enviando…' : 'Enviar link'}</button>

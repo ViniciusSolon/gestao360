@@ -18,6 +18,7 @@ import { idParam, params } from './common.js';
 import { secretHint, sealSecret } from '../lib/secretbox.js';
 import { requireChannelKey } from './channels.js';
 import { enqueue } from '../jobs/queue.js';
+import { platformTeamRoutes } from './platform-equipe.js';
 
 /**
  * Painel da PLATAFORMA (nossa equipe controlando os clientes).
@@ -85,7 +86,7 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
     const ok = await verifyPassword(b.password, admin?.password_hash ?? null);
     if (!admin || !ok || !admin.active) throw unauthorized('E-mail ou senha inválidos');
     if (!admin.totp_secret_enc) {
-      throw forbidden('MFA não configurado para este administrador. Peça para rodar platform:create-admin novamente.');
+      throw forbidden('Conta do painel ainda não ativada. Use o link do convite enviado por e-mail.');
     }
     const challenge = newToken();
     await db.platform.query('INSERT INTO platform_login_challenges (token_hash, admin_id, expires_at) VALUES ($1, $2, $3)', [
@@ -152,12 +153,13 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
   // ------------------------------------------------------------ Esqueci minha senha
   const RESET_TTL_MS = 60 * 60 * 1000;
   const MAX_RESET_ATTEMPTS = 5;
-  const FORGOT_OK = { ok: true, message: 'Se este e-mail for de um administrador ativo, enviamos um link para criar uma nova senha. Confira a caixa de entrada e o spam.' };
+  const FORGOT_OK = { ok: true, message: 'Se este e-mail for de um Proprietário ativo do painel, enviamos um link para criar uma nova senha. Confira a caixa de entrada e o spam.' };
   const resetToken = z.string().min(20).max(200);
   const maskEmail = (e: string) => { const [u, d] = e.split('@'); return `${u.slice(0, 2)}${'•'.repeat(Math.max(3, u.length - 2))}@${d}`; };
   const resetLookup = async (token: string) => (await db.platform.query(
     `SELECT r.id, r.admin_id, a.name, a.email FROM platform_password_resets r JOIN platform_admins a ON a.id = r.admin_id
-      WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now() AND r.attempts < $2 AND a.active AND a.totp_secret_enc IS NOT NULL`,
+      WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now() AND r.attempts < $2 AND a.active AND a.totp_secret_enc IS NOT NULL
+        AND a.role = 'superadmin'`,
     [sha256(token), MAX_RESET_ATTEMPTS],
   )).rows[0] as { id: string; admin_id: string; name: string; email: string } | undefined;
   const resetGone = () => gone('Link inválido, vencido ou já usado. Peça um novo em "Esqueci minha senha".');
@@ -170,7 +172,8 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
       { key: `platform-pw-forgot:email:${b.email}`, max: 3, windowSeconds: 3600 },
     ]);
     await db.withPlatform(async (c) => {
-      const admin = (await c.query('SELECT id, name, email FROM platform_admins WHERE lower(email) = $1 AND active AND totp_secret_enc IS NOT NULL', [b.email])).rows[0];
+      // Suporte não recupera sozinho: quem refaz o acesso dele é o Proprietário (Equipe do painel)
+      const admin = (await c.query(`SELECT id, name, email FROM platform_admins WHERE lower(email) = $1 AND active AND totp_secret_enc IS NOT NULL AND role = 'superadmin'`, [b.email])).rows[0];
       if (!admin) return;
       // só o link mais recente vale
       await c.query('UPDATE platform_password_resets SET used_at = now() WHERE admin_id = $1 AND used_at IS NULL', [admin.id]);
@@ -211,8 +214,8 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
     const pwHash = await hashPassword(b.password);
     const fail = () => unauthorized('Código inválido. Confira o app autenticador ou use um código de recuperação.');
     await db.withPlatform(async (c) => {
-      const admin = (await c.query('SELECT id, active, totp_secret_enc FROM platform_admins WHERE id = $1', [r.admin_id])).rows[0];
-      if (!admin?.active || !admin.totp_secret_enc) throw resetGone();
+      const admin = (await c.query('SELECT id, active, role, totp_secret_enc FROM platform_admins WHERE id = $1', [r.admin_id])).rows[0];
+      if (!admin?.active || !admin.totp_secret_enc || admin.role !== 'superadmin') throw resetGone();
       let used: 'totp' | 'recovery';
       if (b.code) {
         const step = verifyTotp(decryptSecret(admin.totp_secret_enc, config.PLATFORM_MFA_KEY!), b.code);
@@ -236,6 +239,8 @@ export async function platformRoutes(app: FastifyInstance, deps: Deps) {
     });
     return { ok: true };
   });
+
+  await platformTeamRoutes(app, deps, { pre, preWrite, loginLimits });
 
   app.post('/auth/logout', pre, async (req, reply) => {
     await db.platform.query('DELETE FROM platform_sessions WHERE token_hash = $1', [sha256(req.cookies[names.platform]!)]);

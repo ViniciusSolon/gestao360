@@ -23,6 +23,7 @@ import { orderNfeRoutes } from './modules/order-nfe.js';
 import { fiscalRoutes } from './modules/fiscal.js';
 import { stockRoutes } from './modules/stock.js';
 import { stockLevelRoutes } from './modules/stock-levels.js';
+import { stockDashboardRoutes } from './modules/stock-dashboard.js';
 import { gestaoProductRoutes } from './modules/gestao-products.js';
 import { migracoesRoutes } from './modules/migracoes.js';
 import { dashboardRoutes } from './modules/dashboard.js';
@@ -124,6 +125,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await fiscalRoutes(api, deps);
         await stockRoutes(api, deps);
         await stockLevelRoutes(api, deps);
+        await stockDashboardRoutes(api, deps);
         await gestaoProductRoutes(api, deps);
         await migracoesRoutes(api, deps);
         await dashboardRoutes(api, deps);

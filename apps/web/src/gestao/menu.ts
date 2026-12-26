@@ -62,6 +62,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
   ] },
   { key: 'produtos', label: 'Produtos', icon: '📦', items: [
     { key: 'produtos.produtos', label: 'Produtos', path: 'produtos/produtos', plano: 'Starter', desc: 'Produtos com estoque, custo e dados fiscais.', integra: 'Mesmo cadastro de Produtos do CRM.' },
+    { key: 'produtos.painel', label: 'Painel do estoque', path: 'produtos/painel', plano: 'Starter', desc: 'Valor em estoque, giro, curva ABC, entradas × saídas, reposição e ruptura.', integra: 'Usa os indicadores (EA, SC, ED, EM, NP/NC) e as movimentações de Produtos.' },
     { key: 'produtos.ncm', label: 'NCM', path: 'produtos/ncm', plano: 'Essencial', desc: 'Tabela NCM e tributação por produto.' },
     { key: 'produtos.lotes', label: 'Lotes', path: 'produtos/lotes', plano: 'Essencial', desc: 'Controle de lote e validade.' },
     { key: 'produtos.categorias', label: 'Categoria e Marcações', path: 'produtos/categorias', plano: 'Starter', desc: 'Categorias, marcas e margens de preço.' },

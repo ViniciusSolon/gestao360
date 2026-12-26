@@ -38,13 +38,16 @@ export const productImage = (p: { id: string; image_updated_at: string | null; p
 export function Produtos() {
   const [params, setParams] = useSearchParams();
   const openId = params.get('produto');
-  const [view, setView] = useState<'normal' | 'estoque'>(() => (localStorage.getItem('lever.produtos.view') === 'estoque' ? 'estoque' : 'normal'));
+  // ?nivel= (vindo do Painel do estoque): abre na visão Estoque com o filtro de indicadores
+  const nivel = params.get('nivel');
+  const levelFromUrl = (['below_min', 'committed', 'short'] as const).find((x) => x === nivel) ?? '';
+  const [view, setView] = useState<'normal' | 'estoque'>(() => (levelFromUrl || localStorage.getItem('lever.produtos.view') === 'estoque' ? 'estoque' : 'normal'));
   useEffect(() => localStorage.setItem('lever.produtos.view', view), [view]);
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 300); return () => clearTimeout(h); }, [q]);
-  const [f, setF] = useState<Filters>(NO_FILTERS);
-  const [showFilters, setShowFilters] = useState(false);
+  const [f, setF] = useState<Filters>(() => ({ ...NO_FILTERS, level: levelFromUrl }));
+  const [showFilters, setShowFilters] = useState(!!levelFromUrl);
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
   const [limit, setLimit] = useState(PAGE);
   const [sel, setSel] = useState<Set<string>>(new Set());

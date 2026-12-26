@@ -115,7 +115,7 @@ async function projected(c: Client, f: FinFilters, scenario: 'confirmed' | 'all'
 }
 
 /** Saldo das contas do filtro no fim de `asOf` (com filtro de categoria/centro, não há saldo: 0). */
-async function startBalance(c: Client, f: FinFilters, asOf: string) {
+export async function startBalance(c: Client, f: FinFilters, asOf: string) {
   if (f.categories?.length || f.centers?.length) return 0;
   const all = await accountBalances(c, asOf);
   const pick = all.filter((a) => !f.accounts?.length || (a.id ? f.accounts.includes(a.id) : f.accounts.includes('none')));

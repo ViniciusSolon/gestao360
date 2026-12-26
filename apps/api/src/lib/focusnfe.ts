@@ -16,7 +16,7 @@ export const FOCUS_BASE: Record<FocusEnv, string> = {
   producao: 'https://api.focusnfe.com.br',
 };
 
-export interface FocusRequest { env: FocusEnv; token: string; method: 'GET' | 'POST' | 'DELETE'; path: string; body?: unknown }
+export interface FocusRequest { env: FocusEnv; token: string; method: 'GET' | 'POST' | 'PUT' | 'DELETE'; path: string; body?: unknown }
 export interface FocusResponse { status: number; contentType: string; body: Buffer }
 
 export interface FocusTransport {
@@ -81,4 +81,76 @@ export function safeFocusPath(p: unknown): string | null {
   const path = p.startsWith(FOCUS_BASE.producao) ? p.slice(FOCUS_BASE.producao.length)
     : p.startsWith(FOCUS_BASE.homologacao) ? p.slice(FOCUS_BASE.homologacao.length) : p;
   return /^\/[A-Za-z0-9/_.-]{1,400}$/.test(path) && !path.includes('..') ? path : null;
+}
+
+// ---------------------------------------------------------------------------
+// Conta de revenda: cadastro das empresas emitentes (API de Empresas da Focus)
+//
+// Conforme a documentação da Focus (cópia arquivada; conferir com a Focus):
+//  - POST /v2/empresas cria, PUT /v2/empresas/ID altera, GET /v2/empresas/ID lê;
+//    só no endereço de produção, com o token da conta (revenda) no HTTP Basic;
+//  - corpo { ...campos } (a documentação também mostra o formato { empresa: {...} });
+//  - certificado em arquivo_certificado_base64 + senha_certificado;
+//  - a resposta traz id, token_producao, token_homologacao, certificado_valido_ate e
+//    certificado_cnpj;
+//  - POST /v2/hooks { cnpj, event: 'nfe', url, authorization } cria o aviso automático.
+// ---------------------------------------------------------------------------
+export interface FocusCompanyData {
+  legal_name: string; trade_name: string | null; cnpj: string; state_reg: string; city_reg: string | null;
+  tax_regime: number; email: string; phone: string; zip: string; street: string; street_number: string;
+  complement: string | null; district: string; city: string; uf: string; series: number; next_number: number | null;
+}
+
+/** Corpo do cadastro/alteração da empresa na Focus. O certificado só vai quando é enviado. */
+export function focusCompanyBody(d: FocusCompanyData, cert?: { base64: string; password: string }): Record<string, unknown> {
+  return {
+    nome: d.legal_name,
+    nome_fantasia: d.trade_name || d.legal_name,
+    cnpj: d.cnpj,
+    inscricao_estadual: d.state_reg,
+    ...(d.city_reg ? { inscricao_municipal: d.city_reg } : {}),
+    regime_tributario: String(d.tax_regime),
+    email: d.email,
+    telefone: d.phone,
+    cep: d.zip,
+    logradouro: d.street,
+    numero: d.street_number,
+    ...(d.complement ? { complemento: d.complement } : {}),
+    bairro: d.district,
+    municipio: d.city,
+    uf: d.uf,
+    habilita_nfe: true,
+    serie_nfe_producao: String(d.series),
+    serie_nfe_homologacao: String(d.series),
+    ...(d.next_number ? { proximo_numero_nfe_producao: String(d.next_number) } : {}),
+    // o certificado vale só para esta empresa (não altera filiais com a mesma raiz de CNPJ)
+    certificado_especifico: true,
+    ...(cert ? { arquivo_certificado_base64: cert.base64, senha_certificado: cert.password } : {}),
+  };
+}
+
+export interface FocusCompany {
+  id: string;
+  tokenProd: string | null;
+  tokenHomolog: string | null;
+  certValidUntil: Date | null;
+  certCnpj: string | null;
+}
+
+const tokenOf = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(v) ? v : null);
+
+/** Lê a resposta da API de Empresas (o que não vier no formato esperado vira null). */
+export function focusCompanyOf(j: Record<string, any>): FocusCompany | null {
+  const e = j && typeof j.empresa === 'object' && j.empresa ? j.empresa : j;
+  const id = e.id === undefined || e.id === null ? '' : String(e.id);
+  if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) return null;
+  const until = typeof e.certificado_valido_ate === 'string' ? new Date(e.certificado_valido_ate) : null;
+  const cnpj = typeof e.certificado_cnpj === 'string' ? e.certificado_cnpj.replace(/\D/g, '') : '';
+  return {
+    id,
+    tokenProd: tokenOf(e.token_producao),
+    tokenHomolog: tokenOf(e.token_homologacao),
+    certValidUntil: until && !Number.isNaN(until.getTime()) ? until : null,
+    certCnpj: /^[0-9]{14}$/.test(cnpj) ? cnpj : null,
+  };
 }

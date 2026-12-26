@@ -34,52 +34,81 @@ async function setEmission(c: Client, id: string, ref: string, status: 'processi
   );
 }
 
+/** Lê a resposta do emissor e grava no pedido (idempotente: só age se ainda está em processamento). */
+async function applyResult(deps: Deps, a: TenantAuth, id: string, ref: string, env: FocusEnv, httpStatus: number, j: Record<string, any>, via: 'user' | 'webhook' = 'user') {
+  return deps.db.withAuth(a, async (c) => {
+    const o = await loadOrder(c, id, true);
+    if (o.nf_ref !== ref || o.nf_emission !== 'processing') return;
+    if (httpStatus === 404) {
+      await setEmission(c, id, ref, 'error', 'A nota não chegou ao emissor. Confira os dados e emita de novo.');
+      return;
+    }
+    const st = String(j.status ?? '');
+    if (st === STATUS_PROCESSING || !st) return;
+    if (st === 'autorizado') {
+      const key = String(j.chave_nfe ?? '').replace(/\D/g, '');
+      const number = Number(j.numero);
+      const series = Number(j.serie);
+      if (!/^[0-9]{44}$/.test(key) || !nfKeyDigitOk(key) || !(number >= 1) || !(series >= 0)) {
+        await setEmission(c, id, ref, 'error', 'O emissor respondeu autorizado, mas sem uma chave de acesso válida. Consulte a nota no painel da Focus NFe.');
+        return;
+      }
+      const paths = { danfe: safeFocusPath(j.caminho_danfe), xml: safeFocusPath(j.caminho_xml_nota_fiscal) };
+      if (env === 'homologacao') {
+        await setEmission(c, id, ref, 'authorized',
+          `Nota de TESTE autorizada em homologação (nº ${number}, série ${series}) — sem valor fiscal. Nada foi lançado em Receitas; mude o emissor para produção para emitir a nota de verdade.`,
+          paths);
+        // conta do Lever: a primeira nota de teste autorizada libera a produção
+        await c.query("UPDATE tenant_fiscal SET homolog_ok_at = coalesce(homolog_ok_at, now()) WHERE mode = 'platform'");
+        await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_test_authorized', targetId: id, metadata: { number, series, via } });
+        return;
+      }
+      // primeiro o andamento (com a nota ainda pendente), depois o registro, que trava tudo
+      await setEmission(c, id, ref, 'authorized', null, paths);
+      const d = await detail(c, a, id);
+      const created = await registerIssued(c, a, o, d, { number, series, key, issuedOn: nowSaoPaulo().date });
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_authorized', targetId: id,
+        metadata: { number, series, receivables: created, via } });
+      return;
+    }
+    const reason = focusErrorText(j);
+    const msg = st === 'denegado' ? `Nota DENEGADA pela SEFAZ (o número foi usado e não pode ser reaproveitado). ${reason}`
+      : st === 'cancelado' ? 'A nota consta como cancelada no emissor.'
+      : `Nota rejeitada. ${reason}`;
+    await setEmission(c, id, ref, 'error', msg.slice(0, 2000));
+    await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_rejected', targetId: id, metadata: { status: st, status_sefaz: j.status_sefaz ?? null, via } });
+  });
+}
+
+/**
+ * Consulta a nota na Focus pela referência e grava o resultado. Usado pelo botão Atualizar e
+ * pelo aviso automático da Focus (que só serve de gatilho: a verdade vem desta consulta).
+ */
+export async function consultNfe(deps: Deps, a: TenantAuth, id: string, via: 'user' | 'webhook' = 'user') {
+  const key = requireFiscalKey(deps);
+  const { o, fiscal } = await deps.db.withAuth(a, async (c) => {
+    const o = await loadOrder(c, id);
+    const fiscal = o.nf_emission === 'processing' ? await loadFiscal(c, key) : null;
+    return { o, fiscal };
+  });
+  if (o.nf_emission !== 'processing') return;
+  if (!fiscal) throw new FiscalNotConfigured();
+  if (fiscal.mode === 'own' && fiscal.settings.environment !== o.nf_env) {
+    throw unprocessable('A nota foi enviada em outro ambiente do emissor. Volte o emissor para o ambiente de envio para consultar.', 'fiscal_env_changed');
+  }
+  const token = fiscal.tokenFor(o.nf_env);
+  if (!token) throw new FiscalNotConfigured('O emissor não tem o token do ambiente em que a nota foi enviada.');
+  let res;
+  try {
+    res = await focusOf(deps).send({ env: o.nf_env, token, method: 'GET', path: `/v2/nfe/${o.nf_ref}` });
+  } catch {
+    throw unprocessable('Não foi possível falar com o emissor agora. Tente de novo em instantes.', 'fiscal_unreachable');
+  }
+  if (res.status < 500) await applyResult(deps, a, id, o.nf_ref, o.nf_env, res.status, focusJson(res), via);
+}
+
 export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
   const { db } = deps;
-
-  /** Lê a resposta do emissor e grava no pedido (idempotente: só age se ainda está em processamento). */
-  async function applyResult(a: TenantAuth, id: string, ref: string, env: FocusEnv, httpStatus: number, j: Record<string, any>) {
-    return db.withAuth(a, async (c) => {
-      const o = await loadOrder(c, id, true);
-      if (o.nf_ref !== ref || o.nf_emission !== 'processing') return;
-      if (httpStatus === 404) {
-        await setEmission(c, id, ref, 'error', 'A nota não chegou ao emissor. Confira os dados e emita de novo.');
-        return;
-      }
-      const st = String(j.status ?? '');
-      if (st === STATUS_PROCESSING || !st) return;
-      if (st === 'autorizado') {
-        const key = String(j.chave_nfe ?? '').replace(/\D/g, '');
-        const number = Number(j.numero);
-        const series = Number(j.serie);
-        if (!/^[0-9]{44}$/.test(key) || !nfKeyDigitOk(key) || !(number >= 1) || !(series >= 0)) {
-          await setEmission(c, id, ref, 'error', 'O emissor respondeu autorizado, mas sem uma chave de acesso válida. Consulte a nota no painel da Focus NFe.');
-          return;
-        }
-        const paths = { danfe: safeFocusPath(j.caminho_danfe), xml: safeFocusPath(j.caminho_xml_nota_fiscal) };
-        if (env === 'homologacao') {
-          await setEmission(c, id, ref, 'authorized',
-            `Nota de TESTE autorizada em homologação (nº ${number}, série ${series}) — sem valor fiscal. Nada foi lançado em Receitas; mude o emissor para produção para emitir a nota de verdade.`,
-            paths);
-          await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_test_authorized', targetId: id, metadata: { number, series } });
-          return;
-        }
-        // primeiro o andamento (com a nota ainda pendente), depois o registro, que trava tudo
-        await setEmission(c, id, ref, 'authorized', null, paths);
-        const d = await detail(c, a, id);
-        const created = await registerIssued(c, a, o, d, { number, series, key, issuedOn: nowSaoPaulo().date });
-        await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_authorized', targetId: id,
-          metadata: { number, series, receivables: created } });
-        return;
-      }
-      const reason = focusErrorText(j);
-      const msg = st === 'denegado' ? `Nota DENEGADA pela SEFAZ (o número foi usado e não pode ser reaproveitado). ${reason}`
-        : st === 'cancelado' ? 'A nota consta como cancelada no emissor.'
-        : `Nota rejeitada. ${reason}`;
-      await setEmission(c, id, ref, 'error', msg.slice(0, 2000));
-      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_rejected', targetId: id, metadata: { status: st, status_sefaz: j.status_sefaz ?? null } });
-    });
-  }
 
   app.post('/orders/:id/nfe', { preHandler: guard(deps, 'manager') }, async (req) => {
     const a = authOf(req);
@@ -88,6 +117,11 @@ export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
     const sent = await db.withAuth(a, async (c) => {
       const fiscal = await loadFiscal(c, key);
       if (!fiscal) throw new FiscalNotConfigured();
+      const token = fiscal.tokenFor(fiscal.settings.environment);
+      if (!token) throw new FiscalNotConfigured('Envie o certificado digital A1 em Fiscal › Emissor de NF-e antes de emitir.');
+      if (fiscal.mode === 'platform' && fiscal.certValidUntil && new Date(fiscal.certValidUntil).getTime() <= Date.now()) {
+        throw unprocessable('O certificado digital da empresa venceu. Envie o certificado renovado em Fiscal › Emissor de NF-e.', 'cert_expired');
+      }
       const o = await loadOrder(c, id, true);
       if (o.nf_status === 'issued') throw conflict('Este pedido já tem nota registrada', 'already_issued');
       if (o.nf_emission === 'processing') throw conflict('A nota deste pedido já está em processamento no emissor', 'emission_processing');
@@ -107,12 +141,12 @@ export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
       const ref = `lv-${id.replace(/-/g, '')}-${attempts}`;
       await c.query(
         `UPDATE orders SET nf_emission = 'processing', nf_env = $2, nf_ref = $3, nf_attempts = $4, nf_message = NULL, nf_sent_at = now(),
-                nf_danfe_path = NULL, nf_xml_path = NULL, updated_at = now() WHERE id = $1`,
-        [id, fiscal.settings.environment, ref, attempts],
+                nf_danfe_path = NULL, nf_xml_path = NULL, nf_sent_by = $5, updated_at = now() WHERE id = $1`,
+        [id, fiscal.settings.environment, ref, attempts, a.userId],
       );
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.nfe_sent', targetId: id,
         metadata: { ref, environment: fiscal.settings.environment } });
-      return { ref, env: fiscal.settings.environment, token: fiscal.token, payload };
+      return { ref, env: fiscal.settings.environment, token, payload };
     });
 
     const focus = focusOf(deps);
@@ -122,7 +156,7 @@ export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
       if (res.status >= 400 && res.status < 500) {
         await db.withAuth(a, (c) => setEmission(c, id, sent.ref, 'error', `O emissor recusou a nota. ${focusErrorText(j)}`.slice(0, 2000)));
       } else if (res.status < 300 && j.status && j.status !== STATUS_PROCESSING) {
-        await applyResult(a, id, sent.ref, sent.env, res.status, j);
+        await applyResult(deps, a, id, sent.ref, sent.env, res.status, j);
       }
       // 5xx: fica em processamento; a consulta pela referência diz se chegou
     } catch {
@@ -134,26 +168,7 @@ export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/orders/:id/nfe/refresh', { preHandler: guard(deps, 'manager') }, async (req) => {
     const a = authOf(req);
     const { id } = params(idParam, req);
-    const key = requireFiscalKey(deps);
-    const st = await db.withAuth(a, async (c) => {
-      const o = await loadOrder(c, id);
-      const fiscal = o.nf_emission === 'processing' ? await loadFiscal(c, key) : null;
-      return { o, fiscal };
-    });
-    const { o, fiscal } = st;
-    if (o.nf_emission === 'processing') {
-      if (!fiscal) throw new FiscalNotConfigured();
-      if (fiscal.settings.environment !== o.nf_env) {
-        throw unprocessable('A nota foi enviada em outro ambiente do emissor. Volte o emissor para o ambiente de envio para consultar.', 'fiscal_env_changed');
-      }
-      let res;
-      try {
-        res = await focusOf(deps).send({ env: o.nf_env, token: fiscal.token, method: 'GET', path: `/v2/nfe/${o.nf_ref}` });
-      } catch {
-        throw unprocessable('Não foi possível falar com o emissor agora. Tente de novo em instantes.', 'fiscal_unreachable');
-      }
-      if (res.status < 500) await applyResult(a, id, o.nf_ref, o.nf_env, res.status, focusJson(res));
-    }
+    await consultNfe(deps, a, id);
     return db.withAuth(a, (c) => detail(c, a, id));
   });
 
@@ -165,10 +180,11 @@ export async function orderNfeRoutes(app: FastifyInstance, deps: Deps) {
       const { o, fiscal } = await db.withAuth(a, async (c) => ({ o: await loadOrder(c, id), fiscal: await loadFiscal(c, key) }));
       const path = kind === 'danfe' ? o.nf_danfe_path : o.nf_xml_path;
       if (!path || !o.nf_env) throw notFound('Arquivo da nota não disponível');
-      if (!fiscal) throw new FiscalNotConfigured();
+      const token = fiscal?.tokenFor(o.nf_env);
+      if (!token) throw new FiscalNotConfigured();
       let res;
       try {
-        res = await focusOf(deps).send({ env: o.nf_env, token: fiscal.token, method: 'GET', path });
+        res = await focusOf(deps).send({ env: o.nf_env, token, method: 'GET', path });
       } catch {
         throw unprocessable('Não foi possível baixar o arquivo do emissor agora.', 'fiscal_unreachable');
       }

@@ -113,6 +113,10 @@ const schema = z
         return v;
       }),
     APP_PUBLIC_URL: z.string().url().default('http://localhost:5173'),
+    /** Focus NFe, conta de revenda do Lever: cadastra as empresas emitentes (nunca emite). Só no .env da VPS. */
+    FOCUS_RESELLER_TOKEN: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(8).max(200).optional()),
+    /** Aviso automático da Focus (nota autorizada/rejeitada). Vazio = APP_PUBLIC_URL + /api/webhooks/focus; só https é cadastrado. */
+    FOCUS_WEBHOOK_URL: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().url().optional()),
     /** LeverAI (OpenAI): sem chave, a aba mostra "ainda não ativado" (a chave fica só no .env da VPS) */
     OPENAI_API_KEY: z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.string().min(20).optional()),
     /** Modelos baratos com ferramentas, em ordem de preferência (o 1º que a conta aceitar); trocável no .env */

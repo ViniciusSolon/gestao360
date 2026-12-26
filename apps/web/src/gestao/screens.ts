@@ -8,6 +8,8 @@ import { Produtos } from './telas/Produtos';
 import { Migracoes } from './telas/Migracoes';
 import { PainelEstoque } from './telas/PainelEstoque';
 import { Dre } from './telas/Dre';
+import { FluxoCaixa } from './telas/FluxoCaixa';
+import { Resgates } from './telas/Resgates';
 
 /**
  * Telas já construídas do Lever Gestão, pela chave do menu (src/gestao/menu.ts).
@@ -19,6 +21,8 @@ export const GESTAO_SCREENS: Record<string, ComponentType> = {
   'financeiro.receitas': Receitas,
   'financeiro.despesas': Despesas,
   'financeiro.dre': Dre,
+  'financeiro.fluxo': FluxoCaixa,
+  'financeiro.resgates': Resgates,
   'fiscal.emissor': EmissorNfe,
   'produtos.produtos': Produtos,
   'produtos.painel': PainelEstoque,

@@ -101,6 +101,7 @@ function fromDb(e: unknown): never {
   if (code === '42501') throw forbidden('Seu cargo não pode lançar, alterar ou dar baixa em títulos. O administrador libera em Organização › Gestão de acesso.');
   if (code === 'P0002') throw notFound('Título não encontrado');
   if (code === '55000') throw conflict(msg === 'título com pagamento não muda de valor' ? 'Título com pagamento registrado não pode mudar de valor' : 'O título não está em aberto', 'not_open');
+  if (code === '22023' && msg === 'conta financeira inválida') throw unprocessable('Conta financeira inválida', 'account_invalid');
   if (code === '22023') throw unprocessable(msg === 'data de pagamento inválida' ? 'Data de pagamento inválida (não pode ser no futuro)' : 'Valor maior que o saldo do título', 'invalid_amount');
   throw e;
 }
@@ -185,7 +186,7 @@ async function checkSeller(c: Client, sellerId: string | null | undefined) {
   if (sellerId && !(await c.query('SELECT 1 FROM users WHERE id = $1', [sellerId])).rowCount) throw unprocessable('Vendedor não encontrado', 'invalid_seller');
 }
 
-async function mustBeFinance(c: Client) {
+export async function mustBeFinance(c: Client) {
   if (!(await canSetCredit(c))) throw forbidden('Seu cargo pode ver, mas não lançar títulos. O administrador libera em Organização › Gestão de acesso.');
 }
 
@@ -469,11 +470,13 @@ export async function financeRoutes(app: FastifyInstance, deps: Deps) {
       amountCents: z.number().int().min(1).max(100_000_000_000),
       paidOn: isoDate.optional(),
       note: optionalText(300),
+      // conta onde o dinheiro entrou/saiu; sem ela, vale a conta do título
+      accountId: z.string().uuid().nullish(),
     }).parse(req.body);
     const row = await db.withAuth(a, async (c) => {
       await mustBeFinance(c);
       await c.query('SAVEPOINT fin_pay');
-      const r = await c.query(`SELECT id, status, paid_cents, amount_cents, paid_on::text AS paid_on FROM ${K.settle}($1, $2, $3, $4)`, [id, b.amountCents, b.paidOn ?? todaySP(), b.note])
+      const r = await c.query(`SELECT id, status, paid_cents, amount_cents, paid_on::text AS paid_on FROM ${K.settle}($1, $2, $3, $4, $5)`, [id, b.amountCents, b.paidOn ?? todaySP(), b.note, b.accountId ?? null])
         .then((x) => x.rows[0], async (e) => { await c.query('ROLLBACK TO SAVEPOINT fin_pay'); fromDb(e); });
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: `${K.audit}.settled`, targetId: id, metadata: { amountCents: b.amountCents } });
       return { ...r, paid_cents: Number(r.paid_cents), amount_cents: Number(r.amount_cents) };

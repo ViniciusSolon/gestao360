@@ -31,6 +31,7 @@ import { audit } from '../lib/limits.js';
 import { todaySP } from '../lib/carteira.js';
 import { seedOptions } from './finance.js';
 import { guard } from './common.js';
+import { accountBalances, idList, PAY, Params, REC, titleWhere, type FinFilters } from '../lib/fin-filtros.js';
 
 export const IN_GROUPS = ['revenue', 'financial_in', 'other_in', 'outside'] as const;
 export const OUT_GROUPS = ['deduction', 'cogs', 'opex', 'financial_out', 'other_out', 'income_tax', 'outside'] as const;
@@ -66,17 +67,62 @@ const LAYOUT: ({ group: Exclude<Group, 'outside'>; sign: 1 | -1 } | { total: str
   { total: 'net_income', label: 'Lucro líquido' },
 ];
 
-const zeros = () => Array.from({ length: 12 }, () => 0);
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
 
 interface Child { id: string; name: string; values: number[]; total: number }
 interface Line { key: string; label: string; kind: 'group' | 'total'; values: number[]; total: number; children: Child[] }
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), 'Data inválida');
+export type Totalization = 'day' | 'month' | 'quarter' | 'year';
+/** Data padrão: lançamento (competência), vencimento ou pagamento (caixa). */
+type Basis = 'issue' | 'due' | 'paid';
+
 const query = z.object({
   year: z.coerce.number().int().min(2000).max(2100).optional(),
+  from: isoDate.optional(),
+  to: isoDate.optional(),
+  totalization: z.enum(['day', 'month', 'quarter', 'year']).default('month'),
+  basis: z.enum(['issue', 'due', 'paid']).optional(),
+  // compatível com a primeira versão: competência = lançamento, caixa = pagamento
   regime: z.enum(['accrual', 'cash']).default('accrual'),
   center: z.string().uuid().optional(),
-});
+  accounts: idList, categories: idList, centers: idList, sellers: idList, methods: idList,
+}).refine((q) => !q.from === !q.to, { message: 'Informe o período completo', path: ['to'] })
+  .refine((q) => !q.from || q.from <= q.to!, { message: 'O fim do período vem antes do início', path: ['to'] });
+
+const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+export interface Column { key: string; label: string; from: string; to: string }
+
+/** Colunas do período (no máximo 62); null se passar disso. */
+export function buildColumns(from: string, to: string, tot: Totalization): Column[] | null {
+  const cols: Column[] = [];
+  const iso = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
+  let [y, m, d] = from.split('-').map(Number);
+  m -= 1;
+  while (cols.length <= 62) {
+    let start: string; let end: string; let key: string; let label: string;
+    if (tot === 'day') {
+      start = end = iso(y, m, d); key = start; label = `${start.slice(8)}/${start.slice(5, 7)}`;
+      d += 1;
+    } else if (tot === 'month') {
+      start = iso(y, m, 1); end = iso(y, m + 1, 0); key = start.slice(0, 7); label = `${MONTHS[m]}/${String(y).slice(2)}`;
+      m += 1;
+    } else if (tot === 'quarter') {
+      const q = Math.floor(m / 3);
+      start = iso(y, q * 3, 1); end = iso(y, q * 3 + 3, 0); key = `${y}-T${q + 1}`; label = `${q + 1}º tri/${String(y).slice(2)}`;
+      m = q * 3 + 3;
+    } else {
+      start = iso(y, 0, 1); end = iso(y, 11, 31); key = String(y); label = String(y);
+      y += 1; m = 0;
+    }
+    if (m > 11) { y += Math.floor(m / 12); m %= 12; }
+    if (start > to) break;
+    cols.push({ key, label, from: start < from ? from : start, to: end > to ? to : end });
+    if (tot === 'day') { const n = new Date(Date.UTC(y, m, d)); y = n.getUTCFullYear(); m = n.getUTCMonth(); d = n.getUTCDate(); }
+  }
+  return cols.length > 62 ? null : cols;
+}
+const colIndexer = (cols: Column[]) => (date: string) => cols.findIndex((c) => c.from <= date && date <= c.to);
 
 const settingsBody = z.object({
   cogsSource: z.enum(['stock', 'expenses']).optional(),
@@ -93,8 +139,19 @@ export async function dreRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/gestao/dre', { preHandler: guard(deps, 'manager') }, async (req) => {
     const a = authOf(req);
     const q = query.parse(req.query);
-    const year = q.year ?? Number(todaySP().slice(0, 4));
-    const center = q.center ?? null;
+    const year = q.year ?? Number((q.from ?? todaySP()).slice(0, 4));
+    const from = q.from ?? `${year}-01-01`;
+    const to = q.to ?? `${year}-12-31`;
+    const basis: Basis = q.basis ?? (q.regime === 'cash' ? 'paid' : 'issue');
+    const columns = buildColumns(from, to, q.totalization);
+    if (!columns) throw unprocessable('Período longo demais para essa totalização (até 62 colunas)', 'period_too_long');
+    const f: FinFilters = {
+      accounts: q.accounts, categories: q.categories, sellers: q.sellers, methods: q.methods,
+      centers: q.centers ?? (q.center ? [q.center] : undefined),
+    };
+    const N = columns.length;
+    const zeros = () => Array.from({ length: N }, () => 0);
+    const colOf = colIndexer(columns);
     return db.withAuth(a, async (c) => {
       await seedOptions(c, a.tenantId);
       const cogsSource = await cogsSourceOf(c);
@@ -106,75 +163,104 @@ export async function dreRoutes(app: FastifyInstance, deps: Deps) {
         return cat?.dre_group ?? (kind === 'in' ? 'revenue' : 'opex');
       };
 
-      // receitas e despesas por categoria e mês; desconto das receitas à parte (só na competência)
-      const rec = q.regime === 'accrual'
-        ? `SELECT coalesce(t.category_id, pr.pay_category_id) AS category_id,
-                  extract(month FROM coalesce(t.issue_date, o.nf_issued_on, (t.created_at AT TIME ZONE 'America/Sao_Paulo')::date))::int AS m,
+      // receitas e despesas por categoria e dia; desconto das receitas à parte (só por título, não na baixa)
+      const p = new Params();
+      const fromP = p.add(from); const toP = p.add(to);
+      const recDate = basis === 'due' ? 't.due_date'
+        : `coalesce(t.issue_date, o.nf_issued_on, (t.created_at AT TIME ZONE 'America/Sao_Paulo')::date)`;
+      const rec = basis === 'paid'
+        ? `SELECT ${REC.category} AS category_id, pp.paid_on::text AS d, sum(pp.amount_cents)::float8 AS gross, 0::float8 AS discount
+             FROM receivable_payments pp JOIN ${REC.from} ON t.id = pp.receivable_id
+            WHERE pp.paid_on BETWEEN ${fromP} AND ${toP} AND ${titleWhere(p, REC, f, `coalesce(pp.account_id, ${REC.account})`)}
+            GROUP BY 1, 2`
+        : `SELECT ${REC.category} AS category_id, ${recDate}::text AS d,
                   sum(t.amount_cents + t.deductions_cents)::float8 AS gross, sum(t.deductions_cents)::float8 AS discount
-             FROM receivables t
-             LEFT JOIN orders o ON o.id = t.order_id LEFT JOIN proposals pr ON pr.id = o.proposal_id
-            WHERE t.status <> 'canceled'
-              AND extract(year FROM coalesce(t.issue_date, o.nf_issued_on, (t.created_at AT TIME ZONE 'America/Sao_Paulo')::date)) = $1
-              AND ($2::uuid IS NULL OR coalesce(t.center_id, pr.pay_center_id) = $2)
-            GROUP BY 1, 2`
-        : `SELECT coalesce(t.category_id, pr.pay_category_id) AS category_id, extract(month FROM p.paid_on)::int AS m,
-                  sum(p.amount_cents)::float8 AS gross, 0::float8 AS discount
-             FROM receivable_payments p JOIN receivables t ON t.id = p.receivable_id
-             LEFT JOIN orders o ON o.id = t.order_id LEFT JOIN proposals pr ON pr.id = o.proposal_id
-            WHERE extract(year FROM p.paid_on) = $1 AND ($2::uuid IS NULL OR coalesce(t.center_id, pr.pay_center_id) = $2)
+             FROM ${REC.from}
+            WHERE t.status <> 'canceled' AND ${recDate} BETWEEN ${fromP} AND ${toP} AND ${titleWhere(p, REC, f)}
             GROUP BY 1, 2`;
-      const pay = q.regime === 'accrual'
-        ? `SELECT t.category_id, extract(month FROM t.issue_date)::int AS m, sum(t.amount_cents)::float8 AS amount
-             FROM payables t
-            WHERE t.status <> 'canceled' AND extract(year FROM t.issue_date) = $1 AND ($2::uuid IS NULL OR t.center_id = $2)
+      const recRows = (await c.query<{ category_id: string | null; d: string; gross: number; discount: number }>(rec, p.values)).rows;
+
+      const p2 = new Params();
+      const fromP2 = p2.add(from); const toP2 = p2.add(to);
+      const payDate = basis === 'due' ? 't.due_date' : 't.issue_date';
+      const pay = basis === 'paid'
+        ? `SELECT ${PAY.category} AS category_id, pp.paid_on::text AS d, sum(pp.amount_cents)::float8 AS amount
+             FROM payable_payments pp JOIN ${PAY.from} ON t.id = pp.payable_id
+            WHERE pp.paid_on BETWEEN ${fromP2} AND ${toP2} AND ${titleWhere(p2, PAY, f, `coalesce(pp.account_id, ${PAY.account})`)}
             GROUP BY 1, 2`
-        : `SELECT t.category_id, extract(month FROM p.paid_on)::int AS m, sum(p.amount_cents)::float8 AS amount
-             FROM payable_payments p JOIN payables t ON t.id = p.payable_id
-            WHERE extract(year FROM p.paid_on) = $1 AND ($2::uuid IS NULL OR t.center_id = $2)
+        : `SELECT ${PAY.category} AS category_id, ${payDate}::text AS d, sum(t.amount_cents)::float8 AS amount
+             FROM ${PAY.from}
+            WHERE t.status <> 'canceled' AND ${payDate} BETWEEN ${fromP2} AND ${toP2} AND ${titleWhere(p2, PAY, f)}
             GROUP BY 1, 2`;
-      const recRows = (await c.query<{ category_id: string | null; m: number; gross: number; discount: number }>(rec, [year, center])).rows;
-      const payRows = (await c.query<{ category_id: string | null; m: number; amount: number }>(pay, [year, center])).rows;
-      // custo das vendas pelo estoque: baixas de venda (nota do pedido) × custo atual do produto
-      const cogs = (await c.query<{ m: number; cost: number }>(
-        `SELECT extract(month FROM mv.created_at AT TIME ZONE 'America/Sao_Paulo')::int AS m,
-                coalesce(-sum(mv.quantity * pc.cost_cents), 0)::float8 AS cost
+      const payRows = (await c.query<{ category_id: string | null; d: string; amount: number }>(pay, p2.values)).rows;
+
+      // lançamentos avulsos de caixa (tarifa, sangria…): na data do lançamento, em qualquer data padrão
+      const cash = f.sellers?.length || f.methods?.length ? [] : await (async () => {
+        const p3 = new Params();
+        return (await c.query<{ direction: 'in' | 'out'; category_id: string | null; d: string; amount: number }>(
+          `SELECT e.direction, e.category_id, e.entry_date::text AS d, sum(e.amount_cents)::float8 AS amount
+             FROM cash_entries e
+            WHERE e.status = 'done' AND e.entry_date BETWEEN ${p3.add(from)} AND ${p3.add(to)}
+              AND ${p3.inList('e.account_id', f.accounts)} AND ${p3.inList('e.category_id', f.categories)} AND ${p3.inList('e.center_id', f.centers)}
+            GROUP BY 1, 2, 3`, p3.values,
+        )).rows;
+      })();
+
+      // custo das vendas pelo estoque: baixas de venda (nota do pedido) × custo atual do produto,
+      // no dia da venda; os filtros valem pela cobrança do pedido
+      const p4 = new Params();
+      const mvDate = `(mv.created_at AT TIME ZONE 'America/Sao_Paulo')::date`;
+      const cogsWhere = `mv.kind = 'sale' AND ${mvDate} BETWEEN ${p4.add(from)} AND ${p4.add(to)}
+            AND ${p4.inList('pr.pay_account_id', f.accounts)} AND ${p4.inList('pr.pay_category_id', f.categories)}
+            AND ${p4.inList('pr.pay_center_id', f.centers)} AND ${p4.inList('pr.owner_id', f.sellers)} AND ${p4.inList('pr.pay_method_id', f.methods)}`;
+      const cogs = (await c.query<{ d: string; cost: number }>(
+        `SELECT ${mvDate}::text AS d, coalesce(-sum(mv.quantity * pc.cost_cents), 0)::float8 AS cost
            FROM stock_movements mv
            LEFT JOIN product_costs pc ON pc.product_id = mv.product_id
            LEFT JOIN orders o ON o.id = mv.order_id LEFT JOIN proposals pr ON pr.id = o.proposal_id
-          WHERE mv.kind = 'sale' AND extract(year FROM mv.created_at AT TIME ZONE 'America/Sao_Paulo') = $1
-            AND ($2::uuid IS NULL OR pr.pay_center_id = $2)
-          GROUP BY 1`, [year, center],
+          WHERE ${cogsWhere}
+          GROUP BY 1`, p4.values,
       )).rows;
       const withoutCost = (await c.query<{ n: number }>(
         `SELECT count(DISTINCT mv.product_id)::int AS n FROM stock_movements mv
            LEFT JOIN product_costs pc ON pc.product_id = mv.product_id
            LEFT JOIN orders o ON o.id = mv.order_id LEFT JOIN proposals pr ON pr.id = o.proposal_id
-          WHERE mv.kind = 'sale' AND pc.cost_cents IS NULL AND extract(year FROM mv.created_at AT TIME ZONE 'America/Sao_Paulo') = $1
-            AND ($2::uuid IS NULL OR pr.pay_center_id = $2)`, [year, center],
+          WHERE pc.cost_cents IS NULL AND ${cogsWhere}`, p4.values,
       )).rows[0].n;
 
-      // monta as linhas: grupo → filhos (categoria ou linha especial) com 12 meses, valores com sinal
+      // monta as linhas: grupo → filhos (categoria ou linha especial) por coluna, valores com sinal
       const groups = new Map<Group, Map<string, Child>>();
-      const add = (g: Group, id: string, name: string, m: number, v: number) => {
-        if (!v) return;
+      const add = (g: Group, id: string, name: string, d: string, v: number) => {
+        const i = colOf(d);
+        if (!v || i < 0) return;
         if (!groups.has(g)) groups.set(g, new Map());
         const kids = groups.get(g)!;
         if (!kids.has(id)) kids.set(id, { id, name, values: zeros(), total: 0 });
-        kids.get(id)!.values[m - 1] += v;
+        kids.get(id)!.values[i] += v;
       };
       const catName = (id: string | null, fallback: string) => (id ? cats.find((x) => x.id === id)?.name ?? fallback : fallback);
-      for (const r of recRows) {
-        const g = groupOf('in', r.category_id);
-        add(g, r.category_id ?? 'in:none', catName(r.category_id, 'Vendas sem categoria'), r.m, r.gross);
-        if (r.discount) add('deduction', 'discount', 'Descontos concedidos', r.m, r.discount);
-      }
+      const addIn = (cat: string | null, d: string, gross: number, fallback: string) =>
+        add(groupOf('in', cat), cat ?? 'in:none', catName(cat, fallback), d, gross);
       // com o custo pelo estoque, as despesas da linha "custo" são compras para o estoque: fora do resultado
-      for (const r of payRows) {
-        let g = groupOf('out', r.category_id);
+      const addOut = (cat: string | null, d: string, amount: number, fallback: string) => {
+        let g = groupOf('out', cat);
         if (g === 'cogs' && cogsSource === 'stock') g = 'outside';
-        add(g === 'outside' ? 'outside' : g, (g === 'outside' ? 'out:' : '') + (r.category_id ?? 'out:none'), catName(r.category_id, 'Despesas sem categoria'), r.m, r.amount);
+        add(g, (g === 'outside' ? 'out:' : '') + (cat ?? 'out:none'), catName(cat, fallback), d, amount);
+      };
+      for (const r of recRows) {
+        addIn(r.category_id, r.d, r.gross, 'Vendas sem categoria');
+        if (r.discount) add('deduction', 'discount', 'Descontos concedidos', r.d, r.discount);
       }
-      if (cogsSource === 'stock') for (const r of cogs) add('cogs', 'stock', 'Custo dos produtos vendidos (estoque)', r.m, r.cost);
+      for (const r of payRows) addOut(r.category_id, r.d, r.amount, 'Despesas sem categoria');
+      // avulso sem categoria (sangria, suprimento) não é receita nem despesa: fica fora do resultado
+      for (const r of cash) {
+        if (r.direction === 'in') {
+          if (r.category_id) addIn(r.category_id, r.d, r.amount, '');
+          else add('outside', 'cash:in', 'Entradas avulsas sem categoria', r.d, r.amount);
+        } else if (r.category_id) addOut(r.category_id, r.d, r.amount, '');
+        else add('outside', 'out:cash:out', 'Saídas avulsas sem categoria', r.d, r.amount);
+      }
+      if (cogsSource === 'stock') for (const r of cogs) add('cogs', 'stock', 'Custo dos produtos vendidos (estoque)', r.d, r.cost);
 
       const lines: Line[] = [];
       const acc = zeros();
@@ -197,14 +283,31 @@ export async function dreRoutes(app: FastifyInstance, deps: Deps) {
         return { ...k, id: k.id.replace(/^out:/, ''), values, total: sum(values) };
       });
 
+      // opções dos filtros (contas com o saldo de hoje, como no extrato)
+      const opts = (await c.query<{ id: string; kind: string; name: string; active: boolean }>(
+        `SELECT id, kind, name, active FROM fin_options WHERE kind IN ('center', 'method') ORDER BY active DESC, lower(name)`,
+      )).rows;
+      const sellers = (await c.query<{ id: string; name: string; active: boolean }>(
+        'SELECT id, name, active FROM users ORDER BY active DESC, lower(name)',
+      )).rows;
+
       return {
-        year, regime: q.regime, center, cogsSource,
+        year, from, to, totalization: q.totalization, basis,
+        regime: basis === 'paid' ? 'cash' : 'accrual',
+        center: f.centers?.length === 1 ? f.centers[0] : null,
+        filters: f, columns, cogsSource,
         canManage: atLeast(a.role, 'manager'),
         lines, outside, productsWithoutCost: cogsSource === 'stock' ? withoutCost : 0,
         categories: cats.map((x) => ({
           id: x.id, kind: x.kind, name: x.name, active: x.active, group: x.dre_group,
           effective: x.dre_group ?? (x.kind === 'category_in' ? 'revenue' : 'opex'),
         })),
+        options: {
+          accounts: await accountBalances(c, todaySP()),
+          centers: opts.filter((o) => o.kind === 'center').map(({ kind: _k, ...o }) => o),
+          methods: opts.filter((o) => o.kind === 'method').map(({ kind: _k, ...o }) => o),
+          sellers,
+        },
         groups: { in: IN_GROUPS, out: OUT_GROUPS, labels: GROUP_LABEL },
       };
     });

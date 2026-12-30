@@ -21,13 +21,14 @@ CREATE TRIGGER proposals_value_lock BEFORE UPDATE ON proposals FOR EACH ROW EXEC
 -- (apagar a proposta inteira, feita pela plataforma) passa, porque vem de dentro de outro gatilho.
 CREATE FUNCTION proposal_items_lock() RETURNS trigger
 LANGUAGE plpgsql AS $$
-DECLARE st text;
+DECLARE st text; r proposal_items;
 BEGIN
-  IF pg_trigger_depth() > 1 THEN RETURN coalesce(NEW, OLD); END IF;
-  SELECT status INTO st FROM proposals WHERE tenant_id = coalesce(NEW, OLD).tenant_id AND id = coalesce(NEW, OLD).proposal_id;
+  IF TG_OP = 'DELETE' THEN r := OLD; ELSE r := NEW; END IF;
+  IF pg_trigger_depth() > 1 THEN RETURN r; END IF;
+  SELECT status INTO st FROM proposals WHERE tenant_id = r.tenant_id AND id = r.proposal_id;
   IF st IS NOT NULL AND st NOT IN ('draft', 'sent') THEN
     RAISE EXCEPTION 'proposta aceita ou recusada não muda mais' USING ERRCODE = '55000';
   END IF;
-  RETURN coalesce(NEW, OLD);
+  RETURN r;
 END $$;
 CREATE TRIGGER proposal_items_lock BEFORE INSERT OR DELETE ON proposal_items FOR EACH ROW EXECUTE FUNCTION proposal_items_lock();

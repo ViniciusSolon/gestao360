@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import './styles.css';
 import { SessionProvider } from './lib/session';
+import { SelectSearchHost } from './lib/selectSearch';
 import { PublicLayout } from './lib/company';
 import { AuthPage, ForgotPassword, ResetPassword } from './pages/Auth';
 import { Landing } from './pages/Landing';
@@ -23,7 +24,7 @@ import { Atendimento } from './pages/Atendimento';
 import { Gestao, Pessoal } from './pages/Pessoal';
 import { Products } from './pages/Products';
 import { LeadsRegistry } from './pages/LeadsRegistry';
-import { Proposals, ProposalNew, ProposalView } from './pages/Proposals';
+import { Proposals, ProposalEdit, ProposalNew, ProposalView } from './pages/Proposals';
 import { ProposalTemplate } from './pages/ProposalTemplate';
 import { Dashboard } from './pages/Dashboard';
 import { IndicadoresIndex, Marketing } from './pages/Marketing';
@@ -42,6 +43,7 @@ import { AdminConvite } from './admin/AdminConvite';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
+    <SelectSearchHost />
     <BrowserRouter>
       <Routes>
         <Route element={<PublicLayout />}>
@@ -98,6 +100,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="propostas/nova" element={<RequireFeature k="propostas"><ProposalNew /></RequireFeature>} />
           <Route path="propostas/modelo" element={<RequireFeature k="propostas"><ProposalTemplate /></RequireFeature>} />
           <Route path="propostas/:id" element={<RequireFeature k="propostas"><ProposalView /></RequireFeature>} />
+          <Route path="propostas/:id/editar" element={<RequireFeature k="propostas"><ProposalEdit /></RequireFeature>} />
           <Route path="equipe" element={<Navigate to="/app/organizacao/usuarios" replace />} />
           <Route path="organizacao" element={<OrgIndex />} />
           <Route path="organizacao/acesso" element={<AdminOnly><RequireFeature k="organizacao.acesso"><AccessAdmin /></RequireFeature></AdminOnly>} />

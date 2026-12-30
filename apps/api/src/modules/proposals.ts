@@ -55,6 +55,8 @@ const proposalPatch = z.object({
   expectedCloseDate: z.string().date().nullable().optional(),
   payment: paymentInput.optional(),
 });
+/** Edição completa (rascunho ou enviada): tudo da criação menos o lead. */
+const proposalEdit = proposalBody.omit({ leadId: true });
 const listQuery = z.object({
   leadId: z.string().uuid().optional(),
   status: z.enum(['draft', 'sent', 'accepted', 'rejected']).optional(),
@@ -75,6 +77,59 @@ async function resolveProposalOwner(c: Client, a: TenantAuth, requested: string 
   const u = (await c.query('SELECT 1 FROM users WHERE id = $1 AND active', [requested])).rowCount;
   if (!u) throw unprocessable('Responsável não encontrado ou inativo', 'invalid_owner');
   return requested;
+}
+
+type ItemIn = { productId: string; quantity: number; discountPercent: number };
+/**
+ * Preço dos itens. Produto que já estava na proposta mantém o preço e os impostos da época
+ * (mesmo se o cadastro mudou ou ele foi desativado); produto novo entra pelo cadastro atual, ativo.
+ */
+async function priceItems(c: Client, items: ItemIn[], discounts: number[], kept: Map<string, any> = new Map()) {
+  const ids = [...new Set(items.map((i) => i.productId))];
+  const prods = (
+    await c.query(`SELECT id, name, price_cents, tax_rate_bp, ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib, active
+                     FROM products WHERE id = ANY($1::uuid[])`, [ids])
+  ).rows;
+  const byId = new Map(prods.map((p) => [p.id, p]));
+  // CBS/IBS em 2026 são só informativos; a partir de 2027 somam (fica gravado no item)
+  const reformCharged = reformChargedAt();
+  const priced: PricedItem[] = items.map((it, idx) => {
+    const old = kept.get(it.productId);
+    if (old) {
+      return priceItem(
+        {
+          id: it.productId, name: old.description, priceCents: Number(old.unit_price_cents), taxRateBp: old.tax_rate_bp,
+          ipiBp: old.ipi_bp, icmsBp: old.icms_bp, pisCofinsBp: old.pis_cofins_bp, cbsBp: old.cbs_bp, ibsBp: old.ibs_bp, isBp: old.is_bp,
+        },
+        { productId: it.productId, quantity: it.quantity, discountBp: discounts[idx] },
+        { reformCharged: old.reform_charged },
+      );
+    }
+    const p = byId.get(it.productId);
+    if (!p || !p.active) throw unprocessable('Produto inexistente ou inativo', 'invalid_product');
+    return priceItem(
+      {
+        id: p.id, name: p.name, priceCents: Number(p.price_cents), taxRateBp: p.tax_rate_bp,
+        ipiBp: p.ipi_bp, icmsBp: p.icms_bp, pisCofinsBp: p.pis_cofins_bp, cbsBp: p.cbs_bp, ibsBp: p.ibs_bp, isBp: p.is_bp,
+      },
+      { productId: it.productId, quantity: it.quantity, discountBp: discounts[idx] },
+      { reformCharged },
+    );
+  });
+  const cclass = (id: string) => kept.get(id)?.cclass_trib ?? byId.get(id)?.cclass_trib ?? null;
+  return { priced, cclass };
+}
+
+async function insertItems(c: Client, tenantId: string, proposalId: string, priced: PricedItem[], cclass: (id: string) => string | null) {
+  for (const [i, it] of priced.entries()) {
+    await c.query(
+      `INSERT INTO proposal_items (tenant_id, proposal_id, product_id, description, quantity, unit_price_cents, discount_bp, tax_rate_bp, total_cents, position,
+                                   ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib, reform_charged)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+      [tenantId, proposalId, it.productId, it.description, it.quantity, it.unitPriceCents, it.discountBp, it.taxRateBp, it.totalCents, i,
+        it.ipiBp, it.icmsBp, it.pisCofinsBp, it.cbsBp, it.ibsBp, it.isBp, cclass(it.productId), it.reformCharged],
+    );
+  }
 }
 
 const brl = (cents: number | string) =>
@@ -138,26 +193,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
 
     const res = await idempotentTx(db, req, a, 'POST /proposals', async (c) => {
       await loadVisibleLead(c, a, b.leadId);
-      const ids = [...new Set(b.items.map((i) => i.productId))];
-      const prods = (
-        await c.query(`SELECT id, name, price_cents, tax_rate_bp, ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib
-                           FROM products WHERE id = ANY($1::uuid[]) AND active`, [ids])
-      ).rows;
-      const byId = new Map(prods.map((p) => [p.id, p]));
-      // CBS/IBS em 2026 são só informativos; a partir de 2027 somam (fica gravado no item)
-      const reformCharged = reformChargedAt();
-      const priced: PricedItem[] = b.items.map((it, idx) => {
-        const p = byId.get(it.productId);
-        if (!p) throw unprocessable('Produto inexistente ou inativo', 'invalid_product');
-        return priceItem(
-          {
-            id: p.id, name: p.name, priceCents: Number(p.price_cents), taxRateBp: p.tax_rate_bp,
-            ipiBp: p.ipi_bp, icmsBp: p.icms_bp, pisCofinsBp: p.pis_cofins_bp, cbsBp: p.cbs_bp, ibsBp: p.ibs_bp, isBp: p.is_bp,
-          },
-          { productId: it.productId, quantity: it.quantity, discountBp: discounts[idx] },
-          { reformCharged },
-        );
-      });
+      const { priced, cclass } = await priceItems(c, b.items, discounts);
       const t = sumTotals(priced, b.freightCents);
       const ownerId = await resolveProposalOwner(c, a, b.ownerId);
       const pay = b.payment ? await resolvePayment(c, b.payment) : null;
@@ -175,15 +211,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
         )
       ).rows[0];
       if (pay) await savePayment(c, p.id, { ...pay, payment_terms: b.paymentTerms ?? pay.payment_terms });
-      for (const [i, it] of priced.entries()) {
-        await c.query(
-          `INSERT INTO proposal_items (tenant_id, proposal_id, product_id, description, quantity, unit_price_cents, discount_bp, tax_rate_bp, total_cents, position,
-                                       ipi_bp, icms_bp, pis_cofins_bp, cbs_bp, ibs_bp, is_bp, cclass_trib, reform_charged)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-          [a.tenantId, p.id, it.productId, it.description, it.quantity, it.unitPriceCents, it.discountBp, it.taxRateBp, it.totalCents, i,
-            it.ipiBp, it.icmsBp, it.pisCofinsBp, it.cbsBp, it.ibsBp, it.isBp, byId.get(it.productId)?.cclass_trib ?? null, it.reformCharged],
-        );
-      }
+      await insertItems(c, a.tenantId, p.id, priced, cclass);
       await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'proposal_created',$4)`, [
         a.tenantId, b.leadId, a.userId, JSON.stringify({ proposalId: p.id, number, totalCents: t.totalCents }),
       ]);
@@ -249,6 +277,66 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       }
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'proposal.updated', targetType: 'proposal', targetId: id, metadata: b, ip: req.ip });
       return { ...r.rows[0], payment: await loadPayment(c, id) };
+    });
+  });
+
+  /**
+   * Editar a proposta já criada: itens, frete, validade, condição, responsável, temperatura,
+   * previsão e cobrança. Só em rascunho ou enviada (o banco também trava). Itens que já estavam
+   * mantêm o preço da época; o total é recalculado aqui, nunca vem do navegador.
+   */
+  app.put('/proposals/:id', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const b = proposalEdit.parse(req.body);
+    const discounts = b.items.map((i) => Math.round(i.discountPercent * 100));
+    return db.withAuth(a, async (c) => {
+      const p = await loadVisibleProposal(c, a, id, true);
+      if (p.status !== 'draft' && p.status !== 'sent') {
+        throw conflict(p.status === 'accepted' ? 'Proposta aceita já virou pedido e não pode ser editada' : 'Proposta recusada não pode ser editada', 'not_editable');
+      }
+      const old = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
+      const kept = new Map(old.map((i) => [i.product_id, i]));
+      // Desconto: o limite do papel vale para o que mudou; desconto que já estava (dado por um gerente) pode ficar
+      b.items.forEach((it, idx) => { if (kept.get(it.productId)?.discount_bp !== discounts[idx]) assertDiscountAllowed(a.role, discounts[idx]); });
+      const { priced, cclass } = await priceItems(c, b.items, discounts, kept);
+      const t = sumTotals(priced, b.freightCents);
+      const ownerId = b.ownerId === undefined ? p.owner_id : await resolveProposalOwner(c, a, b.ownerId);
+      if (ownerId !== p.owner_id && !atLeast(a.role, 'manager') && p.owner_id && p.owner_id !== a.userId) {
+        throw forbidden('Só gerentes trocam o responsável de propostas de outra pessoa');
+      }
+      const pay = b.payment ? await resolvePayment(c, b.payment, p) : null;
+      const mode = pay ? pay.pay_mode : p.pay_mode;
+      const occ = pay ? pay.pay_occurrence : p.pay_occurrence;
+      if (mode && !schedule(mode, occ, '2000-01-01', t.totalCents)) {
+        throw unprocessable('Valor da proposta menor que o número de parcelas', 'too_many_installments');
+      }
+      await c.query('DELETE FROM proposal_items WHERE proposal_id = $1', [id]);
+      await insertItems(c, a.tenantId, id, priced, cclass);
+      await c.query(
+        `UPDATE proposals SET subtotal_cents = $2, discount_cents = $3, tax_cents = $4, freight_cents = $5, total_cents = $6,
+                valid_until = $7, notes = $8, owner_id = $9,
+                temperature = CASE WHEN $10::boolean THEN $11 ELSE temperature END,
+                expected_close_date = CASE WHEN $12::boolean THEN $13::date ELSE expected_close_date END
+          WHERE id = $1`,
+        [id, t.subtotalCents, t.discountCents, t.taxCents, t.freightCents, t.totalCents, b.validUntil ?? null, b.notes ?? null, ownerId,
+          b.temperature !== undefined, b.temperature ?? null, b.expectedCloseDate !== undefined, b.expectedCloseDate ?? null],
+      );
+      if (pay) await savePayment(c, id, { ...pay, payment_terms: b.paymentTerms ?? pay.payment_terms });
+      else if ('paymentTerms' in (req.body as object)) {
+        await c.query('UPDATE proposals SET payment_terms = $2 WHERE id = $1', [id, b.paymentTerms ?? null]);
+      }
+      await c.query(`INSERT INTO lead_events (tenant_id, lead_id, user_id, type, data) VALUES ($1,$2,$3,'proposal_updated',$4)`, [
+        a.tenantId, p.lead_id, a.userId, JSON.stringify({ proposalId: id, number: p.number, fromCents: Number(p.total_cents), totalCents: t.totalCents }),
+      ]);
+      await audit(c, {
+        tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'proposal.edited', targetType: 'proposal', targetId: id, ip: req.ip,
+        metadata: { fromCents: Number(p.total_cents), totalCents: t.totalCents, items: b.items.length },
+      });
+      const items = (await c.query('SELECT * FROM proposal_items WHERE proposal_id = $1 ORDER BY position', [id])).rows;
+      const row = (await c.query('SELECT * FROM proposals WHERE id = $1', [id])).rows[0];
+      const { share_token: _t, ...rest } = row;
+      return { ...rest, items, taxes: taxSummary(items), payment: await loadPayment(c, id) };
     });
   });
 

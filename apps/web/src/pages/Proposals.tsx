@@ -5,6 +5,7 @@ import { Disponivel, qtyByProduct, useAvailability } from '../lib/disponivel';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
 import { useLostReason } from '../lib/lostReason';
+import { ProductPicker } from '../lib/ProductPicker';
 import { PaymentFields, draftBody, draftFrom, draftProblem, emptyDraft, type PaymentDraft, type PaymentView } from '../gestao/cobranca';
 import { dayBR } from '../gestao/financeiro';
 
@@ -70,7 +71,7 @@ export function Proposals() {
       </div>
       <div className="table-scroll">
         <table className="rtable">
-          <thead><tr><th>Nº</th><th>Cliente</th><th>Responsável</th><th>Situação</th><th>Temperatura</th><th>Previsão de fechamento</th><th>Criada em</th><th className="num">Total</th></tr></thead>
+          <thead><tr><th>Nº</th><th>Cliente</th><th>Responsável</th><th>Situação</th><th>Temperatura</th><th>Previsão de fechamento</th><th>Criada em</th><th className="num">Total</th><th><span className="sr-only">Ações</span></th></tr></thead>
           <tbody>
             {(data ?? []).map((p) => (
               <tr key={p.id}>
@@ -82,9 +83,14 @@ export function Proposals() {
                 <td data-label="Previsão">{dateBR(p.expected_close_date)}</td>
                 <td data-label="Criada em">{dateBR(p.created_at)}</td>
                 <td className="num cell-total">{brl(p.total_cents)}</td>
+                <td className="cell-actions">
+                  {(p.status === 'draft' || p.status === 'sent') && (
+                    <Link to={`/app/propostas/${p.id}/editar`} aria-label={`Editar proposta nº ${p.number}`}><button type="button" tabIndex={-1} className="secondary sm">✎ Editar</button></Link>
+                  )}
+                </td>
               </tr>
             ))}
-            {data && !data.length && <tr><td colSpan={8} className="muted">Nenhuma proposta com estes filtros.</td></tr>}
+            {data && !data.length && <tr><td colSpan={9} className="muted">Nenhuma proposta com estes filtros.</td></tr>}
           </tbody>
         </table>
         <LoadMore p={paged} shown={data?.length ?? 0} noun="propostas" />
@@ -115,28 +121,65 @@ function ProposalItems({ p }: { p: any }) {
 }
 
 export function ProposalNew() {
+  return <ProposalForm />;
+}
+
+/** Editar a proposta já criada (rascunho ou enviada). Aceita ou recusada só pode ser vista. */
+export function ProposalEdit() {
+  const { id } = useParams();
+  const { data: p, error } = useApi<any>(`/proposals/${id}`);
+  if (error) return <div className="error">{error.message}</div>;
+  if (!p) return <div className="muted">Carregando…</div>;
+  if (p.status !== 'draft' && p.status !== 'sent') {
+    return (
+      <div className="stack">
+        <h1>Proposta #{p.number}</h1>
+        <div className="info-box">{p.status === 'accepted' ? 'Esta proposta já foi aceita e virou pedido: os itens e valores não mudam mais.' : 'Esta proposta foi recusada e não pode ser editada. Crie uma nova proposta para o lead.'}</div>
+        <div><Link to={`/app/propostas/${p.id}`}>Voltar para a proposta</Link></div>
+      </div>
+    );
+  }
+  return <ProposalForm editing={p} />;
+}
+
+const dateOnly = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : '');
+const centsInput = (c: number | string | null | undefined) => (c ? (Number(c) / 100).toFixed(2).replace('.', ',') : '');
+const numInput = (v: number | string) => String(Number(v)).replace('.', ',');
+
+function ProposalForm({ editing }: { editing?: any }) {
   const [params] = useSearchParams();
   const nav = useNavigate();
   // Todos os leads (abertos primeiro); o lead vindo do card aparece sempre, mesmo ganho/perdido
   const leads = useApi<any[]>('/leads');
   const products = useApi<any[]>('/products?active=true');
-  const [leadId, setLeadId] = useState(params.get('leadId') ?? '');
-  const stageId = params.get('stageId');
-  const [items, setItems] = useState<Item[]>([{ productId: '', quantity: '1', discountPercent: '0' }]);
-  const [freight, setFreight] = useState('');
-  const [paymentTerms, setPaymentTerms] = useState('');
-  const [validUntil, setValidUntil] = useState('');
-  const [expectedClose, setExpectedClose] = useState('');
-  const [temperature, setTemperature] = useState('');
+  const [leadId, setLeadId] = useState(editing?.lead_id ?? params.get('leadId') ?? '');
+  const stageId = editing ? null : params.get('stageId');
+  const [items, setItems] = useState<Item[]>(
+    editing ? editing.items.map((i: any) => ({ productId: i.product_id, quantity: numInput(i.quantity), discountPercent: numInput(i.discount_bp / 100) }))
+      : [{ productId: '', quantity: '1', discountPercent: '0' }],
+  );
+  const [freight, setFreight] = useState(centsInput(editing?.freight_cents));
+  const [paymentTerms, setPaymentTerms] = useState(editing?.payment_terms ?? '');
+  const [validUntil, setValidUntil] = useState(dateOnly(editing?.valid_until));
+  const [expectedClose, setExpectedClose] = useState(dateOnly(editing?.expected_close_date));
+  const [temperature, setTemperature] = useState(editing?.temperature ?? '');
   const { me } = useSession();
-  const [ownerId, setOwnerId] = useState(me.user.id);
+  const [ownerId, setOwnerId] = useState(editing?.owner_id ?? me.user.id);
   const users = useApi<any[]>('/users');
   const idem = useIdempotencyKey();
-  const [pay, setPay] = useState<PaymentDraft>(emptyDraft);
+  const [pay, setPay] = useState<PaymentDraft>(() => (editing?.payment?.mode ? draftFrom(editing.payment) : emptyDraft()));
+
+  // Na edição, o produto que já estava na proposta fica com o preço e os impostos da época
+  const kept = useMemo(() => new Map<string, any>((editing?.items ?? []).map((i: any) => [i.product_id, { ...i, id: i.product_id, name: i.description, price_cents: i.unit_price_cents }])), [editing]);
+  const catalog = useMemo(() => {
+    const active = new Map((products.data ?? []).map((p) => [p.id, p]));
+    const fromProposal = [...kept.values()].map((k) => ({ ...k, sku: active.get(k.id)?.sku ?? '', note: 'preço da proposta' }));
+    return [...fromProposal, ...(products.data ?? []).filter((p) => !kept.has(p.id))];
+  }, [products.data, kept]);
 
   // Prévia apenas visual. O total oficial é recalculado no servidor com os preços do cadastro.
   const preview = useMemo(() => {
-    const byId = new Map((products.data ?? []).map((p) => [p.id, p]));
+    const byId = new Map(catalog.map((p) => [p.id, p]));
     return items.reduce((sum, it) => {
       const p = byId.get(it.productId);
       if (!p) return sum;
@@ -147,12 +190,30 @@ export function ProposalNew() {
       const addedBp = (p.tax_rate_bp ?? 0) + (p.ipi_bp ?? 0) + (reform ? (p.cbs_bp ?? 0) + (p.ibs_bp ?? 0) + (p.is_bp ?? 0) : 0);
       return sum + net * (1 + addedBp / 10000);
     }, freight ? toCents(freight) || 0 : 0);
-  }, [items, products.data, freight]);
+  }, [items, catalog, freight]);
 
   const submit = useSubmit(async (e: FormEvent) => {
     e.preventDefault();
     const payProblem = draftProblem(pay, Math.round(preview));
     if (payProblem) throw new Error(payProblem);
+    if (editing) {
+      await api(`/proposals/${editing.id}`, {
+        method: 'PUT',
+        body: {
+          items: items.map((i) => ({ productId: i.productId, quantity: Number(i.quantity.replace(',', '.')), discountPercent: Number(i.discountPercent.replace(',', '.') || 0) })),
+          freightCents: freight ? toCents(freight) : 0,
+          paymentTerms: paymentTerms || null,
+          ...(draftBody(pay) ? { payment: draftBody(pay) } : {}),
+          validUntil: validUntil || null,
+          notes: editing.notes ?? null,
+          expectedCloseDate: expectedClose || null,
+          temperature: temperature || null,
+          ownerId,
+        },
+      });
+      nav(`/app/propostas/${editing.id}`);
+      return;
+    }
     const p = await api('/proposals', {
       method: 'POST',
       idempotencyKey: idem.key(), // mesma chave em reenvios desta operação
@@ -186,18 +247,24 @@ export function ProposalNew() {
   const wanted = qtyByProduct(items.map((i) => ({ productId: i.productId, quantity: Number(i.quantity.replace(',', '.')) })));
   return (
     <form className="stack" onSubmit={submit.run}>
-      <h1>Nova proposta</h1>
+      <h1>{editing ? `Editar proposta #${editing.number}` : 'Nova proposta'}</h1>
       {stageId && <div className="info-box">📄 Ao salvar, esta proposta entra no funil como card na etapa para onde você arrastou o lead (marcada como enviada; em Ganho, como aceita).</div>}
-      <LeadPicker leads={leads.data} loading={leads.loading} leadId={leadId} onChange={setLeadId} fromCard={!!params.get('leadId')} />
+      {editing ? (
+        <div className="card stack" style={{ gap: '.35rem' }}>
+          <div><b>Lead:</b> <Link to={`/app/leads/${editing.lead_id}`}>{(leads.data ?? []).find((l) => l.id === editing.lead_id)?.name ?? 'Ver lead'}</Link></div>
+          {editing.status === 'sent' && <small className="muted">Esta proposta já foi enviada ao cliente. Depois de salvar, envie de novo para ele receber a versão atualizada.</small>}
+          <small className="muted">Os produtos que já estavam mantêm o preço da época; produtos novos entram com o preço atual do cadastro.</small>
+        </div>
+      ) : (
+        <LeadPicker leads={leads.data} loading={leads.loading} leadId={leadId} onChange={setLeadId} fromCard={!!params.get('leadId')} />
+      )}
       <div className="card stack">
         {items.map((it, i) => (
           <div key={i} className="form-grid">
-            <label>Produto
-              <select required value={it.productId} onChange={(e) => setItem(i, 'productId', e.target.value)}>
-                <option value="">Selecione…</option>
-                {(products.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.sku} — {p.name} ({brl(p.price_cents)})</option>)}
-              </select>
-            </label>
+            <div className="pp-field">
+              <span id={`pp-l-${i}`}>Produto</span>
+              <ProductPicker products={catalog} value={it.productId} onChange={(v) => setItem(i, 'productId', v)} required labelledBy={`pp-l-${i}`} />
+            </div>
             <label>Quantidade<input required inputMode="decimal" value={it.quantity} onChange={(e) => setItem(i, 'quantity', e.target.value)} />
               <Disponivel av={av} productId={it.productId} wanted={wanted.get(it.productId) ?? 0} />
             </label>
@@ -236,7 +303,10 @@ export function ProposalNew() {
       </section>
       <div className="muted">Prévia: {brl(Math.round(preview))} (o valor final é calculado pelo servidor)</div>
       {submit.error && <div className="error">{submit.error}</div>}
-      <div><button disabled={submit.busy}>{submit.busy ? 'Gerando…' : 'Gerar proposta'}</button></div>
+      <div className="row" style={{ gap: '.5rem' }}>
+        <button disabled={submit.busy}>{editing ? (submit.busy ? 'Salvando…' : 'Salvar alterações') : submit.busy ? 'Gerando…' : 'Gerar proposta'}</button>
+        {editing && <button type="button" className="secondary" onClick={() => nav(`/app/propostas/${editing.id}`)}>Cancelar</button>}
+      </div>
     </form>
   );
 }
@@ -265,6 +335,7 @@ export function ProposalView() {
         <div className="prop-actions">
           <div className="row">
             <a href={`/api/proposals/${p.id}/pdf`} target="_blank" rel="noopener"><button className="secondary">PDF</button></a>
+            {(p.status === 'draft' || p.status === 'sent') && <Link to={`/app/propostas/${p.id}/editar`}><button className="secondary">✎ Editar</button></Link>}
             {p.status === 'draft' && <button disabled={act.busy} onClick={() => act.run('send')}>Marcar como enviada</button>}
             {p.status === 'sent' && <><button disabled={act.busy} onClick={() => act.run('accept')}>Aceita</button><button className="danger" disabled={act.busy} onClick={() => act.run('reject')}>Recusada</button></>}
           </div>

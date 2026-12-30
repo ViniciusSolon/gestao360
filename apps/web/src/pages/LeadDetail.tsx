@@ -11,7 +11,7 @@ import { api, brl, CHANNELS, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, dateBR, d
 
 const EVENT_LABEL: Record<string, string> = {
   created: 'Lead criado', updated: 'Dados atualizados', stage_changed: 'Mudou de etapa', activity_created: 'Atividade criada',
-  activity_done: 'Atividade concluída', proposal_created: 'Proposta criada', proposal_accepted: 'Proposta aceita',
+  activity_done: 'Atividade concluída', proposal_created: 'Proposta criada', proposal_updated: 'Proposta editada', proposal_accepted: 'Proposta aceita',
   tags_changed: 'Etiquetas', conversation_closed: 'Atendimento finalizado', note: 'Nota',
 };
 

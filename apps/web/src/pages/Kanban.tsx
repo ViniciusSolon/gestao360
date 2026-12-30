@@ -322,6 +322,9 @@ function ProposalCardView({ c, moveTo }: { c: ProposalCard; moveTo?: ReactNode }
       {c.status === 'rejected' && c.lost_reason && <div className="s pc-lost" title={c.lost_reason}>Motivo: {c.lost_reason}</div>}
       <div className="lead-actions">
         <Link to={`/app/propostas/${c.id}`} className="lead-open" aria-label={`Abrir proposta nº ${c.number}`} draggable={false}>Abrir →</Link>
+        {(c.status === 'draft' || c.status === 'sent') && (
+          <Link to={`/app/propostas/${c.id}/editar`} className="lead-open lead-edit" aria-label={`Editar proposta nº ${c.number}`} title="Editar proposta" draggable={false}>✎</Link>
+        )}
         <StageAge at={c.stage_entered_at} />
         <WaButton phone={c.phone} name={c.lead_name} leadId={c.lead_id} compact className="card-wa" />
       </div>

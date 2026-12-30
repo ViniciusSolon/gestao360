@@ -4,7 +4,7 @@ import type { Deps } from '../deps.js';
 import { authOf, type TenantAuth } from '../auth/guards.js';
 import { atLeast } from '../auth/roles.js';
 import type { Client } from '../db/db.js';
-import { badRequest, notFound } from '../lib/errors.js';
+import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { guard, idParam, optionalText, params } from './common.js';
 
 /** Campos do produto SEM padrão (base da edição parcial). */
@@ -128,11 +128,14 @@ export async function productRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     const b = productPatch.parse(req.body);
+    // Descrição, NCM e link da foto: enviar o campo vazio (ou null) apaga; não enviar mantém
+    const sent = (k: string) => typeof req.body === 'object' && req.body !== null && k in req.body;
     return db.withAuth(a, async (c) => {
       const r = await c.query(
-        `UPDATE products SET sku = coalesce($2, sku), name = coalesce($3, name), description = coalesce($4, description),
-                price_cents = coalesce($5, price_cents), ncm = coalesce($6, ncm), tax_rate_bp = coalesce($7, tax_rate_bp),
-                photo_url = coalesce($8, photo_url), active = coalesce($9, active),
+        `UPDATE products SET sku = coalesce($2, sku), name = coalesce($3, name),
+                description = CASE WHEN $20::boolean THEN $4 ELSE description END,
+                price_cents = coalesce($5, price_cents), ncm = CASE WHEN $21::boolean THEN $6 ELSE ncm END, tax_rate_bp = coalesce($7, tax_rate_bp),
+                photo_url = CASE WHEN $22::boolean THEN $8 ELSE photo_url END, active = coalesce($9, active),
                 ipi_bp = coalesce($10, ipi_bp), icms_bp = coalesce($11, icms_bp), pis_cofins_bp = coalesce($12, pis_cofins_bp),
                 cbs_bp = coalesce($13, cbs_bp), ibs_bp = coalesce($14, ibs_bp), is_bp = coalesce($15, is_bp),
                 cclass_trib = CASE WHEN $16::boolean THEN $17 ELSE cclass_trib END,
@@ -140,8 +143,12 @@ export async function productRoutes(app: FastifyInstance, deps: Deps) {
           WHERE id = $1 RETURNING *`,
         [id, b.sku ?? null, b.name ?? null, b.description ?? null, b.priceCents ?? null, b.ncm ?? null, b.taxRateBp ?? null, b.photoUrl ?? null, b.active ?? null,
           b.ipiBp ?? null, b.icmsBp ?? null, b.pisCofinsBp ?? null, b.cbsBp ?? null, b.ibsBp ?? null, b.isBp ?? null,
-          b.cclassTrib !== undefined, b.cclassTrib ?? null, b.cstIbsCbs !== undefined, b.cstIbsCbs ?? null],
-      );
+          b.cclassTrib !== undefined, b.cclassTrib ?? null, b.cstIbsCbs !== undefined, b.cstIbsCbs ?? null,
+          sent('description'), sent('ncm'), sent('photoUrl')],
+      ).catch((e) => {
+        if ((e as { code?: string }).code === '23505') throw conflict('Já existe outro produto com este SKU', 'duplicate_sku');
+        throw e;
+      });
       if (!r.rowCount) throw notFound('Produto não encontrado');
       await saveCost(c, a, id, b.costCents);
       return { ...r.rows[0], cost_cents: await costOf(c, a, id) };

@@ -4,6 +4,7 @@ import { api, ApiError, brl, can, dateBR, formatCnpj, PROPOSAL_STATUS, TEMPERATU
 import { Disponivel, qtyByProduct, useAvailability } from '../lib/disponivel';
 import { LoadMore } from '../lib/LoadMore';
 import { useSession } from '../lib/session';
+import { useLostReason } from '../lib/lostReason';
 import { PaymentFields, draftBody, draftFrom, draftProblem, emptyDraft, type PaymentDraft, type PaymentView } from '../gestao/cobranca';
 import { dayBR } from '../gestao/financeiro';
 
@@ -244,8 +245,15 @@ export function ProposalView() {
   const { id } = useParams();
   const { data: p, reload, error } = useApi<any>(`/proposals/${id}`);
   const stageError = (useLocation().state as { stageError?: string } | null)?.stageError;
+  const [askLost, lostDialog] = useLostReason();
   const act = useSubmit(async (action: 'send' | 'accept' | 'reject') => {
-    await api(`/proposals/${id}/${action}`, { method: 'POST' });
+    let body: { lostReason: string } | undefined;
+    if (action === 'reject') {
+      const lostReason = await askLost({ title: `Proposta nº ${p?.number} recusada`, subtitle: p ? `Total ${brl(p.total_cents)}` : undefined, confirmLabel: 'Marcar como recusada' });
+      if (!lostReason) return;
+      body = { lostReason };
+    }
+    await api(`/proposals/${id}/${action}`, { method: 'POST', body });
     reload();
   });
   if (error) return <div className="error">{error.message}</div>;
@@ -263,7 +271,9 @@ export function ProposalView() {
           {(p.status === 'draft' || p.status === 'sent') && <SendButtons proposal={p} onSent={reload} />}
         </div>
       </div>
+      {lostDialog}
       {act.error && <div className="error">{act.error}</div>}
+      {p.status === 'rejected' && p.lost_reason && <div className="lost-reason-box"><b>Motivo da perda:</b> {p.lost_reason}</div>}
       {stageError && <div className="error" role="alert">A proposta foi criada, mas não entrou no funil: {stageError}</div>}
       <div><Link to={`/app/leads/${p.lead_id}`}>Ver lead</Link></div>
       <ProposalMeta proposal={p} onSaved={reload} />

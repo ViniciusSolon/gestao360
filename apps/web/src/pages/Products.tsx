@@ -4,7 +4,7 @@ import { useSession } from '../lib/session';
 import { useIsMobile } from '../lib/useMedia';
 
 interface Product {
-  id: string; sku: string; name: string; ncm: string | null; price_cents: string; tax_rate_bp: number;
+  id: string; sku: string; name: string; description: string | null; ncm: string | null; price_cents: string; tax_rate_bp: number;
   ipi_bp: number; icms_bp: number; pis_cofins_bp: number; cbs_bp: number; ibs_bp: number; is_bp: number;
   cclass_trib: string | null; cst_ibs_cbs: string | null;
   photo_url: string | null; image_updated_at: string | null; active: boolean;
@@ -167,6 +167,7 @@ export function Products() {
   });
   const toggle = async (p: Product) => { await api(`/products/${p.id}`, { method: 'PATCH', body: { active: !p.active } }); reload(); };
   const editable = can(me.user.role, 'manager');
+  const [editing, setEditing] = useState<Product | null>(null);
   const [q, setQ] = useState('');
   // Busca por nome ou SKU (sem diferenciar maiúsculas, acentos nem traços do SKU)
   const norm = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -219,12 +220,81 @@ export function Products() {
               <td className="cell-kicker">{p.sku}</td><td className="cell-main">{p.name}</td><td data-label="NCM">{p.ncm ?? '—'}</td>
               <td className="num" data-label="Preço">{brl(p.price_cents)}</td><td data-label="Impostos"><TaxCell p={p} editable={editable} onChanged={reload} /></td>
               {editable && <td className="num" data-label="Custo · margem"><CostCell p={p} onChanged={reload} /></td>}
-              <td data-label="Status">{editable ? <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button> : p.active ? 'Ativo' : 'Inativo'}</td>
+              <td data-label="Status">
+                {editable ? (
+                  <span className="row" style={{ gap: '.35rem', flexWrap: 'nowrap' }}>
+                    <button className="secondary" onClick={() => toggle(p)}>{p.active ? 'Ativo' : 'Inativo'}</button>
+                    <button type="button" className="secondary" aria-label={`Editar ${p.name}`} onClick={() => setEditing(p)}>✎ Editar</button>
+                  </span>
+                ) : p.active ? 'Ativo' : 'Inativo'}
+              </td>
             </tr>
           ))}
           {data && !visible.length && <tr><td colSpan={editable ? 8 : 7} className="muted">Nenhum produto encontrado para “{q}”.</td></tr>}
         </tbody>
       </table>
+      {editing && <ProductEditDialog p={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
+    </div>
+  );
+}
+
+const centsText = (c: number | string | null | undefined) => (c === null || c === undefined ? '' : (Number(c) / 100).toFixed(2).replace('.', ','));
+
+/**
+ * Editar produto já cadastrado (gerente+): SKU, nome, descrição, preço, NCM, custo, impostos e
+ * situação. A foto continua no clique da foto na lista. Propostas já feitas guardam o preço da
+ * época: mudar o preço aqui só vale para as próximas.
+ */
+function ProductEditDialog({ p, onClose, onSaved }: { p: Product; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState({
+    sku: p.sku, name: p.name, description: p.description ?? '', price: centsText(p.price_cents), ncm: p.ncm ?? '',
+    cost: centsText(p.cost_cents), active: p.active,
+  });
+  const [tax, setTax] = useState<TaxForm>(taxFormOf(p));
+  const [showTax, setShowTax] = useState(false);
+  const set = (k: 'sku' | 'name' | 'description' | 'price' | 'ncm' | 'cost') => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const save = useSubmit(async (e: FormEvent) => {
+    e.preventDefault();
+    const priceCents = toCents(f.price);
+    if (!Number.isFinite(priceCents) || priceCents < 0) throw new Error('Preço inválido');
+    const costCents = f.cost.trim() ? toCents(f.cost) : null;
+    if (costCents !== null && (!Number.isFinite(costCents) || costCents < 0)) throw new Error('Custo inválido');
+    await api(`/products/${p.id}`, {
+      method: 'PATCH',
+      body: {
+        sku: f.sku.trim(), name: f.name.trim(), description: f.description.trim() || null, priceCents, ncm: f.ncm.trim() || null,
+        active: f.active, ...taxBody(tax), ...(p.cost_cents !== undefined ? { costCents } : {}),
+      },
+    });
+    onSaved();
+  });
+  const priceChanged = Number.isFinite(toCents(f.price)) && toCents(f.price) !== Number(p.price_cents);
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby="prod-edit-title" onClick={onClose}>
+      <form className="card modal stack prod-edit" onClick={(e) => e.stopPropagation()} onSubmit={save.run}>
+        <h2 id="prod-edit-title" style={{ margin: 0 }}>Editar produto</h2>
+        <div className="prod-edit-grid">
+          <label>SKU<input required maxLength={60} autoCapitalize="characters" autoCorrect="off" spellCheck={false} value={f.sku} onChange={set('sku')} /></label>
+          <label>Nome<input required maxLength={200} value={f.name} onChange={set('name')} /></label>
+          <label>Preço (R$)<input required inputMode="decimal" value={f.price} onChange={set('price')} /></label>
+          <label>NCM<input pattern="[0-9]{8}" inputMode="numeric" maxLength={8} placeholder="8 dígitos" value={f.ncm} onChange={set('ncm')} /></label>
+          {p.cost_cents !== undefined && (
+            <label title="Só gerentes, administradores e o proprietário veem o custo">Custo (R$) <small className="muted">· vazio apaga</small><input inputMode="decimal" value={f.cost} onChange={set('cost')} placeholder="opcional" /></label>
+          )}
+          <label className="chk prod-edit-active"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Ativo (aparece nas propostas novas)</label>
+          <label className="prod-edit-wide">Descrição<textarea rows={3} maxLength={2000} value={f.description} onChange={set('description')} placeholder="Aparece na proposta (opcional)" /></label>
+        </div>
+        {priceChanged && <small className="muted">O novo preço vale para as próximas propostas; as já feitas mantêm o preço da época.</small>}
+        <div className="tax-section">
+          <button type="button" className="secondary" aria-expanded={showTax} onClick={() => setShowTax(!showTax)}>{showTax ? '▾' : '▸'} Impostos ({taxText(p)})</button>
+          {showTax && <TaxFields t={tax} onChange={setTax} />}
+        </div>
+        {save.error && <div className="error" role="alert">{save.error}</div>}
+        <div className="row" style={{ gap: '.5rem', justifyContent: 'flex-end' }}>
+          <button type="button" className="secondary" onClick={onClose}>Cancelar</button>
+          <button disabled={save.busy}>{save.busy ? 'Salvando…' : 'Salvar alterações'}</button>
+        </div>
+      </form>
     </div>
   );
 }

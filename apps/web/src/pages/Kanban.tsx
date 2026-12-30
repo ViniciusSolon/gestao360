@@ -6,6 +6,7 @@ import { useSession } from '../lib/session';
 import { WaButton } from '../lib/whatsapp';
 import { StageAge } from '../lib/StageAge';
 import { proposalZone, usePipelines, type Pipeline, type Stage } from '../lib/pipelines';
+import { useLostReason } from '../lib/lostReason';
 
 export interface Lead {
   id: string; name: string; company: string | null; cnpj: string | null; phone?: string | null; stage_id: string; status: string; score: number; is_mql: boolean;
@@ -16,7 +17,7 @@ export interface Lead {
 /** Card de proposta no funil (da etapa da proposta em diante). */
 interface ProposalCard {
   id: string; number: number; status: string; total_cents: string; stage_id: string; sent_at: string | null; decided_at: string | null;
-  valid_until: string | null; temperature: string | null; lead_id: string; lead_name: string; company: string | null; cnpj: string | null;
+  valid_until: string | null; temperature: string | null; lost_reason?: string | null; lead_id: string; lead_name: string; company: string | null; cnpj: string | null;
   phone: string | null; owner_name: string | null; stage_entered_at?: string | null;
 }
 
@@ -56,6 +57,7 @@ export function Kanban() {
   const leads = usePagedApi<Lead>('/leads');
   const board = useApi<ProposalCard[]>(pipelineId ? `/proposals/board?pipelineId=${pipelineId}` : null);
   const [linking, setLinking] = useState<{ lead: Lead; stage: Stage } | null>(null);
+  const [askLost, lostDialog] = useLostReason();
   const [over, setOver] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [q, setQ] = useState('');
@@ -91,7 +93,7 @@ export function Kanban() {
     if (p && proposalZone(p.stages, stage)) { setLinking({ lead, stage }); return; }
     let lostReason: string | undefined;
     if (stage.kind === 'lost') {
-      lostReason = prompt('Motivo da perda:') ?? undefined;
+      lostReason = (await askLost({ title: `Perder o lead ${lead.name}`, subtitle: `Mover para ${stage.name}` })) ?? undefined;
       if (!lostReason) return;
     }
     // atualização otimista; o servidor é a fonte da verdade
@@ -115,7 +117,7 @@ export function Kanban() {
     }
     let lostReason: string | undefined;
     if (stage.kind === 'lost') {
-      lostReason = prompt(`Motivo da perda da proposta nº ${card.number}:`) ?? undefined;
+      lostReason = (await askLost({ title: `Proposta nº ${card.number} perdida`, subtitle: `${card.company || card.lead_name} · ${brl(card.total_cents)}`, confirmLabel: 'Marcar como recusada' })) ?? undefined;
       if (!lostReason) return;
     }
     if (stage.kind === 'won' && !confirm(`Marcar a proposta nº ${card.number} (${brl(card.total_cents)}) como aceita? Ela vira um pedido.`)) return;
@@ -184,6 +186,7 @@ export function Kanban() {
 
   return (
     <div>
+      {lostDialog}
       <div className="row between kanban-head">
         <div>
           <h1 style={{ marginBottom: '.2rem' }}>{p.name}</h1>
@@ -316,6 +319,7 @@ function ProposalCardView({ c, moveTo }: { c: ProposalCard; moveTo?: ReactNode }
         {c.decided_at && c.status !== 'sent' && <span title={dateTimeBR(c.decided_at)}>{c.status === 'accepted' ? 'Aceita' : 'Recusada'} {shortDate(c.decided_at)}</span>}
         {c.valid_until && c.status === 'sent' && <span>Válida até {shortDate(c.valid_until)}</span>}
       </div>
+      {c.status === 'rejected' && c.lost_reason && <div className="s pc-lost" title={c.lost_reason}>Motivo: {c.lost_reason}</div>}
       <div className="lead-actions">
         <Link to={`/app/propostas/${c.id}`} className="lead-open" aria-label={`Abrir proposta nº ${c.number}`} draggable={false}>Abrir →</Link>
         <StageAge at={c.stage_entered_at} />

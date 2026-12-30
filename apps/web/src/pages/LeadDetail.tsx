@@ -5,6 +5,7 @@ import { RunAutomationButton } from './RunAutomation';
 import { WaButton } from '../lib/whatsapp';
 import { EmailLeadButton } from './EmailInbox';
 import { usePipelines } from '../lib/pipelines';
+import { useLostReason } from '../lib/lostReason';
 import { LeadTagsEditor } from '../lib/tags';
 import { api, brl, CHANNELS, LEGACY_SOURCES, PROPOSAL_STATUS, SOURCES, dateBR, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 
@@ -62,11 +63,12 @@ function CnpjField({ leadId, value, onSaved }: { leadId: string; value: string |
 function StageField({ leadId, stageId, onSaved }: { leadId: string; stageId: string; onSaved: () => void }) {
   const { me } = useSession();
   const { data } = usePipelines(me.tenant.id);
+  const [askLost, lostDialog] = useLostReason();
   const move = useSubmit(async (to: string) => {
     const stage = data?.flatMap((p) => p.stages).find((s) => s.id === to);
     let lostReason: string | undefined;
     if (stage?.kind === 'lost') {
-      lostReason = prompt('Motivo da perda:') ?? undefined;
+      lostReason = (await askLost({ title: 'Perder este lead', subtitle: `Mover para ${stage.name}` })) ?? undefined;
       if (!lostReason) return;
     }
     await api(`/leads/${leadId}/move`, { method: 'POST', body: { stageId: to, lostReason } });
@@ -83,6 +85,7 @@ function StageField({ leadId, stageId, onSaved }: { leadId: string; stageId: str
         ))}
       </select>
       {move.error && <span className="error">{move.error}</span>}
+      {lostDialog}
     </label>
   );
 }

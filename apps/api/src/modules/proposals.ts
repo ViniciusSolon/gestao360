@@ -208,7 +208,7 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
     });
   });
 
-  async function transition(req: any, from: string, to: string, extra: (c: Client, p: any, a: TenantAuth) => Promise<void> = async () => {}) {
+  async function transition(req: any, from: string, to: string, extra: (c: Client, p: any, a: TenantAuth) => Promise<void> = async () => {}, lostReason?: string | null) {
     const a = authOf(req);
     const { id } = params(idParam, req);
     return db.withAuth(a, async (c) => {
@@ -219,8 +219,8 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
       if (!r.rowCount) throw conflict(`Proposta não está em "${from}" (atual: ${p.status})`, 'invalid_status');
       await extra(c, r.rows[0], a);
       // Funil: enviada ganha card na etapa da proposta; aceita vai para Ganho; recusada para Perdido
-      await placeProposal(c, a, id);
-      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: `proposal.${to}`, targetType: 'proposal', targetId: id, ip: req.ip });
+      await placeProposal(c, a, id, lostReason);
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: `proposal.${to}`, targetType: 'proposal', targetId: id, ip: req.ip, ...(lostReason ? { metadata: { lostReason } } : {}) });
       return r.rows[0];
     });
   }
@@ -253,7 +253,13 @@ export async function proposalRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   app.post('/proposals/:id/send', { preHandler: guard(deps) }, (req) => transition(req, 'draft', 'sent'));
-  app.post('/proposals/:id/reject', { preHandler: guard(deps) }, (req) => transition(req, 'sent', 'rejected'));
+  /** Recusada: o motivo escolhido na janela de motivos de perda fica na proposta e vai para o lead. */
+  app.post('/proposals/:id/reject', { preHandler: guard(deps) }, (req) => {
+    const { lostReason } = z.object({ lostReason: optionalText(300) }).parse(req.body ?? {});
+    return transition(req, 'sent', 'rejected', async (c, p) => {
+      if (lostReason) await c.query('UPDATE proposals SET lost_reason = $2 WHERE id = $1', [p.id, lostReason]);
+    }, lostReason);
+  });
   app.post('/proposals/:id/accept', { preHandler: guard(deps) }, (req) =>
     transition(req, 'sent', 'accepted', (c, p, a) => acceptEffects(c, a, p)),
   );

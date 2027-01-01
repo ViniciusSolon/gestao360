@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { api, brl, toCents, useApi, useSubmit } from '../lib/api';
 
@@ -157,6 +158,7 @@ export function OptionsManager({ kind, onClose }: { kind: Kind; onClose: () => v
         </div>
         <p className="muted" style={{ margin: 0, fontSize: '.88rem' }}>
           O que aparece para escolher nos títulos. Opção desativada some das listas, mas continua nos títulos que já a usam.
+          {' '}Para excluir uma opção criada errado, use <Link to="/app/organizacao/parametros">Organização › Parâmetros</Link>.
         </p>
         <div className="seg" role="tablist" aria-label="Lista">
           {tabs.map((k) => (

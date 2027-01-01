@@ -22,6 +22,7 @@ import { dreRoutes } from './modules/dre.js';
 import { fluxoCaixaRoutes } from './modules/fluxo-caixa.js';
 import { extratoRoutes } from './modules/extrato.js';
 import { conciliacaoRoutes } from './modules/conciliacao.js';
+import { parametrosRoutes } from './modules/parametros.js';
 import { orderDetailRoutes } from './modules/order-detail.js';
 import { orderNfeRoutes } from './modules/order-nfe.js';
 import { fiscalRoutes } from './modules/fiscal.js';
@@ -128,6 +129,7 @@ export async function buildApp(deps: Deps): Promise<FastifyInstance> {
         await fluxoCaixaRoutes(api, deps);
         await extratoRoutes(api, deps);
         await conciliacaoRoutes(api, deps);
+        await parametrosRoutes(api, deps);
         await orderDetailRoutes(api, deps);
         await orderNfeRoutes(api, deps);
         await fiscalRoutes(api, deps);

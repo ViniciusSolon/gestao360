@@ -18,6 +18,7 @@ import { canSetCredit } from './credit.js';
 import { guard } from './common.js';
 import { seedOptions } from './finance.js';
 import { startBalance } from './fluxo-caixa.js';
+import { loadParams } from './parametros.js';
 import { accountBalances, idList, movementsSql, PAY, Params, REC, type FinFilters } from '../lib/fin-filtros.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
@@ -63,14 +64,16 @@ export async function extratoRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const qy = query.parse(req.query);
     const today = todaySP();
-    const from = qy.from ?? `${today.slice(0, 7)}-01`;
-    const to = qy.to ?? lastDay(today.slice(0, 7));
-    if (dayDiff(from, to) > 731) throw unprocessable('Período de até 2 anos', 'period_too_long');
+    if (qy.from && dayDiff(qy.from, qy.to!) > 731) throw unprocessable('Período de até 2 anos', 'period_too_long');
     const status = new Set<Status>(qy.status?.length ? qy.status : STATUSES);
     const f: FinFilters = { accounts: qy.accounts, centers: qy.centers, categories: qy.categories };
     const filtered = !!(f.categories?.length || f.centers?.length);
 
     return db.withAuth(a, async (c) => {
+      // sem período: o padrão da empresa (Configurações › Parâmetros; mês atual)
+      const period = qy.from ? null : (await loadParams(c)).extrato.period;
+      const from = qy.from ?? (period === 'last30' ? addDays(today, -29) : period === 'next30' ? today : `${today.slice(0, 7)}-01`);
+      const to = qy.to ?? (period === 'last30' ? today : period === 'next30' ? addDays(today, 29) : lastDay(today.slice(0, 7)));
       await seedOptions(c, a.tenantId);
       const opts = new Map((await c.query<{ id: string; name: string; kind: string; active: boolean }>(
         `SELECT id, name, kind, active FROM fin_options WHERE kind IN ('account', 'center', 'category_in', 'category_out')`,

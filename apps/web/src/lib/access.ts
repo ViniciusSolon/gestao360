@@ -33,6 +33,7 @@ export const ITEMS: Record<string, { group: string; label: string; to: string }>
   'organizacao.usuarios': { group: 'organizacao', label: 'Usuários', to: '/app/organizacao/usuarios' },
   'organizacao.metas': { group: 'organizacao', label: 'Gestão de metas', to: '/app/organizacao/metas' },
   'organizacao.acesso': { group: 'organizacao', label: 'Gestão de acesso', to: '/app/organizacao/acesso' },
+  'organizacao.parametros': { group: 'organizacao', label: 'Parâmetros', to: '/app/organizacao/parametros' },
   funil: { group: 'funil', label: 'Funil (Kanban)', to: '/app/funil' },
   'cadastros.produtos': { group: 'cadastros', label: 'Produtos', to: '/app/cadastros/produtos' },
   'cadastros.leads': { group: 'cadastros', label: 'Cadastro de Leads', to: '/app/cadastros/leads' },

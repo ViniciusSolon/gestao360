@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, brl, useApi } from '../../lib/api';
 import { AccountChecks, FilterPanel, FilterSection, MultiPick, type AccountOption, type PickOption } from '../FiltroPainel';
 import { dayBR, FinPayDialog, type Titulo } from '../financeiro';
+import { currentTenantParams, loadTenantParams, useTenantParams, type TenantParams } from '../../lib/params';
 
 /**
  * Lever Gestão › Financeiro › Extrato: o movimento das contas linha a linha, com o saldo correndo.
@@ -25,24 +26,41 @@ interface Filters { from: string; to: string; accounts: string[]; centers: strin
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 const monthEnd = (iso: string) => { const [y, m] = iso.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
-const DEFAULTS = (): Filters => ({ from: `${today().slice(0, 7)}-01`, to: monthEnd(today()), accounts: [], centers: [], categories: [] });
+const addDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+type Period = TenantParams['extrato']['period'];
+/** Período ao abrir: o padrão da empresa (Configurações › Parâmetros). */
+const periodOf = (p: Period) => {
+  const t = today();
+  if (p === 'last30') return { from: addDays(t, -29), to: t };
+  if (p === 'next30') return { from: t, to: addDays(t, 29) };
+  return { from: `${t.slice(0, 7)}-01`, to: monthEnd(t) };
+};
+const DEFAULTS = (p: Period = currentTenantParams()?.extrato.period ?? 'month'): Filters => ({ ...periodOf(p), accounts: [], centers: [], categories: [] });
 const STORE = 'lever.extrato.filtros';
 const STATUS: { key: Status; label: string }[] = [{ key: 'open', label: 'Em aberto' }, { key: 'overdue', label: 'Vencido' }, { key: 'paid', label: 'Pago' }, { key: 'reconciled', label: 'Conciliado' }];
 const ALL: Status[] = ['open', 'overdue', 'paid', 'reconciled'];
 const SRC: Record<Row['src'], string> = { receivable: 'Receita', payable: 'Despesa', cash: 'Avulso', transfer: 'Transferência' };
 const signed = (r: Row) => (r.dir === 'in' ? r.value : -r.value);
 
-function loadFilters(): Filters {
+function loadFilters(p: Period): Filters {
   try {
     const f = JSON.parse(localStorage.getItem(STORE) ?? 'null');
-    // o período não fica salvo: abre sempre no mês atual
-    if (f) return { ...DEFAULTS(), accounts: f.accounts ?? [], centers: f.centers ?? [], categories: f.categories ?? [] };
+    // o período não fica salvo: abre sempre no período padrão da empresa
+    if (f) return { ...DEFAULTS(p), accounts: f.accounts ?? [], centers: f.centers ?? [], categories: f.categories ?? [] };
   } catch { /* filtros salvos inválidos */ }
-  return DEFAULTS();
+  return DEFAULTS(p);
 }
 
 export function Extrato() {
-  const [filters, setFilters] = useState<Filters>(loadFilters);
+  const tp = useTenantParams();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { loadTenantParams().catch(() => setFailed(true)); }, []);
+  if (!tp && !failed) return <p className="muted" role="status">Carregando…</p>;
+  return <ExtratoTela period={tp?.params.extrato.period ?? 'month'} />;
+}
+
+function ExtratoTela({ period }: { period: Period }) {
+  const [filters, setFilters] = useState<Filters>(() => loadFilters(period));
   const [status, setStatus] = useState<Status[]>(ALL);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');

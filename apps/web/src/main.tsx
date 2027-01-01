@@ -14,6 +14,7 @@ import { Kanban, KanbanIndex } from './pages/Kanban';
 import { LeadDetail } from './pages/LeadDetail';
 import { Agenda } from './pages/Agenda';
 import { GoalsAdmin } from './pages/Metas';
+import { Parametros } from './pages/Parametros';
 import { CarteiraDetail, CarteiraHealth, CarteiraList } from './pages/Carteira';
 import { AdminOnly, AppIndex, GroupIndex, ManagerOnly, OrgIndex, RequireFeature } from './pages/Guards';
 import { AccessAdmin } from './pages/AccessAdmin';
@@ -105,6 +106,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="organizacao" element={<OrgIndex />} />
           <Route path="organizacao/acesso" element={<AdminOnly><RequireFeature k="organizacao.acesso"><AccessAdmin /></RequireFeature></AdminOnly>} />
           <Route path="organizacao/metas" element={<ManagerOnly><RequireFeature k="organizacao.metas"><GoalsAdmin /></RequireFeature></ManagerOnly>} />
+          <Route path="organizacao/parametros" element={<ManagerOnly><RequireFeature k="organizacao.parametros"><Parametros /></RequireFeature></ManagerOnly>} />
           <Route path="organizacao/usuarios" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><Users /></RequireFeature></AdminOnly>} />
           <Route path="organizacao/usuarios/novo" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />
           <Route path="organizacao/usuarios/:id" element={<AdminOnly><RequireFeature k="organizacao.usuarios"><UserForm /></RequireFeature></AdminOnly>} />

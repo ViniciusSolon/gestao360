@@ -7,6 +7,7 @@ import {
   addMonths, centsToInput, dayBR, splitCents, useFinOptions,
   type DetailResp, type Kind, type ListResp, type Party, type Situation, type Titulo,
 } from '../financeiro';
+import { RiskBadge } from '../risco';
 
 /**
  * Lever Gestão › Financeiro › Receitas / Despesas.
@@ -37,9 +38,12 @@ function TitulosList({ kind, onOpen, onNew }: { kind: Kind; onOpen: (id: string)
   const [showFilters, setShowFilters] = useState(false);
   const [managing, setManaging] = useState(false);
   const [paying, setPaying] = useState<Titulo | null>(null);
+  // Receitas: "risco alto vencendo nos próximos 7 dias" (quem cobrar antes)
+  const [riskSoon, setRiskSoon] = useState(false);
   const opts = useFinOptions();
   useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 300); return () => clearTimeout(h); }, [q]);
-  const qs = new URLSearchParams(Object.entries({ ...f, q: query, situations: sit.join(',') }).filter(([, v]) => v) as [string, string][]).toString();
+  const riskQs = kind === 'receitas' && riskSoon ? { risk: 'high', dueWithin: '7' } : {};
+  const qs = new URLSearchParams(Object.entries({ ...f, q: query, situations: sit.join(','), ...riskQs }).filter(([, v]) => v) as [string, string][]).toString();
   const { data, error, reload } = useApi<ListResp>(`/finance/${kind}${qs ? `?${qs}` : ''}`);
   const rows = data?.rows ?? [];
   const t = data?.totals;
@@ -83,6 +87,12 @@ function TitulosList({ kind, onOpen, onNew }: { kind: Kind; onOpen: (id: string)
             </button>
           ))}
         </div>
+        {kind === 'receitas' && (
+          <button type="button" className={`fin-chip risk-chip ${riskSoon ? 'on' : ''}`} aria-pressed={riskSoon} onClick={() => setRiskSoon((x) => !x)}
+            title="Clientes com risco alto de atraso e parcela vencendo de hoje até 7 dias: vale cobrar antes">
+            ⚠ Risco alto vencendo em 7 dias
+          </button>
+        )}
       </div>
 
       {showFilters && (
@@ -129,7 +139,10 @@ function TitulosList({ kind, onOpen, onNew }: { kind: Kind; onOpen: (id: string)
                   <b>{brl(r.amount_cents)}</b>
                   {r.status === 'open' && r.paid_cents > 0 && <small className="muted cell-sub">saldo {brl(r.open_cents)}</small>}
                 </td>
-                <td data-label="Situação"><SituationBadge kind={kind} t={r} /></td>
+                <td data-label="Situação">
+                  <SituationBadge kind={kind} t={r} />
+                  {r.risk && <div className="cell-sub"><RiskBadge risk={r.risk} /></div>}
+                </td>
                 <td className="cell-menu" onClick={(e) => e.stopPropagation()}>
                   {data?.canEdit && r.status === 'open' && <button type="button" className="sm" onClick={() => setPaying(r)}>Dar baixa</button>}
                 </td>
@@ -137,7 +150,7 @@ function TitulosList({ kind, onOpen, onNew }: { kind: Kind; onOpen: (id: string)
             ))}
             {data && !rows.length && (
               <tr><td colSpan={8} className="muted fin-empty">
-                {query || activeFilters || sit.length < 4 ? 'Nenhum título com esses filtros.' : `Nenhuma ${T.one} lançada ainda.`}
+                {riskSoon ? 'Nenhum cliente de risco alto com parcela vencendo nos próximos 7 dias.' : query || activeFilters || sit.length < 4 ? 'Nenhum título com esses filtros.' : `Nenhuma ${T.one} lançada ainda.`}
                 {data.canEdit && <> <button type="button" className="linklike" onClick={onNew}>Lançar {T.one}</button></>}
               </td></tr>
             )}

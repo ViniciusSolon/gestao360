@@ -50,7 +50,7 @@ export const GESTAO_MENU: GestaoGroup[] = [
     { key: 'financeiro.conciliacao', label: 'Conciliação', path: 'financeiro/conciliacao', plano: 'Pro', desc: 'Importa o extrato do banco (OFX) e casa cada linha com os lançamentos, com a diferença de saldo entre o banco e o sistema.', integra: 'Concilia baixas de Receitas e Despesas, lançamentos avulsos e transferências; o que falta vira lançamento na hora. No Extrato, aparece como Conciliado.' },
     { key: 'financeiro.resgates', label: 'Resgates', path: 'financeiro/resgates', plano: 'Pro', desc: 'Transferências e resgates entre contas.' },
     { key: 'financeiro.dre', label: 'DRE', path: 'financeiro/dre', plano: 'Pro', desc: 'Demonstrativo de resultado do mês e do ano.' },
-    { key: 'financeiro.regua', label: 'Régua', path: 'financeiro/regua', plano: 'Pro', desc: 'Régua de cobrança: lembretes antes e depois do vencimento.', integra: 'Envia pelo WhatsApp e e-mail do Atendimento.' },
+    { key: 'financeiro.regua', label: 'Régua', path: 'financeiro/regua', plano: 'Pro', desc: 'Régua de cobrança: lembretes antes, no dia e depois do vencimento, mais cedo para quem costuma atrasar.', integra: 'Envia pelo WhatsApp e e-mail do Atendimento, respeitando o descadastro; o risco de atraso vem do histórico de pagamento em Receitas.' },
   ] },
   { key: 'cadastros', label: 'Cadastros', icon: '🗂', items: [
     { key: 'cadastros.clientes', label: 'Clientes', path: 'cadastros/clientes', plano: 'Starter', desc: 'Clientes que viraram pedido, com o limite de crédito definido pelo financeiro.', integra: 'Mesmo cliente da Carteira do CRM (um cadastro só); o lead entra aqui quando vira pedido.' },

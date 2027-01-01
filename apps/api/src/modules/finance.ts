@@ -22,6 +22,7 @@ import { todaySP } from '../lib/carteira.js';
 import { isValidCnpj, normalizeCnpj } from '../lib/cnpj.js';
 import { canSetCredit } from './credit.js';
 import { splitCents } from './receivables.js';
+import { risksFor } from './payment-risk.js';
 import { guard, idParam, optionalText, params } from './common.js';
 
 export const OPTION_KINDS = ['account', 'method', 'center', 'category_in', 'category_out'] as const;
@@ -159,6 +160,10 @@ const listQuery = z.object({
   accountId: z.string().uuid().optional(), methodId: z.string().uuid().optional(),
   centerId: z.string().uuid().optional(), categoryId: z.string().uuid().optional(),
   partyId: z.string().uuid().optional(),
+  /** Receitas: só clientes com este risco de atraso (lib/payment-risk.ts) */
+  risk: z.enum(['low', 'medium', 'high']).optional(),
+  /** Só em aberto vencendo de hoje até N dias */
+  dueWithin: z.coerce.number().int().min(0).max(90).optional(),
 });
 
 /** Confere que cada opção escolhida existe, é da lista certa e está ativa (ou já era a do título). */
@@ -321,10 +326,20 @@ export async function financeRoutes(app: FastifyInstance, deps: Deps) {
       if (f.centerId) add('t.center_id = $?', f.centerId);
       if (f.categoryId) add('t.category_id = $?', f.categoryId);
       if (f.partyId) add(`t.${K.partyCol} = $?`, f.partyId);
-      const rows = (await c.query(
+      if (f.dueWithin !== undefined) add(`t.status = 'open' AND t.due_date BETWEEN receivable_today() AND receivable_today() + $?::int`, f.dueWithin);
+      let rows = (await c.query(
         `${rowSql(kind)} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
           ORDER BY t.due_date, t.created_at, t.number LIMIT 500`, p,
       )).rows.map(toRow);
+      // Receitas: risco de atraso do cliente em cada título em aberto (e o filtro por risco)
+      if (kind === 'receitas') {
+        const risks = await risksFor(c, rows.filter((r) => r.status === 'open').map((r) => r.party_id));
+        rows = rows.map((r) => {
+          const k = r.status === 'open' ? risks.get(r.party_id) : undefined;
+          return { ...r, risk: k ? { level: k.level, reason: k.reason } : null };
+        });
+        if (f.risk) rows = rows.filter((r) => r.risk?.level === f.risk);
+      }
       const t = (await c.query(
         `SELECT coalesce(sum(t.amount_cents - t.paid_cents) FILTER (WHERE t.status = 'open' AND t.due_date >= receivable_today()), 0)::bigint AS open_cents,
                 coalesce(sum(t.amount_cents - t.paid_cents) FILTER (WHERE t.status = 'open' AND t.due_date < receivable_today()), 0)::bigint AS overdue_cents,

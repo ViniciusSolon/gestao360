@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, brl, can, dateTimeBR, formatCnpj, maskCnpj, toCents, useApi, useSubmit } from '../lib/api';
 import { useSession } from '../lib/session';
 import { CLIENTES_PATH, CreditBadge } from '../gestao/credito';
+import { RiskPanel, type PaymentRiskFull } from '../gestao/risco';
 import { ParcelaList, RECEITAS_PATH, type Parcela } from '../gestao/receitas';
 import { Contatos, EnderecoCard, ExpandBtn, ItensLista, PedidosLista, PropostasLista, enderecoTexto, type Ficha, type PropostaFicha } from './FichaCliente';
 
@@ -333,7 +334,7 @@ export function CarteiraDetail() {
                 <small className="muted">O crédito usado é o que ainda não foi recebido dos pedidos: cada parcela paga volta para o disponível.</small>
               </section>
             </div>
-            <ReceivablesCard rec={c.receivables} isMgr={isMgr} />
+            <ReceivablesCard rec={c.receivables} risk={c.payment_risk} isMgr={isMgr} />
           </div>
         )}
         {tab === 'historico' && (
@@ -372,11 +373,12 @@ function CreditCard({ credit, customerId, isMgr }: { credit: any; customerId: st
 }
 
 /** Contas a receber do cliente: cada parcela com data, valor e situação (paga em azul, vencida em vermelho). */
-function ReceivablesCard({ rec, isMgr }: { rec: { rows: Parcela[]; open_cents: number; overdue_cents: number; overdue_count: number } | undefined; isMgr: boolean }) {
+function ReceivablesCard({ rec, risk, isMgr }: { rec: { rows: Parcela[]; open_cents: number; overdue_cents: number; overdue_count: number } | undefined; risk?: PaymentRiskFull; isMgr: boolean }) {
   if (!rec) return null;
   return (
     <section className="card stack" aria-label="Contas a receber do cliente">
       <h2 style={{ margin: 0, fontSize: '1rem' }}>💰 Contas a receber</h2>
+      <RiskPanel risk={risk} />
       {rec.rows.length ? (
         <>
           <small className="muted">

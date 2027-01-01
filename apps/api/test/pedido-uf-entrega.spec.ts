@@ -4,7 +4,7 @@ import { addMember, call, createLead, createProduct, createTestApp, resetDb, sig
 import { csvCell } from '../src/modules/orders.js';
 
 /**
- * UF de entrega no pedido (migration 073): campo próprio no lugar de "entrega MG" na observação,
+ * UF de entrega no pedido (migration 074): campo próprio no lugar de "entrega MG" na observação,
  * com filtro na lista/kanban e exportação para o BI. Banco real, com RLS.
  */
 let t: TestCtx;

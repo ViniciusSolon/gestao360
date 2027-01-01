@@ -222,7 +222,7 @@ export async function orderDetailRoutes(app: FastifyInstance, deps: Deps) {
   });
 
   /**
-   * UF de entrega do pedido (073): campo próprio para o BI, no lugar de "entrega MG" na
+   * UF de entrega do pedido (074): campo próprio para o BI, no lugar de "entrega MG" na
    * observação. Como mover a fase, qualquer papel pode mudar; vendedor só nos pedidos dele
    * (o banco garante). Continua editável depois da nota. null limpa.
    */

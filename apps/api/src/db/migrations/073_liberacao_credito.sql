@@ -1,4 +1,4 @@
--- 072: Trilha de auditoria da liberação do pedido pelo crédito (Lever Gestão › Cadastros › Clientes)
+-- 073: Trilha de auditoria da liberação do pedido pelo crédito (Lever Gestão › Cadastros › Clientes)
 --
 -- O pedido "é liberado" quando sai da primeira fase (a trava do crédito, migration 053). Até aqui
 -- só o audit_log genérico guardava "order.stage_changed", sem o crédito do momento. Na análise de

@@ -42,7 +42,7 @@ export async function canSetCredit(c: Client): Promise<boolean> {
 }
 
 /**
- * Trilha da liberação (migration 072): o pedido saiu da primeira fase. Guarda quem liberou, quando e
+ * Trilha da liberação (migration 073): o pedido saiu da primeira fase. Guarda quem liberou, quando e
  * o crédito do cliente naquele instante. Só a primeira saída conta (voltar e avançar de novo não regrava).
  */
 export async function registerCreditRelease(c: Client, orderId: string, tenantId: string, userId: string, stageName: string) {
@@ -64,7 +64,7 @@ export type ReleaseKind = 'no_credit' | 'over_limit' | 'within';
 export interface OrderCredit {
   order_id: string; number: number; total_cents: number; open_cents: number; ordered_at: string; stage_name: string | null;
   in_first_stage: boolean;
-  /** Quem tirou o pedido da primeira fase. source 'trail' = trilha (072); 'history' = histórico de fases antigo (sem o crédito do momento). */
+  /** Quem tirou o pedido da primeira fase. source 'trail' = trilha (073); 'history' = histórico de fases antigo (sem o crédito do momento). */
   release: null | {
     source: 'trail' | 'history'; by_name: string | null; at: string; kind: ReleaseKind | null;
     limit_cents: number | null; available_cents: number | null;

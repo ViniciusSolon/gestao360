@@ -219,7 +219,7 @@ describe('Saldo negativo explicado (trilha da liberação do pedido)', () => {
     const o = await orderOf(s, p.id);
     expect((await setCredit(s, o.customer_id, 0)).statusCode).toBe(200);
     expect((await move(s, o.id, b.id)).statusCode).toBe(200);
-    // simula um pedido liberado antes da migration 072 (sem linha na trilha): só o dono do schema apaga
+    // simula um pedido liberado antes da migration 073 (sem linha na trilha): só o dono do schema apaga
     const owner = new pg.Client({ connectionString: inject('dbUrls').owner });
     await owner.connect();
     try { await owner.query('DELETE FROM credit_releases WHERE order_id = $1', [o.id]); } finally { await owner.end(); }

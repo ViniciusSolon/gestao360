@@ -26,6 +26,7 @@ import { BASE_DATE_SQL } from './order-payment.js';
 import { mustBeFinance, seedOptions } from './finance.js';
 import { canSetCredit } from './credit.js';
 import { guard, idParam, optionalText, params } from './common.js';
+import { loadParams } from './parametros.js';
 import { accountBalances, idList, movementsSql, PAY, Params, REC, type FinFilters } from '../lib/fin-filtros.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
@@ -38,10 +39,12 @@ const filterQuery = {
 };
 const mainQuery = z.object({
   ...filterQuery,
+  // sem cenário: o padrão da empresa (Configurações › Parâmetros)
+  scenario: z.enum(['confirmed', 'all']).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
   group: z.enum(['day', 'week', 'month']).default('day'),
-  horizon: z.coerce.number().int().refine((n) => [30, 60, 90].includes(n), 'Projeção de 30, 60 ou 90 dias').default(30),
+  horizon: z.coerce.number().int().refine((n) => [30, 60, 90].includes(n), 'Projeção de 30, 60 ou 90 dias').optional(),
 }).refine((q) => !q.from === !q.to, { message: 'Informe o período completo', path: ['to'] })
   .refine((q) => !q.from || q.from <= q.to!, { message: 'O fim do período vem antes do início', path: ['to'] });
 
@@ -142,6 +145,9 @@ export async function fluxoCaixaRoutes(app: FastifyInstance, deps: Deps) {
     const filtered = !!(f.categories?.length || f.centers?.length);
 
     return db.withAuth(a, async (c) => {
+      const def = (await loadParams(c)).fluxo;
+      const horizon = q.horizon ?? def.horizon;
+      const scenario = q.scenario ?? def.scenario;
       await seedOptions(c, a.tenantId);
       const accounts = await accountBalances(c, today);
       const names = new Map((await c.query<{ id: string; name: string; kind: string; active: boolean }>(
@@ -190,8 +196,8 @@ export async function fluxoCaixaRoutes(app: FastifyInstance, deps: Deps) {
       };
 
       // 2. projeção: hoje + horizonte (o que vence hoje e ainda não foi baixado entra hoje)
-      const until = addDays(today, q.horizon - 1);
-      const proj = await projected(c, f, q.scenario, today, until);
+      const until = addDays(today, horizon - 1);
+      const proj = await projected(c, f, scenario, today, until);
       const nowBalance = filtered ? 0 : await startBalance(c, f, today);
       const pDay = new Map<string, { in: number; out: number }>();
       for (const r of proj) {
@@ -224,7 +230,7 @@ export async function fluxoCaixaRoutes(app: FastifyInstance, deps: Deps) {
       const optionList = (kind: string) => [...names.entries()].filter(([, o]) => o.kind === kind)
         .map(([id, o]) => ({ id, name: o.name, active: o.active })).sort((x, y) => Number(y.active) - Number(x.active) || x.name.localeCompare(y.name, 'pt-BR'));
       return {
-        today, from, to, group: q.group, horizon: q.horizon, scenario: q.scenario, filters: f, filtered,
+        today, from, to, group: q.group, horizon, scenario, filters: f, filtered,
         canWrite: await canSetCredit(c),
         accounts, totalBalance: accounts.reduce((s, x) => s + x.balanceCents, 0),
         realized: {

@@ -21,6 +21,7 @@ import { creditStatus, creditUsedSql } from './credit.js';
 import { loadPayment, paymentInput, resolvePayment, savePayment } from './order-payment.js';
 import { SITUATION_SQL } from './receivables.js';
 import { stockOutForOrder } from './stock.js';
+import { UFS } from '../lib/uf.js';
 
 export type PendingTab = 'cliente' | 'itens' | 'conclusao';
 export interface Pending { key: string; label: string; tab: PendingTab }
@@ -147,7 +148,7 @@ export async function detail(c: Client, a: TenantAuth, id: string) {
       id: o.id, number: o.number, proposal_id: o.proposal_id, stage_id: o.stage_id, stage_name: o.stage_name, created_at: o.created_at, decided_at: o.decided_at,
       nf_model: o.nf_model, nf_purpose: o.nf_purpose, nf_presence: o.nf_presence, cfop: o.cfop, tracking: o.tracking,
       extra_info: o.extra_info, internal_notes: o.internal_notes, nf_status: o.nf_status, nf_number: o.nf_number,
-      nf_series: o.nf_series, nf_key: o.nf_key, nf_issued_on: o.nf_issued_on,
+      nf_series: o.nf_series, nf_key: o.nf_key, nf_issued_on: o.nf_issued_on, delivery_state: o.delivery_state,
     },
     emission: o.nf_emission ? {
       status: o.nf_emission as 'processing' | 'error' | 'authorized', env: o.nf_env, message: o.nf_message, attempts: o.nf_attempts,
@@ -217,6 +218,28 @@ export async function orderDetailRoutes(app: FastifyInstance, deps: Deps) {
       }
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.updated', targetId: id, metadata: { fields: Object.keys(b) } });
       return detail(c, a, id);
+    });
+  });
+
+  /**
+   * UF de entrega do pedido (072): campo próprio para o BI, no lugar de "entrega MG" na
+   * observação. Como mover a fase, qualquer papel pode mudar; vendedor só nos pedidos dele
+   * (o banco garante). Continua editável depois da nota. null limpa.
+   */
+  app.put('/orders/:id/delivery-state', { preHandler: guard(deps) }, async (req) => {
+    const a = authOf(req);
+    const { id } = params(idParam, req);
+    const { deliveryState } = z.object({
+      deliveryState: z.string().trim().toUpperCase().pipe(z.enum(UFS, { error: 'UF inválida' })).nullable(),
+    }).strict().parse(req.body);
+    return db.withAuth(a, async (c) => {
+      const r = await c.query(
+        `UPDATE orders SET delivery_state = $2, updated_at = now() WHERE id = $1
+          RETURNING id, delivery_state`, [id, deliveryState],
+      );
+      if (!r.rowCount) throw notFound('Pedido não encontrado');
+      await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.delivery_state', targetId: id, metadata: { deliveryState } });
+      return r.rows[0];
     });
   });
 

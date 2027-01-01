@@ -16,22 +16,79 @@ import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import { guard, idParam, params } from './common.js';
 import { creditStatus, creditUsedSql } from './credit.js';
 import { orderCommits, orderStockCheck } from './stock-levels.js';
+import { UFS } from '../lib/uf.js';
 
 const MAX_STAGES = 30;
 const stageName = z.string().trim().min(1, 'Informe o nome da fase').max(60);
-const listQuery = z.object({
+/** UF de entrega no filtro: uma sigla ou "none" (pedidos ainda sem UF de entrega). */
+const deliveryFilter = z.string().trim().toUpperCase().pipe(z.union([z.enum(UFS), z.literal('NONE')])).optional();
+const filters = {
   stageId: z.string().uuid().optional(),
   q: z.string().trim().max(100).optional(),
-  ...pageQuery(500),
+  deliveryState: deliveryFilter,
+};
+const listQuery = z.object({ ...filters, ...pageQuery(500) });
+const EXPORT_MAX = 20_000;
+const exportQuery = z.object({
+  ...filters,
+  format: z.enum(['csv', 'json']).default('csv'),
+  /** Data do pedido (aceite da proposta), no fuso de São Paulo, inclusive. */
+  from: z.string().date().optional(),
+  to: z.string().date().optional(),
+  ...pageQuery(EXPORT_MAX),
 });
+type Filters = { stageId?: string; q?: string; deliveryState?: string; from?: string; to?: string };
 
-/** Cria o pedido da proposta aceita (na primeira fase, se a empresa já cadastrou fases). */
+/** WHERE comum da lista, do kanban e da exportação. Devolve o SQL e os parâmetros (a partir de $1). */
+function whereOf(f: Filters) {
+  const qText = f.q ? `%${f.q.toLowerCase().replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
+  const qCnpj = f.q ? f.q.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
+  const ds = f.deliveryState ?? null;
+  return {
+    sql: `($1::uuid IS NULL OR o.stage_id = $1)
+            AND ($2::text IS NULL OR lower(l.name) LIKE $2 OR lower(coalesce(l.company, '')) LIKE $2
+                 OR p.number::text = $4 OR ($3::text IS NOT NULL AND l.cnpj LIKE $3))
+            AND ($5::text IS NULL OR ($5 = 'NONE' AND o.delivery_state IS NULL) OR o.delivery_state = $5)
+            AND ($6::date IS NULL OR (coalesce(p.decided_at, o.created_at) AT TIME ZONE 'America/Sao_Paulo')::date >= $6)
+            AND ($7::date IS NULL OR (coalesce(p.decided_at, o.created_at) AT TIME ZONE 'America/Sao_Paulo')::date <= $7)`,
+    params: [f.stageId ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null, f.q ?? null, ds, f.from ?? null, f.to ?? null],
+  };
+}
+
+const ordersFrom = `FROM orders o
+           JOIN proposals p ON p.id = o.proposal_id
+           JOIN leads l ON l.id = p.lead_id
+           LEFT JOIN customers cu ON cu.id = l.customer_id
+           LEFT JOIN order_stages st ON st.id = o.stage_id
+           LEFT JOIN users u ON u.id = p.owner_id`;
+const ordersOrder = 'ORDER BY coalesce(p.decided_at, o.created_at) DESC, p.number DESC';
+
+/** Colunas da exportação para o BI (nome estável: o BI depende deles). */
+const EXPORT_COLS = [
+  'numero', 'data', 'fase', 'uf_entrega', 'uf_cliente', 'cidade_cliente', 'cliente', 'razao_social', 'cnpj', 'vendedor',
+  'valor', 'nota_status', 'nota_modelo', 'nota_numero', 'pedido_id',
+] as const;
+
+/** Campo CSV (separador ;, como o Excel em português abre). Evita fórmula no início da célula. */
+export function csvCell(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  let s = String(v);
+  if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(,\d+)?$/.test(s)) s = `'${s}`;
+  return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * Cria o pedido da proposta aceita (na primeira fase, se a empresa já cadastrou fases).
+ * A UF de entrega nasce com a UF do endereço do cliente (072); dá para mudar no pedido.
+ */
 export async function createOrderForProposal(c: Client, a: TenantAuth, proposalId: string) {
   await c.query(
-    `INSERT INTO orders (tenant_id, proposal_id, stage_id)
-     VALUES ($1, $2, (SELECT id FROM order_stages ORDER BY position, created_at LIMIT 1))
+    `INSERT INTO orders (tenant_id, proposal_id, stage_id, delivery_state)
+     VALUES ($1, $2, (SELECT id FROM order_stages ORDER BY position, created_at LIMIT 1),
+             (SELECT upper(btrim(cu.address_state)) FROM proposals p JOIN leads l ON l.id = p.lead_id JOIN customers cu ON cu.id = l.customer_id
+               WHERE p.id = $2 AND upper(btrim(cu.address_state)) = ANY($3::text[])))
      ON CONFLICT DO NOTHING`,
-    [a.tenantId, proposalId],
+    [a.tenantId, proposalId, UFS],
   );
 }
 
@@ -118,28 +175,20 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
     const a = authOf(req);
     const f = listQuery.parse(req.query);
     const pg = pageSql(f, 500);
-    const qText = f.q ? `%${f.q.toLowerCase().replace(/[\\%_]/g, (m) => `\\${m}`)}%` : null;
-    const qCnpj = f.q ? f.q.toUpperCase().replace(/[^0-9A-Z]/g, '') : '';
+    const w = whereOf(f);
     return db.withAuth(a, async (c) => {
       const r = await c.query(
-        `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at, o.stage_entered_at,
+        `SELECT o.id, o.stage_id, st.name AS stage_name, o.created_at, o.updated_at, o.stage_entered_at, o.delivery_state,
                 p.id AS proposal_id, p.number, p.total_cents, p.decided_at, p.payment_terms, o.nf_status, o.nf_number, o.nf_model,
                 p.lead_id, l.name AS lead_name, l.company, l.cnpj, l.phone, u.name AS owner_name,
-                cu.id AS customer_id, cu.name AS customer_name, cu.credit_limit_cents,
+                cu.id AS customer_id, cu.name AS customer_name, cu.credit_limit_cents, cu.address_state AS customer_state,
                 CASE WHEN cu.id IS NULL THEN 0 ELSE ${creditUsedSql('cu')} END AS credit_used_cents,
                 (SELECT count(*)::int FROM receivables r WHERE r.order_id = o.id AND r.status <> 'canceled') AS receivables_count,
                 (SELECT count(*)::int FROM receivables r WHERE r.order_id = o.id AND r.status = 'open' AND r.due_date < receivable_today()) AS receivables_overdue
-           FROM orders o
-           JOIN proposals p ON p.id = o.proposal_id
-           JOIN leads l ON l.id = p.lead_id
-           LEFT JOIN customers cu ON cu.id = l.customer_id
-           LEFT JOIN order_stages st ON st.id = o.stage_id
-           LEFT JOIN users u ON u.id = p.owner_id
-          WHERE ($1::uuid IS NULL OR o.stage_id = $1)
-            AND ($2::text IS NULL OR lower(l.name) LIKE $2 OR lower(coalesce(l.company, '')) LIKE $2
-                 OR p.number::text = $4 OR ($3::text IS NOT NULL AND l.cnpj LIKE $3))
-          ORDER BY coalesce(p.decided_at, o.created_at) DESC, p.number DESC ${pg.sql}`,
-        [f.stageId ?? null, qText, qCnpj.length >= 3 ? `%${qCnpj}%` : null, f.q ?? null],
+           ${ordersFrom}
+          WHERE ${w.sql}
+          ${ordersOrder} ${pg.sql}`,
+        w.params,
       );
       const rows = r.rows.map((x) => {
         const limit = x.credit_limit_cents === null ? null : Number(x.credit_limit_cents);
@@ -148,6 +197,41 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
       });
       return pageRows(reply, rows, pg);
     });
+  });
+
+  /**
+   * Exportação para o BI: pedidos com os campos estruturados (UF de entrega etc.), em CSV
+   * (padrão, ; como separador) ou JSON. Mesmos filtros da lista, mais período (from/to).
+   * Até 20 mil linhas por chamada; havendo mais, o cabeçalho x-next-offset diz de onde seguir.
+   * Vendedor exporta só os pedidos dele (o banco garante).
+   */
+  app.get('/orders/export', { preHandler: guard(deps) }, async (req, reply) => {
+    const a = authOf(req);
+    const f = exportQuery.parse(req.query);
+    const pg = pageSql(f, EXPORT_MAX);
+    const w = whereOf(f);
+    const rows = await db.withAuth(a, async (c) => {
+      const r = await c.query(
+        `SELECT p.number AS numero, to_char(coalesce(p.decided_at, o.created_at) AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS data,
+                coalesce(st.name, (SELECT name FROM order_stages ORDER BY position, created_at LIMIT 1)) AS fase,
+                o.delivery_state AS uf_entrega, cu.address_state AS uf_cliente, cu.address_city AS cidade_cliente,
+                l.name AS cliente, coalesce(cu.name, l.company) AS razao_social, coalesce(cu.cnpj, l.cnpj) AS cnpj, u.name AS vendedor,
+                p.total_cents, o.nf_status AS nota_status, o.nf_model AS nota_modelo, o.nf_number AS nota_numero, o.id AS pedido_id
+           ${ordersFrom}
+          WHERE ${w.sql}
+          ${ordersOrder} ${pg.sql}`,
+        w.params,
+      );
+      return pageRows(reply, r.rows, pg).map(({ total_cents, ...x }) => ({ ...x, valor: Number(total_cents) / 100 }));
+    });
+    if (f.format === 'json') return rows;
+    const money = (v: number) => v.toFixed(2).replace('.', ',');
+    const lines = [EXPORT_COLS.join(';'), ...rows.map((x) => EXPORT_COLS.map((k) => csvCell(k === 'valor' ? money(x.valor) : (x as Record<string, unknown>)[k])).join(';'))];
+    const stamp = new Date().toISOString().slice(0, 10);
+    return reply
+      .header('content-type', 'text/csv; charset=utf-8')
+      .header('content-disposition', `attachment; filename="pedidos-${stamp}.csv"`)
+      .send(`\uFEFF${lines.join('\r\n')}\r\n`);
   });
 
   /**

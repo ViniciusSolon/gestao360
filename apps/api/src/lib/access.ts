@@ -22,6 +22,7 @@ export const ACCESS_ITEMS: AccessItem[] = [
   { key: 'organizacao.usuarios', group: 'organizacao', min: 'admin', floor: 'admin' },
   { key: 'organizacao.metas', group: 'organizacao', min: 'manager', floor: 'manager' },
   { key: 'organizacao.acesso', group: 'organizacao', min: 'admin', floor: 'admin', locked: true },
+  { key: 'organizacao.parametros', group: 'organizacao', min: 'manager', floor: 'manager' },
   { key: 'funil', group: 'funil', min: 'seller', floor: 'seller' },
   { key: 'cadastros.produtos', group: 'cadastros', min: 'seller', floor: 'seller' },
   { key: 'cadastros.leads', group: 'cadastros', min: 'seller', floor: 'seller' },

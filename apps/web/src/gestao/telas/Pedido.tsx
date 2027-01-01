@@ -20,7 +20,7 @@ interface Detail {
   order: {
     id: string; number: number; proposal_id: string; stage_id: string | null; stage_name: string | null; created_at: string; decided_at: string | null;
     nf_model: 'nfe' | 'nfce'; nf_purpose: number; nf_presence: number; cfop: string | null; tracking: string | null;
-    extra_info: string | null; internal_notes: string | null; nf_status: 'pending' | 'issued'; nf_number: number | null;
+    extra_info: string | null; internal_notes: string | null; delivery_state: string | null; nf_status: 'pending' | 'issued'; nf_number: number | null;
     nf_series: number | null; nf_key: string | null; nf_issued_on: string | null;
   };
   proposal: {
@@ -52,7 +52,7 @@ const CFOPS: [string, string][] = [
   ['5405', 'Venda de mercadoria com ST (substituído)'], ['5949', 'Outra saída não especificada'],
 ];
 const SIT: Record<string, string> = { open: 'Em aberto', overdue: 'Vencida', paid: 'Recebida', canceled: 'Cancelada' };
-const UFS = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
+export const UFS = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' ');
 
 interface CustDraft { email: string; phone: string; mobile: string; cnpj: string; ie: string; ieExempt: boolean }
 interface OrderDraft { cfop: string; nfModel: 'nfe' | 'nfce'; nfPurpose: number; nfPresence: number; tracking: string; extraInfo: string; internalNotes: string }
@@ -172,6 +172,7 @@ export function PedidoTela({ id, onClose }: { id: string; onClose: () => void })
 
       {tab === 'cliente' && (
         <div id="panel-cliente" role="tabpanel" aria-labelledby="tab-cliente" className="stack">
+          <EntregaUf orderId={d.order.id} value={d.order.delivery_state} customerUf={d.customer?.address.state ?? null} onSaved={det.reload} />
           <section className="card ped-sec">
             <div className="ped-sec-head"><h2>Dados do cliente</h2></div>
             {!d.customer ? (
@@ -510,5 +511,38 @@ function RegistroManual({ d, dirty, onDone, open }: { d: Detail; dirty: boolean;
         </button>
       </div>
     </details>
+  );
+}
+
+/**
+ * UF de entrega do pedido (campo próprio para o BI, no lugar de "entrega MG" na observação).
+ * Nasce com a UF do cliente; muda aqui e salva na hora. Vendedor também pode (só nos pedidos dele).
+ */
+function EntregaUf({ orderId, value, customerUf, onSaved }: { orderId: string; value: string | null; customerUf: string | null; onSaved: () => void }) {
+  const save = useSubmit(async (uf: string | null) => {
+    await api(`/orders/${orderId}/delivery-state`, { method: 'PUT', body: { deliveryState: uf } });
+    onSaved();
+  });
+  return (
+    <section className="card ped-sec" aria-labelledby="ped-entrega-h">
+      <div className="ped-sec-head"><h2 id="ped-entrega-h">Entrega</h2></div>
+      <div className="ped-fields">
+        <div className="fin-field">
+          <label className="fin-label" htmlFor="po-uf-entrega">UF de entrega</label>
+          <select id="po-uf-entrega" value={value ?? ''} disabled={save.busy} onChange={(e) => save.run(e.target.value || null)}>
+            <option value="">— não informada —</option>
+            {UFS.map((u) => <option key={u} value={u}>{u}</option>)}
+          </select>
+        </div>
+        <p className="muted" style={{ margin: 0, fontSize: '.85rem', alignSelf: 'center' }}>
+          Estado para onde o pedido vai. Aparece no filtro da lista e na exportação para o BI (coluna <code>uf_entrega</code>);
+          não precisa mais escrever “entrega MG” na observação.
+          {!value && customerUf && (
+            <> {' '}<button type="button" className="linklike" disabled={save.busy} onClick={() => save.run(customerUf)}>Usar a UF do cliente ({customerUf})</button></>
+          )}
+        </p>
+      </div>
+      {save.error && <div className="error" role="alert">{save.error}</div>}
+    </section>
   );
 }

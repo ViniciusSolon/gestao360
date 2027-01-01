@@ -2619,6 +2619,14 @@ a.pe-st:hover { border-color: var(--primary); }
 .cell-actions { text-align: right; white-space: nowrap; }
 @media (max-width: 860px) { .rtable td.cell-actions { text-align: left; } .rtable td.cell-actions:empty { display: none; } }
 
+/* Pedidos: UF de entrega (074) — selo na lista/kanban e filtro */
+.badge.ped-uf { background: var(--neutral-bg); color: var(--neutral-fg); font-weight: 600; white-space: nowrap; }
+.ped-uf-none { font-size: .75rem; white-space: nowrap; }
+.ped-uf-filter { width: auto; }
+@media (max-width: 640px) {
+  .ped-uf-filter, .ped-export { flex: 1 1 100%; text-align: center; }
+}
+
 /* Análise de crédito do cliente (Cadastros › Clientes) */
 .ca-modal { width: min(760px, 100%); }
 .ca-h { margin: 0; font-size: .95rem; }

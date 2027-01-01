@@ -6,7 +6,7 @@ import { useSession } from '../../lib/session';
 import { WaButton } from '../../lib/whatsapp';
 import { StageAge } from '../../lib/StageAge';
 import { CreditBadge, CreditButton, type CreditStatus } from '../credito';
-import { PedidoTela } from './Pedido';
+import { PedidoTela, UFS } from './Pedido';
 
 interface Fase { id: string; name: string; position: number }
 interface Pedido {
@@ -17,6 +17,13 @@ interface Pedido {
   payment_terms: string | null; receivables_count: number; receivables_overdue: number;
   stage_entered_at: string;
   nf_status: 'pending' | 'issued'; nf_number: number | null; nf_model: 'nfe' | 'nfce';
+  delivery_state: string | null; customer_state: string | null;
+}
+/** UF de entrega no card e na lista (campo próprio, no lugar de "entrega MG" na observação). */
+function UfBadge({ p }: { p: Pedido }) {
+  return p.delivery_state
+    ? <span className="badge ped-uf" title="UF de entrega">📍 {p.delivery_state}</span>
+    : <span className="muted ped-uf-none" title="UF de entrega não informada">UF —</span>;
 }
 /** Situação da nota no card e na lista. */
 function NotaBadge({ p }: { p: Pedido }) {
@@ -46,8 +53,14 @@ export function Pedidos() {
   const [term, setTerm] = useState('');
   const [sp, setSp] = useSearchParams();
   const aberto = sp.get('pedido');
+  const uf = sp.get('uf') ?? '';
+  const setUf = (v: string) => setSp((x) => { if (v) x.set('uf', v); else x.delete('uf'); return x; }, { replace: true });
   const ready = !!fases.data?.length;
-  const rows = usePagedApi<Pedido>(ready ? `/orders${term ? `?q=${encodeURIComponent(term)}` : ''}` : null);
+  const filtro = new URLSearchParams();
+  if (term) filtro.set('q', term);
+  if (uf) filtro.set('deliveryState', uf);
+  const qs = filtro.toString();
+  const rows = usePagedApi<Pedido>(ready ? `/orders${qs ? `?${qs}` : ''}` : null);
   const setView = (v: View) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* sem armazenamento */ } };
 
   if (fases.error) return <div className="error" role="alert">{fases.error.message}</div>;
@@ -74,6 +87,13 @@ export function Pedidos() {
               <input aria-label="Buscar por nome, empresa, CNPJ ou número" placeholder="Nome, CNPJ ou nº" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 230 }} />
               <button className="secondary">Buscar</button>
             </form>
+            <select aria-label="Filtrar por UF de entrega" value={uf} onChange={(e) => setUf(e.target.value)} className="ped-uf-filter">
+              <option value="">Todas as UFs</option>
+              <option value="none">Sem UF de entrega</option>
+              {UFS.map((u) => <option key={u} value={u}>Entrega {u}</option>)}
+            </select>
+            <a className="btn secondary ped-export" href={`/api/orders/export${qs ? `?${qs}` : ''}`} download
+              title="Planilha (CSV) com os pedidos do filtro atual, com a UF de entrega em coluna própria, para o BI">⬇ Exportar CSV</a>
             {isAdmin && <button type="button" className="secondary" onClick={() => setEditing(true)}>⚙ Fases</button>}
           </div>
         )}
@@ -170,7 +190,7 @@ function Lista({ rows, loading, hasMore, first, onOpen }: { rows: Pedido[] | nul
     <div className="table-wrap">
       <table className="pedidos rtable">
         <thead>
-          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Crédito</th><th>Nota</th><th className="num">Valor</th></tr>
+          <tr><th>Data</th><th>Nº doc.</th><th>Nome / Razão social</th><th>Fase</th><th>Entrega</th><th>Crédito</th><th>Nota</th><th className="num">Valor</th></tr>
         </thead>
         <tbody>
           {list.map((p) => (
@@ -183,6 +203,7 @@ function Lista({ rows, loading, hasMore, first, onOpen }: { rows: Pedido[] | nul
                 {p.customer_id && <div style={{ fontSize: '.8rem' }}><Link to={`/app/carteira/${p.customer_id}?aba=pedidos`}>Ficha do cliente →</Link></div>}
               </td>
               <td data-label="Fase"><span className="badge sent">{p.stage_name ?? first.name}</span></td>
+              <td data-label="Entrega"><UfBadge p={p} /></td>
               <td data-label="Crédito" className="cell-wide">
                 <div className="row wrap" style={{ gap: '.35rem' }}>
                   <CreditBadge c={creditOf(p)} />
@@ -193,12 +214,12 @@ function Lista({ rows, loading, hasMore, first, onOpen }: { rows: Pedido[] | nul
               <td className="num cell-total">{brl(p.total_cents)}</td>
             </tr>
           ))}
-          {!loading && !list.length && <tr><td colSpan={7} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
-          {loading && !rows && <tr><td colSpan={7} className="muted">Carregando…</td></tr>}
+          {!loading && !list.length && <tr><td colSpan={8} className="muted">Nenhum pedido ainda. Quando uma proposta for aceita, ela aparece aqui.</td></tr>}
+          {loading && !rows && <tr><td colSpan={8} className="muted">Carregando…</td></tr>}
         </tbody>
         <tfoot>
           <tr>
-            <td colSpan={6}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
+            <td colSpan={7}>{list.length} registro{list.length === 1 ? '' : 's'}{hasMore ? ' (há mais)' : ''}</td>
             <td className="num"><b>Total: {brl(total)}</b></td>
           </tr>
         </tfoot>
@@ -249,7 +270,7 @@ function Kanban({ fases, rows, onMoved, onOpen }: { fases: Fase[]; rows: Pedido[
                     <button type="button" className="t linklike order-title" draggable={false} onClick={() => onOpen(p)}>🧾 Pedido nº {p.number}</button>
                     <span className="s">{dateBR(p.decided_at ?? p.created_at)}</span>
                   </div>
-                  <div className="pc-total">{brl(p.total_cents)}</div>
+                  <div className="row between"><span className="pc-total">{brl(p.total_cents)}</span><UfBadge p={p} /></div>
                   <Link to={`/app/leads/${p.lead_id}`} className="s" draggable={false}>{p.company || p.lead_name}</Link>
                   {p.cnpj && <div className="s cnpj">CNPJ {formatCnpj(p.cnpj)}</div>}
                   <div className="s">{p.owner_name ?? 'sem responsável'}</div>

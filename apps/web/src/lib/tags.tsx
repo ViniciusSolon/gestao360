@@ -32,7 +32,7 @@ export function StageChip({ name, kind, small }: { name: string; kind?: string; 
   return <span className={`stage-chip ${kind ?? ''} ${small ? 'sm' : ''}`} title="Etapa do funil">{name}</span>;
 }
 
-function ColorPick({ value, onChange, label }: { value: string; onChange: (c: string) => void; label: string }) {
+export function ColorPick({ value, onChange, label }: { value: string; onChange: (c: string) => void; label: string }) {
   return (
     <div className="tag-colors" role="radiogroup" aria-label={label}>
       {TAG_COLORS.map((c) => (

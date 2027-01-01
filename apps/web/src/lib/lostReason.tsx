@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useTenantParams } from './params';
 
 /**
  * Janela de motivos de perda: abre ao mover lead ou proposta para Perdido e ao marcar a proposta
  * como Recusada. A pessoa escolhe um motivo da lista (ou "Outro") e pode detalhar. O texto
  * gravado é "Motivo" ou "Motivo: detalhe" (até 300 caracteres, mesmo limite do servidor).
  */
+/** Padrão; a empresa muda a lista em Configurações › Parâmetros › Motivos de perda. */
 export const LOST_REASONS = [
   'Preço alto',
   'Comprou do concorrente',
@@ -27,6 +29,7 @@ export function composeLostReason(reason: string, detail: string): string {
 function LostReasonDialog({ title, subtitle, confirmLabel, onClose }: {
   title: string; subtitle?: string; confirmLabel: string; onClose: (reason: string | null) => void;
 }) {
+  const reasons = useTenantParams()?.params.vendas.lostReasons ?? LOST_REASONS;
   const [reason, setReason] = useState('');
   const [detail, setDetail] = useState('');
   const first = useRef<HTMLInputElement>(null);
@@ -46,7 +49,7 @@ function LostReasonDialog({ title, subtitle, confirmLabel, onClose }: {
         {subtitle && <small className="muted">{subtitle}</small>}
         <fieldset className="lost-reasons">
           <legend>Qual foi o motivo da perda?</legend>
-          {[...LOST_REASONS, OTHER].map((r, i) => (
+          {[...reasons, OTHER].map((r, i) => (
             <label key={r} className={`lost-opt ${reason === r ? 'on' : ''}`}>
               <input ref={i === 0 ? first : undefined} type="radio" name="lost-reason" value={r} checked={reason === r} onChange={() => setReason(r)} />
               <span>{r}</span>

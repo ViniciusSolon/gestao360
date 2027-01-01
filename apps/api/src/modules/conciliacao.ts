@@ -23,6 +23,7 @@ import { accountBalances, movementsSql, PAY, Params, REC } from '../lib/fin-filt
 import { fromDb, mustBeFinance, seedOptions } from './finance.js';
 import { canSetCredit } from './credit.js';
 import { guard, idParam, optionalText, params } from './common.js';
+import { loadParams } from './parametros.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data no formato AAAA-MM-DD')
   .refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), 'Data inválida');
@@ -30,11 +31,11 @@ const MKINDS = ['receivable_payment', 'payable_payment', 'cash_entry', 'transfer
 type MKind = (typeof MKINDS)[number];
 const MAX_FILE = 4 * 1024 * 1024;
 const MAX_LINES = 20_000;
-/** Sugestão: mesmo valor, até 5 dias de diferença (movimento) ou 15 dias do vencimento (título). */
-const SUGGEST_DAYS = 5;
-const TITLE_DAYS = 15;
-/** "Conciliar sugestões": só o casamento sem dúvida (um candidato só, até 3 dias). */
-const AUTO_DAYS = 3;
+/*
+ * Prazos (Configurações › Parâmetros › conciliação; padrão 5/15/3): sugestão com mesmo valor até
+ * N dias de diferença (movimento) ou do vencimento (título); "Conciliar sugestões" só casa o que
+ * não tem dúvida (um candidato só) até N dias.
+ */
 
 const fileBody = z.object({
   fileName: z.string().trim().min(1).max(200),
@@ -119,7 +120,7 @@ async function describe(c: Client, refs: { kind: MKind; id: string; accountId: s
  * (até 5 dias); sem ele, um título em aberto do mesmo valor perto do vencimento (até 15 dias).
  * Cada movimento/título sugerido uma vez só.
  */
-function suggest(lines: Line[], movs: Mov[], titles: OpenTitle[]) {
+function suggest(lines: Line[], movs: Mov[], titles: OpenTitle[], SUGGEST_DAYS: number, TITLE_DAYS: number) {
   const usedM = new Set<string>(); const usedT = new Set<string>();
   const out = new Map<string, { type: 'movement'; mkind: MKind; mid: string; date: string; description: string | null; party: string | null; src: string; days: number }
     | { type: 'title'; kind: 'receitas' | 'despesas'; id: string; date: string; description: string | null; party: string | null; document: string | null; installment: string | null; days: number }>();
@@ -209,9 +210,10 @@ export async function conciliacaoRoutes(app: FastifyInstance, deps: Deps) {
       let matches = new Map<string, unknown>();
       if (q.tab === 'pending' && lines.length) {
         const first = lines[0].posted_on; const last = lines.at(-1)!.posted_on;
-        const movs = await openMovements(c, q.accountId, addDays(first, -SUGGEST_DAYS), addDays(last, SUGGEST_DAYS));
-        const titles = await openTitles(c, q.accountId, addDays(first, -TITLE_DAYS), addDays(last, TITLE_DAYS));
-        suggestions = suggest(lines, movs, titles);
+        const { movementDays, titleDays } = (await loadParams(c)).conciliacao;
+        const movs = await openMovements(c, q.accountId, addDays(first, -movementDays), addDays(last, movementDays));
+        const titles = await openTitles(c, q.accountId, addDays(first, -titleDays), addDays(last, titleDays));
+        suggestions = suggest(lines, movs, titles, movementDays, titleDays);
       }
       if (q.tab === 'matched' && lines.length) {
         matches = await describe(c, lines.map((l) => ({ kind: l.match_kind!, id: l.match_id!, accountId: q.accountId! })));
@@ -441,6 +443,7 @@ export async function conciliacaoRoutes(app: FastifyInstance, deps: Deps) {
       await mustBeFinance(c);
       const lines = (await c.query(`${LINE_SQL} WHERE bl.account_id = $1 AND bl.status = 'pending' ORDER BY bl.posted_on, bl.fitid FOR UPDATE OF bl`, [b.accountId])).rows.map(toLine);
       if (!lines.length) return { matched: 0 };
+      const AUTO_DAYS = (await loadParams(c)).conciliacao.autoDays;
       const movs = await openMovements(c, b.accountId, addDays(lines[0].posted_on, -AUTO_DAYS), addDays(lines.at(-1)!.posted_on, AUTO_DAYS));
       const near = (l: Line, m: Mov) => m.signed === l.amount_cents && Math.abs(dayDiff(m.d, l.posted_on)) <= AUTO_DAYS;
       let matched = 0;

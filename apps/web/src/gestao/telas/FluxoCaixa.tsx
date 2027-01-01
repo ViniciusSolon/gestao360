@@ -4,6 +4,7 @@ import { api, brl, toCents, useApi, useSubmit } from '../../lib/api';
 import { GESTAO_BASE } from '../menu';
 import { AccountChecks, FilterPanel, FilterSection, MultiPick, type AccountOption, type PickOption } from '../FiltroPainel';
 import { centsToInput, dayBR, MoneyInput } from '../financeiro';
+import { currentTenantParams, loadTenantParams, useTenantParams } from '../../lib/params';
 
 /**
  * Lever Gestão › Financeiro › Fluxo de caixa: saldo de hoje por conta, projeção dos próximos 30/60/90
@@ -29,14 +30,23 @@ interface Flow {
 interface Filters { from: string; to: string; group: Group; accounts: string[]; centers: string[]; categories: string[]; scenario: Scenario }
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-const DEFAULTS = (): Filters => ({ from: `${today().slice(0, 7)}-01`, to: today(), group: 'day', accounts: [], centers: [], categories: [], scenario: 'confirmed' });
+const DEFAULTS = (scenario: Scenario = currentTenantParams()?.fluxo.scenario ?? 'confirmed'): Filters => ({ from: `${today().slice(0, 7)}-01`, to: today(), group: 'day', accounts: [], centers: [], categories: [], scenario });
 const GROUP_LABEL: Record<Group, string> = { day: 'Dia', week: 'Semana', month: 'Mês' };
 const short = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const money = (v: number) => (v === 0 ? '—' : brl(v));
 
 export function FluxoCaixa() {
-  const [filters, setFilters] = useState<Filters>(DEFAULTS);
-  const [horizon, setHorizon] = useState(30);
+  const tp = useTenantParams();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { loadTenantParams().catch(() => setFailed(true)); }, []);
+  if (!tp && !failed) return <p className="muted" role="status">Carregando…</p>;
+  // projeção e cenário ao abrir: o padrão da empresa (Configurações › Parâmetros)
+  return <FluxoTela initial={tp?.params.fluxo ?? { horizon: 30, scenario: 'confirmed' }} />;
+}
+
+function FluxoTela({ initial }: { initial: { horizon: number; scenario: Scenario } }) {
+  const [filters, setFilters] = useState<Filters>(() => DEFAULTS(initial.scenario));
+  const [horizon, setHorizon] = useState(initial.horizon);
   const [panel, setPanel] = useState(false);
   const [dayOpen, setDayOpen] = useState<string | null>(null);
   const [dialog, setDialog] = useState<null | 'transfer' | 'entry' | { opening: Acc }>(null);

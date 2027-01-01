@@ -79,7 +79,7 @@ export function csvCell(v: unknown): string {
 
 /**
  * Cria o pedido da proposta aceita (na primeira fase, se a empresa já cadastrou fases).
- * A UF de entrega nasce com a UF do endereço do cliente (072); dá para mudar no pedido.
+ * A UF de entrega nasce com a UF do endereço do cliente (073); dá para mudar no pedido.
  */
 export async function createOrderForProposal(c: Client, a: TenantAuth, proposalId: string) {
   await c.query(

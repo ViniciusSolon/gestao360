@@ -1,4 +1,4 @@
--- 072: UF de entrega no pedido (campo próprio para o BI)
+-- 073: UF de entrega no pedido (campo próprio para o BI)
 --
 -- Reunião de 23/12/2026: sem campo para isso, o cliente digitava "entrega MG" na observação do
 -- pedido e o BI filtrava o texto (um erro de digitação tirava o pedido do relatório). Confirmado

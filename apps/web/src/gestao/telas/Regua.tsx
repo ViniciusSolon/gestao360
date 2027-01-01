@@ -5,7 +5,7 @@ import { dayBR } from '../receitas';
 import { RiskBadge, type RiskLevel, type RiskView } from '../risco';
 
 /**
- * Lever Gestão › Financeiro › Régua de cobrança (migration 073).
+ * Lever Gestão › Financeiro › Régua de cobrança (migration 074).
  * Lembretes das parcelas a receber antes do vencimento (mais cedo para risco alto de atraso), no
  * dia e depois, por WhatsApp e/ou e-mail. Textos editáveis e histórico do que saiu.
  * O envio é do worker, pela fila do Atendimento; o descadastro (opt-out) é sempre respeitado.

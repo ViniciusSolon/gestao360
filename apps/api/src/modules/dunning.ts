@@ -1,5 +1,5 @@
 /**
- * Régua de cobrança (migration 073) — Lever Gestão › Financeiro › Régua.
+ * Régua de cobrança (migration 074) — Lever Gestão › Financeiro › Régua.
  *
  * Lembretes das parcelas a receber em aberto: antes do vencimento (mais cedo quanto maior o risco
  * de atraso do cliente), no dia e alguns dias depois, por WhatsApp e/ou e-mail. Gerente para cima

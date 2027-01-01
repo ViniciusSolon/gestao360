@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS, runDunning, stepFor } from '../src/modules/dunning.js
 import { drainJobs } from '../src/jobs/runner.js';
 
 /**
- * Risco de atraso (lib/payment-risk.ts) e régua de cobrança (migration 073).
+ * Risco de atraso (lib/payment-risk.ts) e régua de cobrança (migration 074).
  * Banco e regras reais; o único dublê é o provedor de WhatsApp/e-mail (FakeProviders).
  */
 let t: TestCtx;

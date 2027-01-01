@@ -1,4 +1,4 @@
--- 073: Régua de cobrança (Lever Gestão › Financeiro › Régua)
+-- 074: Régua de cobrança (Lever Gestão › Financeiro › Régua)
 --
 -- Lembretes das parcelas a receber (receivables, 055/057) antes do vencimento, no dia e depois,
 -- por WhatsApp e/ou e-mail. Quanto maior o risco de atraso do cliente (calculado pelo histórico

@@ -2618,3 +2618,22 @@ a.pe-st:hover { border-color: var(--primary); }
 .lead-actions .lead-edit:hover { background: var(--surface-2, var(--surface)); color: var(--primary); border-color: var(--primary); }
 .cell-actions { text-align: right; white-space: nowrap; }
 @media (max-width: 860px) { .rtable td.cell-actions { text-align: left; } .rtable td.cell-actions:empty { display: none; } }
+
+/* Risco de atraso (gestao/risco.tsx) e Régua de cobrança (gestao/telas/Regua.tsx): sempre cor E texto */
+.badge.risk-low { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.risk-medium { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.risk-high { background: var(--bad-bg); color: var(--bad-fg); font-weight: 600; }
+.badge.risk-none { background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+.risk-panel { display: grid; gap: .25rem; padding: .6rem .75rem; border-radius: 8px; border: 1px solid var(--border); border-left-width: 4px; }
+.risk-panel-high { border-left-color: var(--bad-fg); }
+.risk-panel-medium { border-left-color: var(--warn); }
+.risk-panel-low { border-left-color: var(--ok); }
+.fin-chip.risk-chip.on { border-color: var(--bad-fg); color: var(--bad-fg); }
+a.button { display: inline-block; font-weight: 500; border-radius: 8px; padding: .5rem .9rem; text-decoration: none; background: var(--primary); color: var(--on-primary); }
+a.button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+.regua-msgs { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.regua-body { white-space: pre-wrap; font: inherit; font-size: .85rem; margin: .25rem 0 0; }
+.badge.regua-sent, .badge.regua-delivered, .badge.regua-read { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.regua-sending { background: var(--warn-bg); color: var(--warn-fg); }
+.badge.regua-failed { background: var(--bad-bg); color: var(--bad-fg); }
+.badge.regua-skipped { background: var(--surface); color: var(--muted); border: 1px solid var(--border); }

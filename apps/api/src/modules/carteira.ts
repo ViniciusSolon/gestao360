@@ -14,6 +14,7 @@ import {
 import { featureGuard, guard, idParam, optionalText, params } from './common.js';
 import { canSetCredit, creditStatus, creditUsedSql } from './credit.js';
 import { customerReceivables } from './receivables.js';
+import { risksFor } from './payment-risk.js';
 
 const cnpjField = z
   .string()
@@ -249,7 +250,8 @@ export async function carteiraRoutes(app: FastifyInstance, deps: Deps) {
         available_cents: limit === null ? null : limit - Number(cr.used), set_at: cr.credit_set_at, can_set: await canSetCredit(c),
       };
       const receivables = await customerReceivables(c, id);
-      return { ...row, credit, receivables, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
+      const payment_risk = (await risksFor(c, [id])).get(id);
+      return { ...row, credit, receivables, payment_risk, purchase_list: purchases, events, actions, leads, suggested_cycle: suggestedCycle(purchases.map((p) => p.purchased_on)) };
     });
   });
 

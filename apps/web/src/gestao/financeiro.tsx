@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import type { RiskView } from './risco';
 import { api, brl, toCents, useApi, useSubmit } from '../lib/api';
 
 /**
@@ -25,6 +26,8 @@ export interface Titulo {
   subtotal_cents: number; deductions_cents: number; additions_cents: number;
   document: string | null; notes: string | null; group_id: string | null; plan: 'installments' | 'monthly' | null;
   order_id: string | null; order_number: number | null; proposal_id: string | null; scheduled: boolean;
+  /** Receitas em aberto: risco de atraso do cliente (com o motivo) */
+  risk?: RiskView | null;
 }
 export interface ListResp {
   canEdit: boolean; today: string; rows: Titulo[];

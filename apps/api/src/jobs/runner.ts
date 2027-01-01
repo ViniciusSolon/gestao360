@@ -6,6 +6,7 @@ import { processWhatsAppWebhook } from '../messaging/whatsapp-inbox.js';
 import { processEvolutionWebhook } from '../messaging/evolution-inbox.js';
 import { processEmailReceived } from '../messaging/email-inbox.js';
 import { runCarteiraAutomations } from './carteira.js';
+import { runDunning } from '../modules/dunning.js';
 import { consultNfe } from '../modules/order-nfe.js';
 import { fiscalCertAlerts } from '../modules/fiscal.js';
 import type { TenantAuth } from '../auth/guards.js';
@@ -112,12 +113,15 @@ export async function purgeExpired(deps: Deps) {
 
 const PURGE_EVERY_MS = 60 * 60 * 1000;
 const SCHEDULE_EVERY_MS = 30 * 1000; // execuções agendadas e aniversários (o horário é por minuto)
+// régua de cobrança: a chave única por parcela/etapa/canal impede repetir; 10 min basta para a hora de envio
+const DUNNING_EVERY_MS = 10 * 60 * 1000;
 const MAILBOX_EVERY_MS = 20 * 1000; // cada caixa é lida no máximo a cada ~1 min (regra no banco)
 
 export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
   let stopped = false;
   let lastPurge = 0;
   let lastSchedule = 0;
+  let lastDunning = 0;
   const tick = async () => {
     if (stopped) return;
     try {
@@ -125,6 +129,10 @@ export function startWorkerLoop(deps: Deps, intervalMs = 1000) {
       if (Date.now() - lastSchedule > SCHEDULE_EVERY_MS) {
         lastSchedule = Date.now();
         await runScheduledAutomations(deps).catch((e) => console.error('[worker] automações agendadas', (e as Error).message));
+      }
+      if (Date.now() - lastDunning > DUNNING_EVERY_MS) {
+        lastDunning = Date.now();
+        await runDunning(deps).catch((e) => console.error('[worker] régua de cobrança', (e as Error).message));
       }
       if (Date.now() - lastPurge > PURGE_EVERY_MS) {
         lastPurge = Date.now();

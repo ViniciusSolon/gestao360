@@ -14,7 +14,7 @@ import { conflict, notFound, unprocessable } from '../lib/errors.js';
 import { audit } from '../lib/limits.js';
 import { pageQuery, pageRows, pageSql } from '../lib/paging.js';
 import { guard, idParam, params } from './common.js';
-import { creditStatus, creditUsedSql } from './credit.js';
+import { creditStatus, creditUsedSql, registerCreditRelease } from './credit.js';
 import { orderCommits, orderStockCheck } from './stock-levels.js';
 
 const MAX_STAGES = 30;
@@ -188,11 +188,14 @@ export async function orderRoutes(app: FastifyInstance, deps: Deps) {
           throw unprocessable('Defina o crédito do cliente antes de avançar o pedido (Cadastros › Clientes). Pode ser zero.', 'credit_required');
         }
       }
+      const release = stageId !== first;
       const wasCommitting = await orderCommits(c, id);
       const r = await c.query('UPDATE orders SET stage_id = $2, updated_at = now() WHERE id = $1 RETURNING id, stage_id', [id, stageId]);
       if (!r.rowCount) throw notFound('Pedido não encontrado');
       // Estoque: chegou na fase que compromete? Com "bloquear", sem disponível não avança
       await orderStockCheck(c, a, id, wasCommitting);
+      // Saiu da primeira fase: registra a liberação com o crédito do momento (só a primeira vez)
+      if (release) await registerCreditRelease(c, id, a.tenantId, a.userId, st.name);
       await audit(c, { tenantId: a.tenantId, actorType: 'user', actorId: a.userId, action: 'order.stage_changed', targetId: id, metadata: { stage: st.name } });
       return r.rows[0];
     });
